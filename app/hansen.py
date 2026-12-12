@@ -2,6 +2,8 @@
 
 Data: UMD / Hansen et al. Global Forest Change v1.13 (2000 to 2025), 30 m,
 public tiles. HANSEN_BASE can point at a local folder of the same files.
+A local cache of Cloud Optimized GeoTIFFs (see scripts/fetch_tiles.py) in HANSEN_CACHE
+(default data/hansen) is preferred when a tile is present there; otherwise HTTP is used.
 """
 import math
 import os
@@ -14,6 +16,9 @@ HANSEN_BASE = os.environ.get(
     "https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13",
 )
 HANSEN_NAME = os.environ.get("HANSEN_NAME", "Hansen_GFC-2025-v1.13")
+HANSEN_CACHE = os.environ.get(
+    "HANSEN_CACHE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "hansen")
+)
 LATEST_YEAR = 2025
 PIXEL_DEG = 0.00025
 M_PER_DEG = 111320.0
@@ -43,7 +48,13 @@ def tiles_for_bbox(minx, miny, maxx, maxy):
 
 
 def layer_path(layer: str, tid: str) -> str:
-    return f"{HANSEN_BASE}/{HANSEN_NAME}_{layer}_{tid}.tif"
+    """Local cached tile when present, else the HANSEN_BASE (HTTP or folder) location."""
+    fn = f"{HANSEN_NAME}_{layer}_{tid}.tif"
+    if HANSEN_CACHE:
+        local = os.path.join(HANSEN_CACHE, fn)
+        if os.path.exists(local):
+            return local
+    return f"{HANSEN_BASE}/{fn}"
 
 
 def pixel_area_ha(lat: float) -> float:
@@ -99,17 +110,22 @@ def summarize(loss, tc, mask, row_ha, min_canopy, from_year, to_year):
 def combine(parts):
     total = defaultdict(float)
     by_year = defaultdict(float)
+    extra = defaultdict(float)
     for p in parts:
         for k in ("area_ha", "forest_ha_2000", "forest_ha_at_from_year", "loss_ha_between"):
             total[k] += p[k]
         for y, ha in p["loss_ha_by_year"].items():
             by_year[y] += ha
+        for k, v in p.get("worldcover", {}).items():
+            extra[k] += v
     total["loss_ha_by_year"] = dict(sorted(by_year.items()))
+    if extra:
+        total["worldcover"] = dict(extra)
     return dict(total)
 
 
-def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR):
-    """geom is a shapely geometry in EPSG:4326."""
+def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=None):
+    """geom is a shapely geometry in EPSG:4326. baseline="worldcover2020" adds the ESA comparison."""
     from rasterio.features import geometry_mask
 
     minx, miny, maxx, maxy = geom.bounds
@@ -124,5 +140,11 @@ def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR):
         rows = np.arange(loss.shape[0])
         lats = transform.f + (rows + 0.5) * transform.e
         row_ha = np.array([pixel_area_ha(float(l)) for l in lats])
-        parts.append(summarize(loss, tc, mask, row_ha, min_canopy, from_year, to_year))
+        part = summarize(loss, tc, mask, row_ha, min_canopy, from_year, to_year)
+        if baseline == "worldcover2020":
+            from . import worldcover
+
+            wc = worldcover.read_classes(transform.c, transform.f, loss.shape[0], loss.shape[1])
+            part["worldcover"] = worldcover.summarize(loss, tc, wc, mask, row_ha, min_canopy, to_year)
+        parts.append(part)
     return combine(parts)

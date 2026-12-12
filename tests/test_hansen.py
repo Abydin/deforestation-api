@@ -34,3 +34,14 @@ def test_summarize_respects_polygon_mask():
     mask = np.array([[True, False]])
     r = hansen.summarize(loss, tc, mask, np.array([1.0]), 30, 2020, 2025)
     assert r["loss_ha_between"] == 1.0
+
+
+def test_layer_path_prefers_cache_then_falls_back_to_http(tmp_path, monkeypatch):
+    monkeypatch.setattr(hansen, "HANSEN_CACHE", str(tmp_path))
+    monkeypatch.setattr(hansen, "HANSEN_BASE", "https://example.test/h")
+    monkeypatch.setattr(hansen, "HANSEN_NAME", "H")
+    assert hansen.layer_path("lossyear", "10N_000E") == "https://example.test/h/H_lossyear_10N_000E.tif"
+    (tmp_path / "H_lossyear_10N_000E.tif").write_bytes(b"x")
+    assert hansen.layer_path("lossyear", "10N_000E") == str(tmp_path / "H_lossyear_10N_000E.tif")
+    # other tile / layer still falls back
+    assert hansen.layer_path("treecover2000", "10N_000E").startswith("https://")
