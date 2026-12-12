@@ -1,0 +1,93 @@
+"""Plain-language summary of a /v1/check result, safe for an LLM to quote.
+
+Rules this module keeps (tests enforce them):
+- It reports what the data measured (tree cover loss, alerts, fires), never a legal conclusion.
+- It never says "deforestation-free", "compliant", "safe" or "clean". Zero loss is "no tree cover loss
+  was detected in this dataset", and missing data is "unknown", not "none".
+- Every summary ends with the due-diligence caveat.
+"""
+
+CAVEAT = (
+    "This is tree cover loss from satellite data, not a legal finding of deforestation, "
+    "and it is not enough on its own for EUDR or other due diligence."
+)
+
+
+def _ha(v):
+    return f"{v:,.1f}" if v >= 0.1 or v == 0 else f"{v:.2f}"
+
+
+def _loss_sentence(out):
+    area, forest, loss = out["area_ha"], out["forest_ha_at_from_year"], out["loss_ha_between"]
+    y0, y1, canopy = out["from_year"], out["to_year"], out["min_canopy"]
+    if forest <= 0:
+        return (
+            f"Hansen found no tree cover of at least {canopy} percent canopy in this {_ha(area)} ha area at {y0}, "
+            f"so there was no forest at that threshold to lose. A different min_canopy may give another answer."
+        )
+    pct = 100.0 * loss / forest
+    if loss <= 0:
+        return (
+            f"Hansen detected no tree cover loss between {y0} and {y1} in this {_ha(area)} ha area "
+            f"({_ha(forest)} ha of tree cover at {canopy} percent canopy or more at {y0})."
+        )
+    return (
+        f"Hansen detected {_ha(loss)} ha of tree cover loss between {y0} and {y1} in this {_ha(area)} ha area, "
+        f"{pct:.1f} percent of the {_ha(forest)} ha of tree cover (canopy {canopy} percent or more) present at {y0}."
+    )
+
+
+def _baseline_sentence(out):
+    wc = out.get("worldcover2020")
+    if wc is None:
+        return None
+    if not wc.get("available"):
+        return f"The ESA WorldCover 2020 comparison was not available ({wc.get('reason', 'no reason given')})."
+    base = (
+        f"ESA WorldCover 2020 counts {_ha(wc['worldcover_forest_ha_2020'])} ha of tree cover against "
+        f"Hansen's {_ha(wc['hansen_forest_ha_2020'])} ha in 2020."
+    )
+    flag = out.get("datasets_disagree")
+    if flag:
+        return base + " The two datasets disagree by more than the warning threshold, so inspect this plot before relying on either number."
+    if flag is False:
+        return base + " They agree within the warning threshold, which does not make either one ground truth."
+    return base
+
+
+def _recent_sentences(out):
+    ra = out.get("recent_activity") or {}
+    if not ra.get("requested", False):
+        return ["Recent alerts and fires were not requested."]
+    parts = []
+    alerts = ra.get("alerts") or {}
+    if alerts.get("available"):
+        src = ra.get("alert_source")
+        if "alert_ha_in_window" in alerts:
+            s = f"{src} reported {_ha(alerts['alert_ha_in_window'])} ha of alerts in the last {alerts.get('days', '?')} days"
+            if ra.get("alert_freshest_date"):
+                s += f", newest on {ra['alert_freshest_date']}"
+            parts.append(s + ". Alerts are hints, and no alert does not prove nothing happened.")
+        else:
+            parts.append(f"{src} returned data; the newest alert in the area was on {ra.get('alert_freshest_date')}. Alerts are hints, not proof.")
+    else:
+        parts.append(
+            "No forest alert source returned data for this area, so near real time alert status is unknown. "
+            "That is different from no clearing."
+        )
+    fires = ra.get("fires") or {}
+    if fires.get("available"):
+        n = fires.get("count", 0)
+        parts.append(
+            f"NASA FIRMS saw {n} active fire detection{'s' if n != 1 else ''} in the last {fires.get('days', '?')} days. "
+            "A fire is not proof of clearing, and clearing without fire is not seen."
+        )
+    else:
+        parts.append("Active fire data was not available, so fire status is unknown.")
+    return parts
+
+
+def summarize_check(out):
+    """One paragraph. `out` is the /v1/check response dict (before or after the summary key is added)."""
+    sentences = [_loss_sentence(out), _baseline_sentence(out), *_recent_sentences(out), CAVEAT]
+    return " ".join(s for s in sentences if s)

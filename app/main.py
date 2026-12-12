@@ -2,15 +2,27 @@ import asyncio
 import os
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import hansen, limits, nasa, recent, worldcover
+from . import discovery, hansen, limits, nasa, recent, worldcover
+from .errors import ApiError, error_block
+from .summary import summarize_check
 
-app = FastAPI(title="Global deforestation check API", version="0.2.0")
+app = FastAPI(
+    title="Global deforestation check API",
+    version="0.2.0",
+    description=discovery.OPENAPI_DESCRIPTION,
+    license_info={"name": "MIT", "identifier": "MIT"},
+    openapi_tags=discovery.OPENAPI_TAGS,
+)
 
 # Public read-only API with no cookies or credentials, so any origin may call it.
 # Set CORS_ORIGINS="https://a.example,https://b.example" to restrict.
@@ -21,7 +33,25 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
-MAX_SIDE_DEG = 1.0  # refuse polygons whose bounding box is wider or taller than this
+MAX_SIDE_DEG = hansen.MAX_SIDE_DEG
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    """Keep the old `detail` string and add the machine-readable `error` block."""
+    return JSONResponse(
+        {"detail": exc.detail, "error": error_block(exc)}, status_code=exc.status_code, headers=getattr(exc, "headers", None)
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    problems = exc.errors()
+    first = problems[0] if problems else {}
+    where = ".".join(str(p) for p in first.get("loc", ()) if p != "body")
+    message = f"{where}: {first.get('msg', 'invalid request')}" if where else first.get("msg", "invalid request")
+    error = {"code": "invalid_input", "message": message, "hint": "Fix the named field; the full schema is at /openapi.json."}
+    return JSONResponse({"detail": jsonable_encoder(problems), "error": error}, status_code=422)
 
 METHOD = {
     "dataset": "UMD/Hansen Global Forest Change v1.13 (2000 to 2025), 30 m",
@@ -62,10 +92,15 @@ DIST_NOTE = {
 
 
 class CheckRequest(BaseModel):
-    geometry: dict = Field(..., description="GeoJSON Polygon or MultiPolygon, EPSG:4326")
-    from_year: int = Field(2020, description="Baseline year, e.g. 2020 for the EUDR cut-off")
-    to_year: int = Field(hansen.LATEST_YEAR, description="End year")
-    min_canopy: int = Field(30, ge=1, le=100)
+    model_config = {"json_schema_extra": {"examples": [discovery.CHECK_EXAMPLE_REQUEST]}}
+
+    geometry: dict = Field(
+        ..., description="GeoJSON Polygon or MultiPolygon in lon/lat (EPSG:4326). Bounding box at most 1 degree per side, latitudes -60 to 80.",
+        examples=[discovery.EXAMPLE_POLYGON],
+    )
+    from_year: int = Field(2020, ge=2000, description="Baseline year, e.g. 2020 for the EUDR cut-off. Loss is counted AFTER this year.", examples=[2020])
+    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description="End year, at most the latest Hansen year.", examples=[hansen.LATEST_YEAR])
+    min_canopy: int = Field(30, ge=1, le=100, description="Canopy percent in 2000 that counts as forest. Results swing with this threshold.", examples=[30])
     baseline: Optional[Literal["worldcover2020", "none"]] = Field(
         "worldcover2020",
         description='ESA WorldCover 2020 tree-cover baseline, on by default. Send "none" or null to skip it. '
@@ -86,20 +121,20 @@ class CheckRequest(BaseModel):
 
 
 def parse_geometry(geometry: dict):
-    """Validate a GeoJSON Polygon/MultiPolygon and the bbox cap. Raises HTTPException 422."""
-    if geometry.get("type") not in ("Polygon", "MultiPolygon"):
-        raise HTTPException(422, "geometry must be a GeoJSON Polygon or MultiPolygon")
+    """Validate a GeoJSON Polygon/MultiPolygon and the bbox cap. Raises ApiError (HTTP 422)."""
+    if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
+        raise ApiError(422, "invalid_geometry", "geometry must be a GeoJSON Polygon or MultiPolygon")
     try:
         geom = shape(geometry)
     except Exception:
-        raise HTTPException(422, "geometry is not valid GeoJSON")
+        raise ApiError(422, "invalid_geometry", "geometry is not valid GeoJSON")
     if geom.is_empty or not geom.is_valid:
-        raise HTTPException(422, "geometry is empty or self-intersecting")
+        raise ApiError(422, "invalid_geometry", "geometry is empty or self-intersecting")
     minx, miny, maxx, maxy = geom.bounds
     if not (-180 <= minx and maxx <= 180 and -60 <= miny and maxy <= 80):
-        raise HTTPException(422, "coordinates must be lon -180..180, lat -60..80 (Hansen coverage)")
+        raise ApiError(422, "out_of_coverage", "coordinates must be lon -180..180, lat -60..80 (Hansen coverage)")
     if (maxx - minx) > MAX_SIDE_DEG or (maxy - miny) > MAX_SIDE_DEG:
-        raise HTTPException(422, f"polygon bounding box is larger than {MAX_SIDE_DEG} degrees; split it")
+        raise ApiError(422, "area_too_large", f"polygon bounding box is larger than {MAX_SIDE_DEG} degrees; split it")
     return geom
 
 
@@ -117,26 +152,32 @@ async def _upstream(fn, *args):
     try:
         return await limits.run_guarded(fn, *args)
     except nasa.CredentialsMissing as e:
-        raise HTTPException(503, str(e))
+        raise ApiError(503, "credentials_missing", str(e))
     except nasa.UpstreamError as e:
-        raise HTTPException(502, str(e))
+        raise ApiError(502, "upstream_unavailable", str(e))
 
 
-@app.post("/v1/fires", dependencies=[Depends(limits.rate_limit)])
+@app.post(
+    "/v1/fires", dependencies=[Depends(limits.rate_limit)], tags=["recent"],
+    summary="NASA FIRMS active fire detections inside a polygon", description=discovery.FIRES_DESCRIPTION, responses=discovery.ERROR_RESPONSES,
+)
 async def fires(req: FiresRequest):
     geom = parse_geometry(req.geometry)
     res = await _upstream(nasa.active_fires, geom, req.days)
     return {**res, "method": FIRES_NOTE}
 
 
-@app.post("/v1/dist-alerts", dependencies=[Depends(limits.rate_limit)])
+@app.post(
+    "/v1/dist-alerts", dependencies=[Depends(limits.rate_limit)], tags=["recent"],
+    summary="NASA OPERA DIST-ALERT vegetation disturbance alerts (UNVERIFIED)", description=discovery.DIST_DESCRIPTION, responses=discovery.ERROR_RESPONSES,
+)
 async def dist_alerts(req: DistRequest):
     geom = parse_geometry(req.geometry)
     res = await _upstream(nasa.dist_alerts, geom, req.days)
     return {**{k: (round(v, 3) if isinstance(v, float) else v) for k, v in res.items()}, "method": DIST_NOTE}
 
 
-@app.get("/health")
+@app.get("/health", tags=["meta"], summary="Liveness check")
 def health():
     return {"ok": True}
 
@@ -148,7 +189,7 @@ async def _recent(req, geom):
             recent.build, geom, req.dist_days, req.fires_days, req.fires_source, req.alert_days, req.alert_source,
             timeout=limits.RECENT_TIMEOUT_S, sem=limits.recent_slots,
         )
-    except HTTPException as e:
+    except ApiError as e:
         return recent.unavailable(str(e.detail))
     except Exception as e:  # noqa: BLE001
         return recent.unavailable(f"unexpected error ({type(e).__name__})")
@@ -172,13 +213,13 @@ def _baseline_block(req, res):
     return block, disagree, note
 
 
-@app.post("/v1/check", dependencies=[Depends(limits.rate_limit)])
-async def check(req: CheckRequest):
+async def run_check(req: CheckRequest):
+    """The whole /v1/check pipeline. The HTTP route and the MCP tools both call this one function."""
     if not (2000 <= req.from_year < req.to_year <= hansen.LATEST_YEAR):
-        raise HTTPException(422, f"need 2000 <= from_year < to_year <= {hansen.LATEST_YEAR}")
+        raise ApiError(422, "invalid_years", f"need 2000 <= from_year < to_year <= {hansen.LATEST_YEAR}")
     explicit = "baseline" in req.model_fields_set
     if explicit and req.baseline == "worldcover2020" and req.to_year <= 2020:
-        raise HTTPException(422, "baseline worldcover2020 needs to_year > 2020")
+        raise ApiError(422, "invalid_baseline", "baseline worldcover2020 needs to_year > 2020")
     geom = parse_geometry(req.geometry)
     use_baseline = req.baseline == "worldcover2020" and req.to_year > 2020
     recent_job = _recent(req, geom) if req.recent_activity else asyncio.sleep(0, recent.unavailable("not requested"))
@@ -200,7 +241,31 @@ async def check(req: CheckRequest):
     }
     if wc_block is not None:
         out["worldcover2020"] = wc_block
-    return out
+    return {"summary": summarize_check(out), **out}
+
+
+@app.post(
+    "/v1/check",
+    dependencies=[Depends(limits.rate_limit)],
+    tags=["check"],
+    summary="Tree cover loss, WorldCover baseline, dataset disagreement and recent alerts for a polygon",
+    description=discovery.CHECK_DESCRIPTION,
+    responses=discovery.CHECK_RESPONSES,
+)
+async def check(req: CheckRequest):
+    return await run_check(req)
+
+
+@app.get("/llms.txt", response_class=PlainTextResponse, tags=["meta"], summary="Plain-text description of this API for LLMs and agents")
+@app.get("/.well-known/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
+def llms_txt(request: Request):
+    return PlainTextResponse(discovery.render_llms_txt(str(request.base_url).rstrip("/")), media_type="text/plain; charset=utf-8")
+
+
+@app.get("/.well-known/api-catalog", include_in_schema=False)
+def api_catalog(request: Request):
+    """RFC 9727 API catalog: points machines at the OpenAPI document and llms.txt."""
+    return JSONResponse(discovery.api_catalog(str(request.base_url).rstrip("/")), media_type="application/linkset+json")
 
 
 # The drawing page. Mounted last so the API routes above win.

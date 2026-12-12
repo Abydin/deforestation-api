@@ -24,6 +24,7 @@ HANSEN_CACHE = os.environ.get(
     "HANSEN_CACHE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "hansen")
 )
 LATEST_YEAR = 2025
+MAX_SIDE_DEG = 1.0  # refuse polygons whose bounding box is wider or taller than this
 PIXEL_DEG = 0.00025
 M_PER_DEG = 111320.0
 

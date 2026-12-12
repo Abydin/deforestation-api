@@ -10,7 +10,9 @@ import threading
 import time
 from collections import defaultdict, deque
 
-from fastapi import HTTPException, Request
+from fastapi import Request
+
+from .errors import ApiError
 
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "30"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
@@ -59,7 +61,7 @@ def client_ip(request: Request) -> str:
 def rate_limit(request: Request):
     wait = limiter.check(client_ip(request))
     if wait:
-        raise HTTPException(429, "rate limit exceeded, slow down", headers={"Retry-After": str(wait)})
+        raise ApiError(429, "rate_limited", "rate limit exceeded, slow down", headers={"Retry-After": str(wait)})
 
 
 async def run_guarded(fn, *args, timeout=None, sem=None):
@@ -70,7 +72,7 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
     """
     sem = sem or slots
     if not sem.acquire(blocking=False):
-        raise HTTPException(503, "server is busy, retry shortly", headers={"Retry-After": "5"})
+        raise ApiError(503, "server_busy", "server is busy, retry shortly", headers={"Retry-After": "5"})
 
     def work():
         try:
@@ -83,4 +85,4 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
     try:
         return await asyncio.wait_for(asyncio.shield(fut), REQUEST_TIMEOUT_S if timeout is None else timeout)
     except asyncio.TimeoutError:
-        raise HTTPException(504, "the analysis took too long; use a smaller polygon")
+        raise ApiError(504, "timeout", "the analysis took too long; use a smaller polygon")

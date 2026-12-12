@@ -1,0 +1,170 @@
+"""Everything a machine reads to learn this API: OpenAPI text and examples, /llms.txt, the API catalog,
+and the tested-coverage table shared with the MCP `coverage_info` tool.
+
+The numbers that can change (limits, latest year, rate limit) are read from the modules that own them,
+so the documents cannot drift from the code.
+"""
+from pydantic import BaseModel, Field
+
+from . import hansen, limits, nasa, worldcover
+from .errors import ERROR_CODES
+
+REPO_NOTE = "Open source, MIT licence."
+
+EXAMPLE_POLYGON = {
+    "type": "Polygon",
+    "coordinates": [[[-62.80, -10.20], [-62.79, -10.20], [-62.79, -10.19], [-62.80, -10.19], [-62.80, -10.20]]],
+}
+CHECK_EXAMPLE_REQUEST = {"geometry": EXAMPLE_POLYGON, "from_year": 2020, "to_year": hansen.LATEST_YEAR, "min_canopy": 30}
+
+# Tested regions, mirrored from the README table "Alert coverage actually tested (2026-12-12)".
+# Update both together. "Not listed" means not tested, which is not the same as not covered.
+TESTED_ALERT_REGIONS = {
+    "tested_on": "2026-12-12",
+    "gfw_integrated_alerts_returned_data": [
+        "Brazil (Rondonia, central Amazon)", "Peru (Madre de Dios)", "Colombia (Caqueta)", "Bolivia (Chiquitania)",
+        "Mexico (Chiapas)", "DR Congo", "Cameroon and Gabon", "Cote d'Ivoire", "Nigeria (Cross River)",
+        "Ethiopia highlands", "Madagascar (east)", "Borneo, Sumatra, Sarawak", "Myanmar, Cambodia, Laos",
+        "Papua New Guinea", "India (Western Ghats)", "Australia (Queensland, sparse)",
+    ],
+    "wur_radd_alerts_no_data": ["India (Western Ghats)", "Australia (Queensland)", "Germany, Canada, Siberia"],
+    "no_alert_data_in_any_gfw_source": ["Germany", "Canada", "Siberia"],
+    "note": (
+        "Each site was one coarse tile (about 150 km). 'No data' means the tile showed no alerts at all; it cannot "
+        "distinguish outside coverage from nothing flagged. Tropical regions not listed were not tested and are not claimed."
+    ),
+}
+
+OPENAPI_DESCRIPTION = f"""
+Check a plot polygon (worldwide, 60S to 80N) for **tree cover loss** between two years, with an ESA WorldCover 2020
+baseline, a flag when the two datasets disagree, and recent forest alerts and active fires. Built for people and for
+AI agents: see `/llms.txt` for a plain-text brief and the MCP server in the repository.
+
+**What this does not prove.** It measures satellite-detected tree cover loss (UMD/Hansen), not legal deforestation.
+Plantation harvest, fire and natural disturbance count as loss; tree cover gain is ignored. It is not enough on its
+own for EUDR or other formal due diligence. Alerts and fires are hints, and absence of either is not proof of none.
+
+Limits: polygon bounding box at most {hansen.MAX_SIDE_DEG:g} degree per side, {limits.RATE_LIMIT_PER_MIN} requests per minute per IP,
+{limits.MAX_CONCURRENT} analyses at once. Errors carry a stable `error.code` and a `hint`.
+""".strip()
+
+OPENAPI_TAGS = [
+    {"name": "check", "description": "The main call: loss, baseline, disagreement flag and recent activity in one response."},
+    {"name": "recent", "description": "Near real time signals on their own: fires and DIST-ALERT."},
+    {"name": "meta", "description": "Health and machine-readable discovery (llms.txt)."},
+]
+
+CHECK_DESCRIPTION = f"""
+One call, four things: (1) Hansen tree cover loss (`loss_ha_between`, `loss_ha_by_year`), (2) an ESA WorldCover 2020
+baseline (`worldcover2020`), (3) `datasets_disagree` with a plain-language `disagreement_note`, (4) `recent_activity`
+(forest alerts and FIRMS fires). `summary` is a short paragraph that is safe to quote: it states only what the data
+measured.
+
+It measures **tree cover loss, not legal deforestation**, and is **not enough alone for EUDR** or similar due diligence.
+Loss years run 2001 to {hansen.LATEST_YEAR}; the newest year is partial evidence. Alerts exist for the tropics only; when no
+alert source has data the block says so rather than reporting zero.
+"""
+
+FIRES_DESCRIPTION = (
+    "NASA FIRMS VIIRS active fire detections inside the polygon for the last 1 to 5 days. A fire is a hint, not proof "
+    "of clearing, and clearing without fire is not seen. Needs a server-side FIRMS key (503 `credentials_missing` otherwise)."
+)
+DIST_DESCRIPTION = (
+    "UNVERIFIED. NASA OPERA DIST-ALERT vegetation disturbance alerts from HLS imagery. Needs a server-side Earthdata login "
+    "(503 `credentials_missing` otherwise). The status code mapping is from the product spec and was not verified."
+)
+
+
+class ErrorBody(BaseModel):
+    code: str = Field(..., description="Stable machine code. One of: " + ", ".join(sorted(ERROR_CODES)), examples=["area_too_large"])
+    message: str = Field(..., description="Human-readable reason.", examples=["polygon bounding box is larger than 1.0 degrees; split it"])
+    hint: str = Field(..., description="What to do next.", examples=[ERROR_CODES["area_too_large"]])
+
+
+class ErrorResponse(BaseModel):
+    detail: object = Field(..., description="Legacy human-readable reason (a string, or a list for schema errors).")
+    error: ErrorBody
+
+
+ERROR_RESPONSES = {
+    422: {"model": ErrorResponse, "description": "Invalid input. error.code is one of invalid_input, invalid_geometry, out_of_coverage, area_too_large, invalid_years, invalid_baseline."},
+    429: {"model": ErrorResponse, "description": "rate_limited. Honour the Retry-After header."},
+    502: {"model": ErrorResponse, "description": "upstream_unavailable."},
+    503: {"model": ErrorResponse, "description": "server_busy or credentials_missing. server_busy sets Retry-After."},
+    504: {"model": ErrorResponse, "description": "timeout. Use a smaller polygon."},
+}
+
+_EXAMPLE_200 = {
+    "summary": "Hansen detected 1.2 ha of tree cover loss between 2020 and 2025 in this 1.2 ha area, ... This is tree cover loss from satellite data, not a legal finding of deforestation, and it is not enough on its own for EUDR or other due diligence.",
+    "from_year": 2020, "to_year": hansen.LATEST_YEAR, "min_canopy": 30,
+    "area_ha": 1.2, "forest_ha_2000": 1.2, "forest_ha_at_from_year": 1.2, "loss_ha_between": 1.2,
+    "loss_ha_by_year": {"2022": 1.2},
+    "datasets_disagree": False, "disagreement_note": None,
+    "worldcover2020": {"available": True, "worldcover_forest_ha_2020": 1.1, "hansen_forest_ha_2020": 1.2},
+    "recent_activity": {"requested": True, "available": True, "alert_source": "gfw_integrated_alerts", "alert_freshest_date": "2026-12-02"},
+    "method": {"measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss."},
+}
+CHECK_RESPONSES = {
+    200: {"description": "The check result. Fields listed in the description; `summary` is the quotable text.",
+          "content": {"application/json": {"example": _EXAMPLE_200}}},
+    **ERROR_RESPONSES,
+}
+
+
+def render_llms_txt(base_url):
+    """The /llms.txt body (llmstxt.org layout: H1, blockquote summary, sections of links)."""
+    latest = hansen.LATEST_YEAR
+    return f"""# Global deforestation check API
+
+> Check a plot polygon anywhere between 60S and 80N for satellite-detected tree cover loss between two years, with an ESA WorldCover 2020 baseline, a dataset-disagreement flag, and recent forest alerts and active fires. It measures tree cover loss, NOT legal deforestation, and is NOT enough on its own for EUDR or other due diligence. {REPO_NOTE}
+
+## What the data does and does not prove
+
+- Tree cover loss (UMD/Hansen v1.13, 30 m, loss years 2001 to {latest}). Plantation harvest, fire and natural disturbance count as loss. Tree cover gain after 2000 is ignored. The newest loss year is partial evidence.
+- NOT legal deforestation. NOT enough alone for EUDR: EUDR uses the FAO forest definition and the EU JRC 2020 forest map, and this API uses neither.
+- Forest = canopy of at least `min_canopy` percent (default 30) in 2000. Results swing with that threshold, and Hansen is weak in dry savanna, tree crops and agroforestry.
+- `datasets_disagree` is a warning to look at the plot, not a verdict on which dataset is right.
+- Alerts (GFW integrated alerts, RADD) cover the tropics only. When no source has data the response says "unavailable"; that is not "checked and clean". An alert or a fire is a hint, and absence of either is not proof that nothing happened.
+- Never turn a zero into "deforestation-free" or "compliant". Quote the `summary` field, which is written to claim no more than the data shows.
+
+## Endpoints
+
+- [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
+- [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.
+- [POST {base_url}/v1/dist-alerts]({base_url}/v1/dist-alerts): NASA DIST-ALERT, UNVERIFIED, needs a server Earthdata login.
+- [GET {base_url}/openapi.json]({base_url}/openapi.json): full OpenAPI schema with examples.
+- [GET {base_url}/docs]({base_url}/docs): interactive docs.
+- [GET {base_url}/.well-known/api-catalog]({base_url}/.well-known/api-catalog): RFC 9727 catalog.
+- GET {base_url}/health: liveness.
+
+MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools `check_deforestation`, `recent_alerts` and `coverage_info`. Setup is in the README section "Use from agents and LLMs".
+
+## Limits
+
+- Polygon bounding box at most {hansen.MAX_SIDE_DEG:g} degree wide and tall (about 110 km). Split bigger areas and check each piece.
+- Latitudes -60 to 80, longitudes -180 to 180, lon/lat order (EPSG:4326). Years 2000 to {latest}, from_year < to_year.
+- {limits.RATE_LIMIT_PER_MIN} requests per minute per IP, {limits.MAX_CONCURRENT} analyses at once, {int(limits.REQUEST_TIMEOUT_S)} s timeout. 429 and 503 set Retry-After.
+- WorldCover disagreement rule: more than {int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} ha.
+
+## Errors
+
+Every error body is {{"detail": "...", "error": {{"code": "...", "message": "...", "hint": "..."}}}}. Branch on `error.code`, show `hint`. Codes: {", ".join(sorted(ERROR_CODES))}.
+
+## Attribution
+
+Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). GFW integrated alerts (UMD/GLAD and WUR) and RADD (WUR), CC BY 4.0. NASA FIRMS. Contains modified Copernicus Sentinel data. Full text and licence notes: README.md and DATA-LICENCES.md in the repository. If you show results to people, show the attribution.
+"""
+
+
+def api_catalog(base_url):
+    """RFC 9727 linkset: where a machine finds the API description."""
+    return {
+        "linkset": [
+            {
+                "anchor": base_url + "/v1/check",
+                "service-desc": [{"href": base_url + "/openapi.json", "type": "application/json"}],
+                "service-doc": [{"href": base_url + "/llms.txt", "type": "text/plain"}, {"href": base_url + "/docs", "type": "text/html"}],
+                "status": [{"href": base_url + "/health", "type": "application/json"}],
+            }
+        ]
+    }

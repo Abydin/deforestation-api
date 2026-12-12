@@ -1,0 +1,50 @@
+"""Machine-readable errors. Every error response keeps the old `detail` string and adds
+
+    "error": {"code": "<stable_snake_case>", "message": "<human text>", "hint": "<what to do next>"}
+
+so agents can branch on `code` and quote `hint` without parsing prose.
+"""
+from fastapi import HTTPException
+
+# code -> (default hint). Codes are part of the public contract: add, do not rename.
+ERROR_CODES = {
+    "invalid_input": "Check the request body against the schema at /openapi.json.",
+    "invalid_geometry": "Send a valid, non-self-intersecting GeoJSON Polygon or MultiPolygon in lon/lat (EPSG:4326), or a bbox [min_lon, min_lat, max_lon, max_lat].",
+    "area_too_large": "Split the area into pieces whose bounding box is at most 1 degree wide and tall, and check each piece.",
+    "out_of_coverage": "Hansen covers latitudes -60 to 80 and longitudes -180 to 180. Use coordinates inside that range (longitude first, then latitude).",
+    "invalid_years": "Use 2000 <= from_year < to_year <= the latest Hansen year (see /llms.txt).",
+    "invalid_baseline": "Use to_year after 2020 with baseline worldcover2020, or send baseline 'none'.",
+    "rate_limited": "Wait for the number of seconds in the Retry-After header, then retry.",
+    "server_busy": "The server is at its concurrency cap. Retry in a few seconds.",
+    "timeout": "Use a smaller polygon or retry later.",
+    "upstream_unavailable": "A data provider is down or refused the request. Retry later; the other parts of a check still work.",
+    "credentials_missing": "This feature needs a server-side credential that is not configured. It is not something the caller can fix.",
+    "not_found": "Check the path. Endpoints are listed at /llms.txt and /openapi.json.",
+    "http_error": "See the message.",
+}
+
+_STATUS_DEFAULT = {
+    404: "not_found",
+    422: "invalid_input",
+    429: "rate_limited",
+    502: "upstream_unavailable",
+    503: "server_busy",
+    504: "timeout",
+}
+
+
+class ApiError(HTTPException):
+    """HTTPException with a stable machine code and an actionable hint."""
+
+    def __init__(self, status_code, code, message, hint=None, headers=None):
+        super().__init__(status_code, message, headers=headers)
+        self.code = code
+        self.hint = hint or ERROR_CODES.get(code, ERROR_CODES["http_error"])
+
+
+def error_block(exc):
+    """The {"code","message","hint"} dict for any HTTPException (ApiError or plain)."""
+    message = exc.detail if isinstance(exc.detail, str) else "request rejected"
+    code = getattr(exc, "code", None) or _STATUS_DEFAULT.get(exc.status_code, "http_error")
+    hint = getattr(exc, "hint", None) or ERROR_CODES.get(code, ERROR_CODES["http_error"])
+    return {"code": code, "message": message, "hint": hint}
