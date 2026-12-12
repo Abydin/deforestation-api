@@ -4,6 +4,12 @@ Give it a plot polygon anywhere between 60S and 80N and two years. One call to `
 
 There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart, and which alert source answered and how fresh it is).
 
+### Satellite imagery and overlays on the page
+
+The layers button on the map switches the basemap between the street map and NASA GIBS satellite imagery (VIIRS NOAA-21 and MODIS Aqua daily true colour at about 250 m, and Sentinel-2 at 30 m through NASA HLS, which is patchy: only some dates and places have a tile), and toggles two overlays on top: **tree cover loss** (Hansen/UMD, painted for the years in the form) and **forest alerts** (GFW integrated alerts or RADD, last N days). The tiles are loaded by the browser straight from NASA and Global Forest Watch. Overlay tiles are encoded data, not pictures, so the page decodes them on a canvas (`web/overlays.js`). `GET /v1/overlays` returns the tile URLs, dataset versions and credit text the page uses.
+
+Limits you should know. Imagery is coarse and cloudy, so it shows landscape, not single plots. The loss overlay is not filtered by canopy density (it shows loss wherever there was tree cover in 2000), so it can show more than the numbers count at your `min_canopy`. Alerts cover the tropics only and a blank alert layer is not a clean result. Licence checks for every imagery source, including the ones rejected, are in `DATA-LICENCES.md`.
+
 ## What it measures, and what it does not
 
 - It measures **tree cover loss** (UMD/Hansen). It does **not** measure legal deforestation. Plantation harvest, fire and natural disturbance count as loss. Tree cover gain after 2000 is ignored.
@@ -228,5 +234,6 @@ What the numbers say, and what they do not:
 - Fires: NASA FIRMS, https://firms.modaps.eosdis.nasa.gov/.
 - Last-resort alerts: NASA LP DAAC, OPERA DIST-ALERT-HLS V1, https://doi.org/10.5067/SNWG/OPERA_L3_DIST-ALERT-HLS_V1.001. Contains modified Copernicus Sentinel data (2020-2025).
 - Basemap on the drawing page: © OpenStreetMap contributors (ODbL), light use only.
+- Satellite imagery on the drawing page: NASA Global Imagery Browse Services (GIBS), "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." NASA does not endorse this project. Overlay tiles of tree cover loss and alerts come from Global Forest Watch (CC BY 4.0, credits above).
 
 `DATA-LICENCES.md` says exactly which licence statements I read on the official pages and which I could not verify (NASA's own data-use pages were unreachable). Code: MIT, see `LICENSE`.

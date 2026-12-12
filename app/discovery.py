@@ -132,6 +132,7 @@ def render_llms_txt(base_url):
 - [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.
 - [POST {base_url}/v1/dist-alerts]({base_url}/v1/dist-alerts): NASA DIST-ALERT, UNVERIFIED, needs a server Earthdata login.
+- [GET {base_url}/v1/overlays]({base_url}/v1/overlays): tile URLs, dataset versions and credit text for the web map layers (NASA GIBS satellite imagery, tree cover loss, forest alerts). For people building a map, not needed to check a plot.
 - [GET {base_url}/openapi.json]({base_url}/openapi.json): full OpenAPI schema with examples.
 - [GET {base_url}/docs]({base_url}/docs): interactive docs.
 - [GET {base_url}/.well-known/api-catalog]({base_url}/.well-known/api-catalog): RFC 9727 catalog.
@@ -152,7 +153,7 @@ Every error body is {{"detail": "...", "error": {{"code": "...", "message": "...
 
 ## Attribution
 
-Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). GFW integrated alerts (UMD/GLAD and WUR) and RADD (WUR), CC BY 4.0. NASA FIRMS. Contains modified Copernicus Sentinel data. Full text and licence notes: README.md and DATA-LICENCES.md in the repository. If you show results to people, show the attribution.
+Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). GFW integrated alerts (UMD/GLAD and WUR) and RADD (WUR), CC BY 4.0. NASA FIRMS. Web map satellite imagery: NASA GIBS, part of NASA ESDIS. Contains modified Copernicus Sentinel data. Full text and licence notes: README.md and DATA-LICENCES.md in the repository. If you show results to people, show the attribution.
 """
 
 

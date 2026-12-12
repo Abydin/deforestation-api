@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import discovery, hansen, limits, nasa, recent, worldcover
+from . import discovery, hansen, limits, nasa, overlays, recent, worldcover
 from .errors import ApiError, error_block
 from .summary import summarize_check
 
@@ -254,6 +254,15 @@ async def run_check(req: CheckRequest):
 )
 async def check(req: CheckRequest):
     return await run_check(req)
+
+
+@app.get(
+    "/v1/overlays", dependencies=[Depends(limits.rate_limit)], tags=["meta"],
+    summary="Tile URLs, versions and credit text for the web map layers (satellite imagery, tree cover loss, alerts)",
+)
+async def map_layers():
+    """Used by the drawing page. Tile URLs point at NASA GIBS and Global Forest Watch; nothing is proxied."""
+    return await limits.run_guarded(overlays.build, timeout=20)
 
 
 @app.get("/llms.txt", response_class=PlainTextResponse, tags=["meta"], summary="Plain-text description of this API for LLMs and agents")
