@@ -1,12 +1,25 @@
 from typing import Literal, Optional
 
+import os
+
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
 
 from . import hansen, limits, nasa
 
 app = FastAPI(title="Deforestation check API", version="0.1.0")
+
+# Public read-only API with no cookies or credentials, so any origin may call it.
+# Set CORS_ORIGINS="https://a.example,https://b.example" to restrict.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
 
 MAX_SIDE_DEG = 1.0  # refuse polygons whose bounding box is wider or taller than this
 
@@ -122,3 +135,9 @@ async def check(req: CheckRequest):
     if wc is not None:
         out["worldcover2020"] = {**{k: round(v, 3) for k, v in wc.items()}, "note": WORLDCOVER_NOTE}
     return out
+
+
+# The drawing page. Mounted last so the API routes above win.
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+if os.path.isdir(WEB_DIR):
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

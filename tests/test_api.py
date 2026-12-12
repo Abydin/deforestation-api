@@ -40,3 +40,19 @@ def test_rejects_point_geometry():
 def test_rejects_huge_polygon():
     big = {"type": "Polygon", "coordinates": [[[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]]]}
     assert client.post("/v1/check", json={"geometry": big}).status_code == 422
+
+
+def test_cors_allows_browser_preflight():
+    r = client.options(
+        "/v1/check",
+        headers={"Origin": "https://example.org", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"},
+    )
+    assert r.status_code == 200
+    assert r.headers["access-control-allow-origin"] in ("*", "https://example.org")
+
+
+def test_web_page_is_served_with_attribution():
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "OpenStreetMap" in r.text and "/v1/check" in r.text
+    assert client.get("/health").json() == {"ok": True}
