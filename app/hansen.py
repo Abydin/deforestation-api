@@ -111,7 +111,9 @@ def combine(parts):
     total = defaultdict(float)
     by_year = defaultdict(float)
     extra = defaultdict(float)
+    wc_error = None
     for p in parts:
+        wc_error = wc_error or p.get("worldcover_error")
         for k in ("area_ha", "forest_ha_2000", "forest_ha_at_from_year", "loss_ha_between"):
             total[k] += p[k]
         for y, ha in p["loss_ha_by_year"].items():
@@ -119,7 +121,9 @@ def combine(parts):
         for k, v in p.get("worldcover", {}).items():
             extra[k] += v
     total["loss_ha_by_year"] = dict(sorted(by_year.items()))
-    if extra:
+    if wc_error:
+        total["worldcover_error"] = wc_error  # partial WorldCover sums would be misleading, so drop them
+    elif extra:
         total["worldcover"] = dict(extra)
     return dict(total)
 
@@ -144,7 +148,12 @@ def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=N
         if baseline == "worldcover2020":
             from . import worldcover
 
-            wc = worldcover.read_classes(transform.c, transform.f, loss.shape[0], loss.shape[1])
-            part["worldcover"] = worldcover.summarize(loss, tc, wc, mask, row_ha, min_canopy, to_year)
+            try:  # the baseline is an extra: a failure here must not cost the Hansen result
+                wc = worldcover.read_classes(transform.c, transform.f, loss.shape[0], loss.shape[1])
+                part["worldcover"] = worldcover.summarize(loss, tc, wc, mask, row_ha, min_canopy, to_year)
+            except worldcover.WorldCoverUnavailable as e:
+                part["worldcover_error"] = str(e)
+            except Exception as e:  # noqa: BLE001
+                part["worldcover_error"] = f"WorldCover comparison failed ({type(e).__name__})"
         parts.append(part)
     return combine(parts)

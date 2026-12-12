@@ -1,6 +1,6 @@
-from typing import Literal, Optional
-
+import asyncio
 import os
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
 
-from . import hansen, limits, nasa
+from . import hansen, limits, nasa, recent, worldcover
 
 app = FastAPI(title="Deforestation check API", version="0.1.0")
 
@@ -28,6 +28,17 @@ METHOD = {
     "measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss.",
     "forest_definition": "tree canopy of at least min_canopy percent in 2000; tree cover gain after 2000 is ignored",
     "not_for": "formal EUDR due diligence on its own. EUDR uses the FAO forest definition and the EU JRC 2020 forest map.",
+    "disagreement_rule": (
+        f"datasets_disagree is true when Hansen forest at 2020 and WorldCover tree cover at 2020 differ by more than "
+        f"{int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and by more than {worldcover.DISAGREE_ABS_HA:g} ha. "
+        "It is a warning to check the plot, not a verdict on which dataset is right."
+    ),
+    "freshness": {
+        "hansen_loss": "annual, loss years 2001 to 2025; the newest loss year is a partial-evidence year, not near real time",
+        "worldcover_baseline": "a single 2020 snapshot",
+        "dist_alert": "days behind the present; the freshest date seen is in recent_activity.dist_alert",
+        "fires": "hours behind the present; the freshest detection date is in recent_activity.fires",
+    },
 }
 
 
@@ -54,8 +65,18 @@ class CheckRequest(BaseModel):
     from_year: int = Field(2020, description="Baseline year, e.g. 2020 for the EUDR cut-off")
     to_year: int = Field(hansen.LATEST_YEAR, description="End year")
     min_canopy: int = Field(30, ge=1, le=100)
-    baseline: Optional[Literal["worldcover2020"]] = Field(
-        None, description="Optional: add an ESA WorldCover 2020 forest baseline comparison (needs to_year > 2020)"
+    baseline: Optional[Literal["worldcover2020", "none"]] = Field(
+        "worldcover2020",
+        description='ESA WorldCover 2020 tree-cover baseline, on by default. Send "none" or null to skip it. '
+        "Asking for it explicitly needs to_year > 2020; left on by default with an earlier to_year it is skipped.",
+    )
+    recent_activity: bool = Field(True, description="Include DIST-ALERT and FIRMS fires for the polygon. false skips them.")
+    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90, description="DIST-ALERT look-back window in days")
+    fires_days: int = Field(
+        recent.DEFAULT_FIRES_DAYS, ge=1, le=nasa.RECENT_FIRES_MAX_DAYS, description="FIRMS fires look-back window in days"
+    )
+    fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(
+        None, description=f"FIRMS source; default {nasa.FIRMS_SOURCE} (server FIRMS_SOURCE)"
     )
 
 
@@ -115,25 +136,65 @@ def health():
     return {"ok": True}
 
 
+async def _recent(req, geom):
+    """Never raises: a busy server or a timeout just marks recent_activity unavailable."""
+    try:
+        return await limits.run_guarded(
+            recent.build, geom, req.dist_days, req.fires_days, req.fires_source,
+            timeout=limits.RECENT_TIMEOUT_S, sem=limits.recent_slots,
+        )
+    except HTTPException as e:
+        return recent.unavailable(str(e.detail))
+    except Exception as e:  # noqa: BLE001
+        return recent.unavailable(f"unexpected error ({type(e).__name__})")
+
+
+def _baseline_block(req, res):
+    """Returns (worldcover2020 block or None, datasets_disagree, disagreement_note)."""
+    explicit = "baseline" in req.model_fields_set
+    if req.baseline in (None, "none"):
+        return None, None, None
+    if req.to_year <= 2020 and not explicit:
+        return {"available": False, "reason": "baseline skipped: to_year is not after 2020", "note": WORLDCOVER_NOTE}, None, None
+    wc, err = res.pop("worldcover", None), res.pop("worldcover_error", None)
+    if wc is None:
+        reason = err or "WorldCover comparison was not computed"
+        return {"available": False, "reason": reason, "note": WORLDCOVER_NOTE}, None, None
+    disagree, note = worldcover.disagreement(
+        wc["hansen_forest_ha_2020"], wc["worldcover_forest_ha_2020"], req.min_canopy
+    )
+    block = {"available": True, **{k: round(v, 3) for k, v in wc.items()}, "note": WORLDCOVER_NOTE}
+    return block, disagree, note
+
+
 @app.post("/v1/check", dependencies=[Depends(limits.rate_limit)])
 async def check(req: CheckRequest):
     if not (2000 <= req.from_year < req.to_year <= hansen.LATEST_YEAR):
         raise HTTPException(422, f"need 2000 <= from_year < to_year <= {hansen.LATEST_YEAR}")
-    if req.baseline and req.to_year <= 2020:
+    explicit = "baseline" in req.model_fields_set
+    if explicit and req.baseline == "worldcover2020" and req.to_year <= 2020:
         raise HTTPException(422, "baseline worldcover2020 needs to_year > 2020")
     geom = parse_geometry(req.geometry)
-    res = await limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, req.baseline)
-    wc = res.pop("worldcover", None)
+    use_baseline = req.baseline == "worldcover2020" and req.to_year > 2020
+    recent_job = _recent(req, geom) if req.recent_activity else asyncio.sleep(0, recent.unavailable("not requested"))
+    res, recent_block = await asyncio.gather(
+        limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None),
+        recent_job,
+    )
+    wc_block, disagree, note = _baseline_block(req, res)
     out = {
         "from_year": req.from_year,
         "to_year": req.to_year,
         "min_canopy": req.min_canopy,
         **{k: (round(v, 3) if isinstance(v, float) else v) for k, v in res.items() if k != "loss_ha_by_year"},
         "loss_ha_by_year": {str(y): round(v, 3) for y, v in res["loss_ha_by_year"].items()},
+        "datasets_disagree": disagree,
+        "disagreement_note": note,
+        "recent_activity": recent_block,
         "method": METHOD,
     }
-    if wc is not None:
-        out["worldcover2020"] = {**{k: round(v, 3) for k, v in wc.items()}, "note": WORLDCOVER_NOTE}
+    if wc_block is not None:
+        out["worldcover2020"] = wc_block
     return out
 
 

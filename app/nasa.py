@@ -2,13 +2,14 @@
 
 FIRMS needs a free MAP_KEY in the FIRMS_MAP_KEY env var (or a gitignored .env file).
 DIST-ALERT granule search is public, but the data files need an Earthdata login:
-set EARTHDATA_TOKEN (generate it yourself at urs.earthdata.nasa.gov) or add a
+set EARTHDATA_TOKEN (env or the gitignored .env; generate it yourself at urs.earthdata.nasa.gov) or add a
 urs.earthdata.nasa.gov entry to ~/.netrc. That path is UNVERIFIED end to end.
 """
 import csv
 import io
 import json
 import os
+import re
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
@@ -56,10 +57,19 @@ def firms_key():
     return key
 
 
-def fetch_firms_csv(bbox, days, source=None):
-    """Return the raw FIRMS CSV text for a bbox. Never leaks the key in errors."""
+FIRMS_SOURCES = ("VIIRS_NOAA21_NRT", "VIIRS_NOAA20_NRT", "VIIRS_SNPP_NRT", "MODIS_NRT")  # allow-list: the source goes into a URL path
+RECENT_FIRES_MAX_DAYS = 10  # recent_fires stitches 5-day FIRMS requests together
+
+
+def fetch_firms_csv(bbox, days, source=None, start=None):
+    """Return the raw FIRMS CSV text for a bbox. Never leaks the key in errors.
+
+    start (a date) makes FIRMS return `days` days beginning on that date instead of ending today.
+    """
     minx, miny, maxx, maxy = bbox
     url = f"{FIRMS_URL}/{firms_key()}/{source or FIRMS_SOURCE}/{minx:.5f},{miny:.5f},{maxx:.5f},{maxy:.5f}/{days}"
+    if start is not None:
+        url += f"/{start:%Y-%m-%d}"
     try:
         with urllib.request.urlopen(url, timeout=30) as r:
             return r.read().decode("utf-8", "replace")
@@ -96,6 +106,35 @@ def active_fires(geom, days):
     text = fetch_firms_csv(geom.bounds, days)
     fires = parse_fires(text, geom)
     return {"source": FIRMS_SOURCE, "days": days, "count": len(fires), "fires": fires}
+
+
+def recent_fires(geom, days, source=None, today=None):
+    """Fires inside the polygon for the last `days` days (today included, UTC), any length up to 10.
+
+    FIRMS answers at most 5 days per request, so longer windows are stitched from dated requests.
+    Returns the window, the source, the count, and the freshest detection date inside the polygon.
+    """
+    if not 1 <= days <= RECENT_FIRES_MAX_DAYS:
+        raise ValueError(f"days must be 1 to {RECENT_FIRES_MAX_DAYS}")
+    source = source or FIRMS_SOURCE
+    today = today or datetime.now(timezone.utc).date()
+    first = today - timedelta(days=days - 1)
+    fires = []
+    cursor = first
+    while cursor <= today:
+        span = min(FIRMS_MAX_DAYS, (today - cursor).days + 1)
+        fires += parse_fires(fetch_firms_csv(geom.bounds, span, source, start=cursor), geom)
+        cursor += timedelta(days=span)
+    dates = [f["acq_date"] for f in fires if f.get("acq_date")]
+    return {
+        "source": source,
+        "window_start": first.isoformat(),
+        "window_end": today.isoformat(),
+        "days": days,
+        "count": len(fires),
+        "latest_detection_date": max(dates) if dates else None,
+        "fires": fires,
+    }
 
 
 # ---- DIST-ALERT -------------------------------------------------------------------------
@@ -137,7 +176,7 @@ def search_dist_granules(bbox, days, today=None):
 
 def earthdata_env():
     """GDAL options for authenticated reads. Raises CredentialsMissing with exact steps."""
-    token = os.environ.get("EARTHDATA_TOKEN")
+    token = os.environ.get("EARTHDATA_TOKEN") or _env_file_value("EARTHDATA_TOKEN")
     if token:
         return {"GDAL_HTTP_HEADERS": f"Authorization: Bearer {token}"}
     netrc = os.path.expanduser("~/.netrc")
@@ -184,21 +223,32 @@ def summarize_dist(status, dist_date, mask, days, today=None):
     cutoff = (today - DIST_EPOCH).days - days
     active = np.isin(status, DIST_ACTIVE_STATUS) & mask
     recent = active & (dist_date >= cutoff)
+    dated = active & (dist_date > 0)
+    latest = DIST_EPOCH + timedelta(days=int(dist_date[dated].max())) if dated.any() else None
     return {
+        "latest_alert_date": latest.isoformat() if latest else None,
         "alert_ha_in_window": float(recent.sum() * PIXEL_HA_30M),
         "alert_ha_any_date": float(active.sum() * PIXEL_HA_30M),
         "pixels_by_status": {int(s): int(((status == s) & mask).sum()) for s in np.unique(status[mask])},
     }
 
 
-def dist_alerts(geom, days, reader=None):
+def granule_date(title):
+    """Best-effort acquisition date (YYYY-MM-DD) from an OPERA granule title; None when it does not parse."""
+    m = re.search(r"_(\d{4})(\d{2})(\d{2})T\d{6}Z_", title)
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else None
+
+
+def dist_alerts(geom, days, reader=None, today=None):
     reader = reader or read_granule
+    today = today or datetime.now(timezone.utc).date()
     if reader is read_granule:
         earthdata_env()  # fail fast, before any search work
     granules = search_dist_granules(geom.bounds, days)
     total = {"alert_ha_in_window": 0.0, "alert_ha_any_date": 0.0}
     by_status = {}
     used = []
+    latest_alert = None
     for g in granules:
         status, dist_date, mask = reader(g, geom)
         if not mask.any():
@@ -208,5 +258,17 @@ def dist_alerts(geom, days, reader=None):
         total["alert_ha_any_date"] += s["alert_ha_any_date"]
         for k, v in s["pixels_by_status"].items():
             by_status[k] = by_status.get(k, 0) + v
+        if s["latest_alert_date"] and (latest_alert is None or s["latest_alert_date"] > latest_alert):
+            latest_alert = s["latest_alert_date"]
         used.append(g["title"])
-    return {**total, "pixels_by_status": by_status, "granules": used, "days": days}
+    granule_dates = [d for d in (granule_date(t) for t in used) if d]
+    return {
+        **total,
+        "pixels_by_status": by_status,
+        "granules": used,
+        "days": days,
+        "window_start": (today - timedelta(days=days)).isoformat(),
+        "window_end": today.isoformat(),
+        "latest_alert_date": latest_alert,
+        "latest_granule_date": max(granule_dates) if granule_dates else None,
+    }

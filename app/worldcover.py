@@ -18,6 +18,14 @@ SUB = 3  # WorldCover pixels per Hansen pixel, per axis
 TILE_DEG = 3
 
 
+DISAGREE_REL = 0.5  # datasets disagree when they differ by more than 50 percent of the larger figure ...
+DISAGREE_ABS_HA = 1.0  # ... and by more than 1 ha, so tiny plots are not flagged on rounding noise
+
+
+class WorldCoverUnavailable(Exception):
+    """A WorldCover tile exists but could not be read (network, timeout). The message is safe to show."""
+
+
 def tile_name(lat: float, lon: float) -> str:
     """Tiles are 3x3 degrees named by the south-west corner, e.g. N06E006."""
     s = math.floor(lat / TILE_DEG) * TILE_DEG
@@ -51,7 +59,9 @@ def read_classes(origin_x, origin_y, rows, cols):
     """Return a (rows*3, cols*3) uint8 class array on the Hansen window grid refined 3x.
 
     origin_x/origin_y are the window's upper-left corner; rows/cols are Hansen pixels.
-    Pixels with no WorldCover tile (open ocean) or unreadable tiles come back as 0 (no data).
+    Pixels with no WorldCover tile (open ocean, a 404 or missing file) come back as 0 (no data).
+    A tile that fails for any other reason raises WorldCoverUnavailable, so a network fault is never
+    mistaken for "no trees".
     """
     import rasterio
     from rasterio.enums import Resampling
@@ -86,8 +96,11 @@ def read_classes(origin_x, origin_y, rows, cols):
                     block = ds.read(
                         1, window=win, out_shape=(r1 - r0, c1 - c0), resampling=Resampling.nearest
                     )
-            except RasterioIOError:
-                continue  # no tile here (ocean) or unreachable: treated as no data
+            except RasterioIOError as e:
+                msg = str(e)
+                if "404" in msg or "No such file" in msg:
+                    continue  # no tile here (open ocean)
+                raise WorldCoverUnavailable(f"WorldCover tile {name} could not be read") from None
             out[r0:r1, c0:c1] = block
     return out
 
@@ -114,3 +127,24 @@ def summarize(loss, tc, wc, mask, row_ha, min_canopy, to_year):
         "loss_ha_after_2020_in_worldcover_forest": float((cell * (after & wc_forest)).sum()),
         "loss_ha_after_2020_outside_worldcover_forest": float((cell * (after & ~wc_forest)).sum()),
     }
+
+
+def disagreement(hansen_ha, worldcover_ha, min_canopy):
+    """Compare Hansen forest and WorldCover tree cover at 2020. Returns (disagree, note).
+
+    Rule: relative difference (against the larger figure) above DISAGREE_REL and absolute
+    difference above DISAGREE_ABS_HA. The note is plain language and always says neither is ground truth.
+    """
+    diff = abs(hansen_ha - worldcover_ha)
+    larger = max(hansen_ha, worldcover_ha)
+    rel = diff / larger if larger > 0 else 0.0
+    if not (rel > DISAGREE_REL and diff > DISAGREE_ABS_HA):
+        return False, None
+    higher, lower = ("WorldCover", "Hansen") if worldcover_ha > hansen_ha else ("Hansen", "WorldCover")
+    return True, (
+        f"The two datasets disagree about the forest at 2020: Hansen shows {hansen_ha:,.1f} ha at "
+        f"{min_canopy} percent canopy or more, WorldCover shows {worldcover_ha:,.1f} ha of tree cover "
+        f"({rel * 100:.0f} percent apart). {higher} sees more forest than {lower} here. "
+        "They use different definitions, sensors and dates, and neither is ground truth. "
+        "Treat the Hansen loss figure for this plot with caution and check it against imagery or a known plot."
+    )

@@ -60,6 +60,7 @@ def test_summarize_dist_window():
 
 def test_dist_without_credentials_is_503_with_instructions(monkeypatch):
     monkeypatch.delenv("EARTHDATA_TOKEN", raising=False)
+    monkeypatch.setattr(nasa, "_env_file_value", lambda name: None)  # a developer .env must not leak into the test
     monkeypatch.setattr(nasa.os.path, "expanduser", lambda p: "/nonexistent/.netrc")
     r = client.post("/v1/dist-alerts", json={"geometry": SQUARE})
     assert r.status_code == 503 and "EARTHDATA_TOKEN" in r.json()["detail"]

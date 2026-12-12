@@ -67,8 +67,8 @@ def test_api_baseline_with_fake_reader(monkeypatch):
     wc = r.json()["worldcover2020"]
     assert wc["loss_ha_after_2020_in_worldcover_forest"] == r.json()["loss_ha_between"]
     assert "2020 snapshot" in wc["note"]["dataset"]
-    # without the option the block is absent
-    r2 = client.post("/v1/check", json={"geometry": SQUARE})
+    # opting out leaves the block absent
+    r2 = client.post("/v1/check", json={"geometry": SQUARE, "baseline": "none"})
     assert "worldcover2020" not in r2.json()
 
 

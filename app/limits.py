@@ -15,6 +15,7 @@ from fastapi import HTTPException, Request
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "30"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
+RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "60"))  # recent_activity is an extra, so it gets less time
 TRUST_PROXY = os.environ.get("TRUST_PROXY") == "1"
 WINDOW_S = 60.0
 
@@ -44,6 +45,7 @@ class RateLimiter:
 
 limiter = RateLimiter()
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
+recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
 
 
 def client_ip(request: Request) -> str:
@@ -60,20 +62,21 @@ def rate_limit(request: Request):
         raise HTTPException(429, "rate limit exceeded, slow down", headers={"Retry-After": str(wait)})
 
 
-async def run_guarded(fn, *args, timeout=None):
+async def run_guarded(fn, *args, timeout=None, sem=None):
     """Run blocking fn in a worker thread under the concurrency cap and a timeout.
 
     The slot is released when the thread really finishes, not when the client gives up,
     so a timed-out job cannot be used to pile up unbounded background work.
     """
-    if not slots.acquire(blocking=False):
+    sem = sem or slots
+    if not sem.acquire(blocking=False):
         raise HTTPException(503, "server is busy, retry shortly", headers={"Retry-After": "5"})
 
     def work():
         try:
             return fn(*args)
         finally:
-            slots.release()
+            sem.release()
 
     loop = asyncio.get_running_loop()
     fut = loop.run_in_executor(None, work)
