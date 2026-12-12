@@ -50,6 +50,7 @@ Limits: polygon bounding box at most {hansen.MAX_SIDE_DEG:g} degree per side, {l
 
 OPENAPI_TAGS = [
     {"name": "check", "description": "The main call: loss, baseline, disagreement flag and recent activity in one response."},
+    {"name": "report", "description": "Downloadable reports (versioned JSON and a printable HTML page) for a check or a batch."},
     {"name": "recent", "description": "Near real time signals on their own: fires and DIST-ALERT."},
     {"name": "meta", "description": "Health and machine-readable discovery (llms.txt)."},
 ]
@@ -81,6 +82,20 @@ total loss in hectares.
 Limits: a batch of n plots counts as ceil(n / 5) requests against the {limits.RATE_LIMIT_PER_MIN} per minute per-IP limit, plots run a
 few at a time, and a large batch can take minutes (set `recent_activity` to false to make it much faster). Plots not started before the
 batch time limit come back as `timeout`. Same honesty rules as `/v1/check`: tree cover loss, not legal deforestation, not enough alone for EUDR.
+"""
+
+REPORT_EXAMPLE_REQUEST = {"geometry": EXAMPLE_POLYGON, "from_year": 2020, "to_year": hansen.LATEST_YEAR, "min_canopy": 30, "format": "html"}
+
+REPORT_DESCRIPTION = """
+A report for one plot (`geometry`) or many (`geojson` or `csv`, as in `/v1/check-batch`), with the same options as `/v1/check`.
+`format` `json` returns the full versioned report document (`report_version`, `generated_at`, the plot geometry, the years, every result,
+the dataset-disagreement warning, recent activity with its source and freshest dates, `data_used` with versions, licences and
+attributions, the method, the caveats and an EUDR note). `format` `html` returns the same content as a self-contained printable page
+with no scripts or external resources; use the browser's Print command and Save as PDF.
+
+The numbers are computed by this server, never taken from the caller. The same request made again within a few minutes reuses the
+earlier result (`analysis_computed_at` says when it ran). A batch counts toward the rate limit like `/v1/check-batch`. Not sufficient
+alone for EUDR; tree cover loss, not legal deforestation.
 """
 
 FIRES_DESCRIPTION = (
@@ -149,6 +164,7 @@ def render_llms_txt(base_url):
 
 - [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
 - [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as ceil(plots / 5) requests toward the rate limit.
+- [POST {base_url}/v1/report]({base_url}/v1/report): a downloadable report. Same body as /v1/check (`geometry`) or /v1/check-batch (`geojson` or `csv`), plus `format`: "json" (default, a versioned document with plot geometry, years, results, the dataset-disagreement warning, recent activity with sources and freshest dates, data versions, licences and attributions, method, caveats, generated timestamp and an EUDR note) or "html" (a printable page, no external resources; Print then Save as PDF). The server computes the numbers itself.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.
 - [POST {base_url}/v1/dist-alerts]({base_url}/v1/dist-alerts): NASA DIST-ALERT, UNVERIFIED, needs a server Earthdata login.
 - [GET {base_url}/v1/overlays]({base_url}/v1/overlays): tile URLs, dataset versions and credit text for the web map layers (NASA GIBS satellite imagery, tree cover loss, forest alerts). For people building a map, not needed to check a plot.

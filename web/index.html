@@ -294,6 +294,8 @@ function render(j) {
     c.append(el('p', `Not available: ${j.worldcover2020.reason}. The Hansen numbers above are unaffected, but there is no second dataset to compare with.`, 'note')); out.append(c);
   }
   if (j.recent_activity) out.append(recentBox(j.recent_activity));
+  const rb = el('div', undefined, 'box'); rb.append(el('h2', 'Report'));
+  rb.append(reportButtons(lastBody, status)); out.append(rb);
   const m = el('div', undefined, 'box'); m.append(el('h2', 'Method note'));
   m.append(el('p', `${j.method.dataset}. ${j.method.measures}`, 'note'));
   m.append(el('p', `Forest definition: ${j.method.forest_definition}.`, 'note'));
@@ -302,9 +304,33 @@ function render(j) {
 }
 
 
+
+/* Report buttons: the server re-runs (or reuses, within a few minutes) the same request and returns the report. */
+function reportButtons(body, say) {
+  const wrap = el('div'); 
+  const go = async (format) => {
+    const w = format === 'html' ? window.open('', '_blank') : null; /* open now, inside the click, so it is not blocked */
+    say('Building the report...');
+    try {
+      const r = await fetch(API + '/v1/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, format }) });
+      if (!r.ok) { const j = await r.json(); throw new Error(typeof j.detail === 'string' ? j.detail : 'The report could not be built.'); }
+      const text = await r.text();
+      if (format === 'html' && w) w.location = URL.createObjectURL(new Blob([text], { type: 'text/html' }));
+      else if (format === 'html') download('tree-cover-loss-report.html', text, 'text/html'); /* pop-up blocked: save the file instead */
+      else download('tree-cover-loss-report.json', text, 'application/json');
+      say('');
+    } catch (e) { if (w) w.close(); say(e.message, true); }
+  };
+  const a = el('button', 'Download report (printable)'); a.type = 'button'; a.onclick = () => go('html');
+  const b = el('button', 'Report as JSON', 'secondary'); b.type = 'button'; b.onclick = () => go('json');
+  wrap.append(a, b);
+  wrap.append(el('p', 'The report opens in a new tab. Use your browser\'s Print command and choose Save as PDF.', 'note'));
+  return wrap;
+}
+
 /* Many plots: upload, results table, CSV download. */
 const batchLayer = new L.FeatureGroup().addTo(map);
-let lastBatch = null;
+let lastBatch = null, lastBatchBody = null, lastBody = null;
 function batchStatus(msg, isErr) { const s = $('batchstatus'); s.textContent = msg; s.className = 'note' + (isErr ? ' bad' : ''); }
 function download(name, text, type) {
   const a = el('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
@@ -345,6 +371,7 @@ function renderBatch(j) {
   const dl = el('button', 'Download results (CSV)'); dl.type = 'button';
   dl.onclick = () => download('deforestation-check-results.csv', BatchTools.resultsToCsv(j.plots), 'text/csv');
   out.append(dl);
+  out.append(reportButtons(lastBatchBody, batchStatus));
   if (batchLayer.getLayers().length) map.fitBounds(batchLayer.getBounds(), { maxZoom: 14 });
 }
 $('gobatch').onclick = async () => {
@@ -355,6 +382,7 @@ $('gobatch').onclick = async () => {
   const body = { ...upload, shape: $('shape').value, default_radius_m: +$('radius').value || 100, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
   if ($('nowc').checked) body.baseline = 'none';
   if ($('norecent').checked) body.recent_activity = false;
+  lastBatchBody = body;
   $('gobatch').disabled = true; $('batchresult').replaceChildren();
   batchStatus('Checking every plot. A big file can take minutes; skipping recent activity makes it much faster.');
   try {
@@ -373,6 +401,7 @@ $('go').onclick = async () => {
   const body = { geometry, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
   if ($('nowc').checked) body.baseline = 'none';
   if ($('norecent').checked) body.recent_activity = false;
+  lastBody = body;
   $('go').disabled = true; status('Reading satellite tiles, this can take a while on a cold start...'); $('result').replaceChildren();
   try {
     const r = await fetch(API + '/v1/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

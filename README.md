@@ -130,6 +130,19 @@ Many plots in one call, up to 50 (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON 
 
 The drawing page has an upload box for this: pick a GeoJSON or CSV file, get the combined result, a results table, the plots drawn on the map and a CSV download of the table. The MCP tool `check_many` does the same for agents.
 
+### POST /v1/report
+
+A downloadable report for one plot or a batch. The body is a `/v1/check` body (`geometry`) or a `/v1/check-batch` body (`geojson` or `csv`), plus `format`:
+
+    {"geometry": {...}, "from_year": 2020, "to_year": 2025, "format": "html"}
+
+- **`"format": "json"`** (default) is the full report document, versioned by `report_version` (now `1.0`; it changes only when a field is removed or changes meaning, new fields can appear in any version). It holds `generated_at` and `analysis_computed_at`, the `request` options, every plot with its `geometry` and `geometry_facts` (vertices, bounding box, centroid), the full `result` (years, loss, loss by year, the WorldCover comparison and the `datasets_disagree` warning, `recent_activity` with its alert source and freshest dates, fires), the batch `summary`, `data_used` (the datasets that actually contributed, with the data version each reported, licence, attribution and URL), `method`, `caveats` and `eudr_note`.
+- **`"format": "html"`** is the same content as one printable page. No scripts, fonts, images or network calls, a Content-Security-Policy that forbids them, and a print stylesheet: open it, use the browser's Print command and choose Save as PDF. Plot ids come from your file, so every dynamic string is HTML-escaped (tested).
+- The report always says, near the top, that it is **not sufficient alone for EUDR**, and the caveats repeat that this is tree cover loss, not legal deforestation, and that alerts are hints.
+- **The server computes the numbers, never the caller.** A report is not built from results a client sends back, so it cannot be forged by editing numbers. To avoid running the check twice when you press the button after a check, the same request (any format) made within `REPORT_CACHE_TTL_S` (default 600 s) reuses the earlier result; `analysis_computed_at` tells you when it actually ran. A batch report counts toward the rate limit like `/v1/check-batch`.
+
+The result panel and the batch panel on the drawing page have **Download report (printable)** and **Report as JSON** buttons that call this endpoint with the same inputs.
+
 ### POST /v1/fires
 
     {"geometry": {...}, "days": 5}

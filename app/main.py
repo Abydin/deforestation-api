@@ -8,13 +8,13 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import batch, discovery, hansen, limits, nasa, overlays, recent, worldcover
+from . import batch, discovery, hansen, limits, nasa, overlays, recent, report, worldcover
 from .errors import ApiError, error_block
 from .summary import summarize_check
 
@@ -379,6 +379,70 @@ async def check_batch(req: BatchRequest, request: Request):
     plots = parse_batch(req)
     limits.charge(request, math.ceil(len(plots) / BATCH_PLOTS_PER_HIT) - 1)  # the dependency already counted one
     return await run_batch(req, plots)
+
+
+class ReportRequest(BatchRequest):
+    model_config = {"json_schema_extra": {"examples": [discovery.REPORT_EXAMPLE_REQUEST]}}
+
+    geometry: Optional[dict] = Field(
+        None, description="GeoJSON Polygon or MultiPolygon for a report on ONE plot (same as /v1/check). Use this OR geojson OR csv.",
+        examples=[discovery.EXAMPLE_POLYGON],
+    )
+    format: Literal["json", "html"] = Field("json", description="json: the full versioned report. html: a printable page (use the browser's Print, Save as PDF).")
+
+
+def _echo(req, batch_options=False):
+    out = {
+        "from_year": req.from_year, "to_year": req.to_year, "min_canopy": req.min_canopy, "baseline": req.baseline,
+        "recent_activity": req.recent_activity, "alert_days": req.alert_days, "alert_source": req.alert_source,
+        "dist_days": req.dist_days, "fires_days": req.fires_days, "fires_source": req.fires_source,
+    }
+    if batch_options:
+        out.update({"shape": req.shape, "default_radius_m": req.default_radius_m})
+    return out
+
+
+async def _report_document(req: ReportRequest, request: Request):
+    """Run the check (or batch) for a report, or reuse the same request's result from the last few minutes. The numbers always
+    come from this server's own pipeline, never from the caller."""
+    if sum(x is not None for x in (req.geometry, req.geojson, req.csv)) != 1:
+        raise ApiError(422, "invalid_input", "send exactly one of geometry (one plot), geojson (a FeatureCollection) or csv")
+    key = report.cache_key(req.model_dump(exclude={"format"}, exclude_unset=True))
+    doc = report.cache_get(key)
+    if doc is None:
+        computed_at = report._now()
+        if req.geometry is not None:
+            _check_options(req)
+            res = await run_check(_plot_request(req, req.geometry))
+            method = res.pop("method")
+            plots = [{"id": "plot", "ok": True, "geometry": req.geometry, "input": None, "result": res}]
+            doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
+        else:
+            plots = parse_batch(req)
+            limits.charge(request, math.ceil(len(plots) / BATCH_PLOTS_PER_HIT) - 1)
+            out = await run_batch(req, plots)
+            doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
+                   "summary_text": out["summary_text"], "method": out["method"]}
+        doc["computed_at"] = computed_at
+        report.cache_put(key, doc)
+    return report.build(doc["kind"], doc["request"], doc["plots"], doc["method"], doc["summary"], doc["summary_text"], doc["computed_at"])
+
+
+@app.post(
+    "/v1/report",
+    dependencies=[Depends(limits.rate_limit)],
+    tags=["report"],
+    summary="Downloadable report for a check or a batch: versioned JSON or a printable HTML page",
+    description=discovery.REPORT_DESCRIPTION,
+    responses={**discovery.ERROR_RESPONSES, 200: {"description": "format json: the report document. format html: a self-contained printable page.",
+                                                 "content": {"application/json": {}, "text/html": {}}}},
+)
+async def make_report(req: ReportRequest, request: Request):
+    rep = await _report_document(req, request)
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if req.format == "html":
+        return HTMLResponse(report.render_html(rep), headers={**headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
+    return JSONResponse(rep, headers={**headers, "Content-Disposition": 'attachment; filename="tree-cover-loss-report.json"'})
 
 
 @app.get(
