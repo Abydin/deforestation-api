@@ -10,7 +10,7 @@ Checked on 2026-12-12 against the official pages named below. "Verified" means I
 - Citation: Hansen, M. C., et al. 2013. High-Resolution Global Maps of 21st-Century Forest Cover Change. Science 342 (15 November): 850-53. Data: https://glad.earthengine.app/view/global-forest-change. **Verified**, same page.
 - Changes made here: pixel counts converted to hectares, restricted to a polygon and a canopy threshold, and the tiles are re-encoded as Cloud Optimized GeoTIFFs (values unchanged).
 
-## ESA WorldCover 2020 v100 (optional baseline)
+## ESA WorldCover 2020 v100 (baseline, on by default in /v1/check)
 
 - Licence: CC BY 4.0, "free of charge, without restriction of use". **Verified**, https://esa-worldcover.org/en/data-access
 - Attribution for a published map: "© ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium". **Verified**, same page.
@@ -34,6 +34,7 @@ Checked on 2026-12-12 against the official pages named below. "Verified" means I
 - Provider metadata lists the licence link as NASA's Earthdata data use policy, and says extra usage constraints are in Section 5 of the product ATBD. **Verified** from CMR that these pointers exist. **Not verified**: the text of either (the Earthdata page returned 403 and I did not read the ATBD).
 - DOI: 10.5067/SNWG/OPERA_L3_DIST-ALERT-HLS_V1.001, publisher NASA LP DAAC (from CMR).
 - Data files need an Earthdata login. Search (CMR) is public. Verified by an anonymous request, which was redirected to urs.earthdata.nasa.gov.
+- `/v1/check` now queries FIRMS and DIST-ALERT on every call unless `recent_activity` is false, so one server key and one Earthdata token serve all callers. That is the shared-account case below, and it is **not verified** as allowed.
 - Each person who uses the integration should use their own Earthdata account and token. Do not share one account behind a public service without checking NASA's terms. **Not verified.**
 
 ## OpenStreetMap basemap (drawing page)

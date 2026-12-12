@@ -30,6 +30,8 @@
   td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
   .note { font-size:12.5px; color:var(--muted); margin-top:10px; }
   .box { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-top:14px; background:var(--bg); }
+  .box.warn { border-color:var(--warn); background:#fbf1ea; }
+  .box.warn h2 { color:var(--warn); }
   .box h2 { font-size:14px; margin:0 0 4px; }
   svg text { font:10px system-ui,sans-serif; fill:#5b6b62; }
   .check { display:flex; align-items:center; gap:8px; font-weight:400; margin:12px 0 0; }
@@ -48,7 +50,8 @@
     <div><label for="to">To year</label><input id="to" type="number" min="2001" max="2025" value="2025"></div>
     <div><label for="canopy">Min canopy %</label><input id="canopy" type="number" min="1" max="100" value="30"></div>
   </div>
-  <label class="check"><input id="wc" type="checkbox"> Compare with ESA WorldCover 2020 (optional, slower)</label>
+  <label class="check"><input id="nowc" type="checkbox"> Skip the ESA WorldCover 2020 comparison (faster)</label>
+  <label class="check"><input id="norecent" type="checkbox"> Skip recent activity (fires and disturbance alerts)</label>
 
   <label for="gj">Polygon (GeoJSON, lon/lat)</label>
   <textarea id="gj" spellcheck="false" placeholder='{"type":"Polygon","coordinates":[[[lon,lat],...]]}'></textarea>
@@ -56,8 +59,8 @@
   <div id="status" role="status"></div>
   <div id="result"></div>
 
-  <p class="note">Method: this measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for EUDR due diligence. Savanna and cocoa agroforestry are weak spots, so check known plots first.</p>
-  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). Optional baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only.</p>
+  <p class="note">Method: this measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for EUDR due diligence. Savanna and cocoa agroforestry are weak spots, so check known plots first. Fires and disturbance alerts are hints, not proof, and the alert status mapping is unverified.</p>
+  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Recent activity: NASA FIRMS and NASA OPERA DIST-ALERT (HLS). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only.</p>
 </aside>
 <div id="map"></div>
 </div>
@@ -136,6 +139,38 @@ function chart(byYear) {
   return svg;
 }
 
+function recentBox(r) {
+  const c = el('div', undefined, 'box'); c.append(el('h2', 'Recent activity (near real time)'));
+  if (r.requested === false) { c.append(el('p', 'Skipped at your request.', 'note')); return c; }
+  if (!r.available) c.append(el('p', `Not available: ${r.reason}`, 'note'));
+  const d = r.dist_alert, f = r.fires;
+  if (d) {
+    c.append(el('h2', 'Vegetation disturbance alerts (DIST-ALERT)'));
+    if (d.available) {
+      c.append(table([
+        ['Window', `${d.window_start} to ${d.window_end}`],
+        ['Alert area in window (ha)', fmt(d.alert_ha_in_window)],
+        ['Freshest alert date', d.latest_alert_date || 'none seen'],
+        ['Freshest satellite pass', d.latest_granule_date || 'unknown'],
+      ]));
+    } else c.append(el('p', `Not available: ${d.reason}`, 'note'));
+    c.append(el('p', d.note, 'note'));
+  }
+  if (f) {
+    c.append(el('h2', `Active fires (${f.source})`));
+    if (f.available) {
+      c.append(table([
+        ['Window', `${f.window_start} to ${f.window_end}`],
+        ['Fire detections in plot', fmt(f.count)],
+        ['Freshest detection date', f.latest_detection_date || 'none in this window'],
+      ]));
+    } else c.append(el('p', `Not available: ${f.reason}`, 'note'));
+    c.append(el('p', f.note, 'note'));
+  }
+  c.append(el('p', `${r.note} Checked ${r.as_of || 'just now'} (UTC).`, 'note'));
+  return c;
+}
+
 function render(j) {
   const out = $('result'); out.replaceChildren();
   const a = el('div', undefined, 'box'); a.append(el('h2', `Result, ${j.from_year} to ${j.to_year}`));
@@ -150,8 +185,12 @@ function render(j) {
   const t = el('table'); Object.keys(j.loss_ha_by_year).sort().forEach((y) => { const tr = el('tr'); tr.append(el('td', y), el('td', fmt(j.loss_ha_by_year[y]), 'n')); t.append(tr); });
   if (t.children.length) b.append(t);
   out.append(b);
-  if (j.worldcover2020) {
-    const w = j.worldcover2020, c = el('div', undefined, 'box'); c.append(el('h2', 'ESA WorldCover 2020 comparison (optional)'));
+  if (j.datasets_disagree) {
+    const d = el('div', undefined, 'box warn'); d.append(el('h2', 'Datasets disagree'));
+    d.append(el('p', j.disagreement_note, 'note')); out.insertBefore(d, out.firstChild);
+  }
+  if (j.worldcover2020 && j.worldcover2020.available) {
+    const w = j.worldcover2020, c = el('div', undefined, 'box'); c.append(el('h2', 'ESA WorldCover 2020 baseline'));
     c.append(table([
       ['WorldCover forest 2020 (ha)', fmt(w.worldcover_forest_ha_2020)],
       ['Hansen forest 2020 (ha)', fmt(w.hansen_forest_ha_2020)],
@@ -162,7 +201,11 @@ function render(j) {
       ['Hansen loss after 2020 outside WorldCover forest (ha)', fmt(w.loss_ha_after_2020_outside_worldcover_forest)],
     ]));
     c.append(el('p', w.note.loss_after_2020, 'note')); out.append(c);
+  } else if (j.worldcover2020) {
+    const c = el('div', undefined, 'box'); c.append(el('h2', 'ESA WorldCover 2020 baseline'));
+    c.append(el('p', `Not available: ${j.worldcover2020.reason}. The Hansen numbers above are unaffected, but there is no second dataset to compare with.`, 'note')); out.append(c);
   }
+  if (j.recent_activity) out.append(recentBox(j.recent_activity));
   const m = el('div', undefined, 'box'); m.append(el('h2', 'Method note'));
   m.append(el('p', `${j.method.dataset}. ${j.method.measures}`, 'note'));
   m.append(el('p', `Forest definition: ${j.method.forest_definition}.`, 'note'));
@@ -175,7 +218,8 @@ $('go').onclick = async () => {
   try { geometry = JSON.parse($('gj').value); if (geometry.type === 'Feature') geometry = geometry.geometry; }
   catch (e) { return status('Draw a polygon or paste valid GeoJSON first.', true); }
   const body = { geometry, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
-  if ($('wc').checked) body.baseline = 'worldcover2020';
+  if ($('nowc').checked) body.baseline = 'none';
+  if ($('norecent').checked) body.recent_activity = false;
   $('go').disabled = true; status('Reading satellite tiles, this can take a while on a cold start...'); $('result').replaceChildren();
   try {
     const r = await fetch(API + '/v1/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

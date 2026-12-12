@@ -1,6 +1,6 @@
 # Deforestation check API
 
-Give it a plot polygon and two years. It returns the tree cover at the first year and the tree cover lost between the years, plus loss by year. Optional layers add a 2020 land cover comparison, active fires and recent vegetation disturbance alerts.
+Give it a plot polygon and two years. One call to `/v1/check` returns the tree cover at the first year, the tree cover lost between the years and loss by year, an ESA WorldCover 2020 baseline next to it, a flag when the two datasets disagree, and recent activity (vegetation disturbance alerts and active fires) for the same polygon.
 
 There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart).
 
@@ -40,9 +40,16 @@ All `POST` endpoints take a GeoJSON `Polygon` or `MultiPolygon` in lon/lat.
 
 ### POST /v1/check
 
-    {"geometry": {...}, "from_year": 2020, "to_year": 2025, "min_canopy": 30, "baseline": "worldcover2020"}
+    {"geometry": {...}, "from_year": 2020, "to_year": 2025, "min_canopy": 30}
 
-Returns `area_ha`, `forest_ha_2000`, `forest_ha_at_from_year`, `loss_ha_between`, `loss_ha_by_year` and a `method` block. `baseline` is optional. With `"worldcover2020"` (needs `to_year` above 2020) it adds a clearly labelled `worldcover2020` block: forest hectares at 2020 by ESA WorldCover (class 10, tree cover) next to the Hansen figure, how much they agree, and Hansen loss after 2020 inside and outside WorldCover forest. WorldCover is a 2020 snapshot. It is a comparison, not a ground truth.
+One response carries four things:
+
+1. **Hansen loss**: `area_ha`, `forest_ha_2000`, `forest_ha_at_from_year`, `loss_ha_between`, `loss_ha_by_year`. Tree cover loss, not legal deforestation.
+2. **WorldCover baseline** (`worldcover2020`, on by default): ESA WorldCover 2020 tree cover (class 10) next to Hansen forest at 2020, how much they agree, and Hansen loss after 2020 inside and outside WorldCover forest. If WorldCover cannot be read, the block is `{"available": false, "reason": ...}` and the Hansen numbers are unaffected. Opt out with `"baseline": "none"` (or `null`). A default baseline is skipped when `to_year` is 2020 or earlier; asking for `"worldcover2020"` explicitly with such a `to_year` is a 422.
+3. **Disagreement flag**: `datasets_disagree` and a plain-language `disagreement_note`. True when Hansen forest at 2020 (at your `min_canopy`) and WorldCover tree cover differ by more than 50 percent of the larger figure and by more than 1 ha. The rule is written in `method.disagreement_rule`. It is a warning to check the plot, not a verdict on which dataset is right. `null` when the baseline is off or unavailable.
+4. **Recent activity** (`recent_activity`, on by default): DIST-ALERT (`dist_days`, default 30) and FIRMS fires (`fires_days`, default 7, max 10, source `fires_source`, default `VIIRS_NOAA21_NRT`). Each part states its window and its freshest observation date (`latest_alert_date`, `latest_granule_date`, `latest_detection_date`). It fails soft: with a missing key or NASA down the block comes back with `available: false` and a `reason`, and the rest of the check is returned normally. Opt out with `"recent_activity": false`. FIRMS allows 5 days per request, so longer windows are stitched from dated requests. `method.freshness` states how current each dataset is.
+
+The Earthdata token and FIRMS key can live in the environment or the gitignored `.env`. A fire or an alert is a hint, not proof, and the DIST-ALERT status code mapping is still unverified (see below).
 
 ### POST /v1/fires
 
@@ -54,7 +61,7 @@ NASA FIRMS active fire detections inside the polygon for the last 1 to 5 days (t
 
     {"geometry": {...}, "days": 30}
 
-NASA OPERA DIST-ALERT (HLS, 30 m, updated within days). Searching granules is public, but the data files need an Earthdata login (checked: an anonymous request is redirected to the login page). The code reads credentials from `EARTHDATA_TOKEN` or a `urs.earthdata.nasa.gov` entry in `~/.netrc`, and answers 503 with instructions when neither is set. It is tested against a fake reader only. The status code mapping and the date base are taken from the product spec from memory and are not verified. Adjacent granules overlap, so hectares near a tile edge can be counted twice.
+NASA OPERA DIST-ALERT (HLS, 30 m, updated within days). Searching granules is public, but the data files need an Earthdata login (checked: an anonymous request is redirected to the login page). The code reads credentials from `EARTHDATA_TOKEN` or a `urs.earthdata.nasa.gov` entry in `~/.netrc`, and answers 503 with instructions when neither is set. It is tested against a fake reader, plus one live run on 2026-12-12 on a 123 ha Nigerian plot that returned granules and dates (the numbers were not checked against any ground data). The status code mapping and the date base are taken from the product spec from memory and are not verified. Adjacent granules overlap, so hectares near a tile edge can be counted twice.
 
 To enable it, as the account owner:
 
@@ -63,7 +70,7 @@ To enable it, as the account owner:
 
 ### Public API guards
 
-In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (default 30 per IP), `MAX_CONCURRENT` (4 running analyses, extra requests get 503), `REQUEST_TIMEOUT_S` (120, then 504), `TRUST_PROXY=1` to read the client IP from `X-Forwarded-For` (only behind a proxy you control), `CORS_ORIGINS` (default `*`). Run a single worker, or put a shared limiter in front, if you need global limits.
+In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (default 30 per IP), `MAX_CONCURRENT` (4 running analyses, extra requests get 503), `REQUEST_TIMEOUT_S` (120, then 504), `RECENT_TIMEOUT_S` (60, then recent_activity is marked unavailable, the check still returns), `TRUST_PROXY=1` to read the client IP from `X-Forwarded-For` (only behind a proxy you control), `CORS_ORIGINS` (default `*`). Run a single worker, or put a shared limiter in front, if you need global limits.
 
 ## Spot checks on real plots
 
@@ -92,7 +99,7 @@ What the numbers say, and what they do not:
 | Layer | Source | Freshness |
 |---|---|---|
 | Tree cover and loss | UMD/Hansen Global Forest Change v1.13, 30 m | annual, 2000 to 2025 |
-| Forest baseline (optional) | ESA WorldCover 2020 v100, 10 m | one 2020 snapshot |
+| Forest baseline | ESA WorldCover 2020 v100, 10 m | one 2020 snapshot |
 | Active fires | NASA FIRMS VIIRS NRT, 375 m | near real time (hours) |
 | Disturbance alerts | NASA OPERA DIST-ALERT (HLS), 30 m | days, needs Earthdata login, unverified |
 
