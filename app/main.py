@@ -1,10 +1,10 @@
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
 
-from . import hansen, nasa
+from . import hansen, limits, nasa
 
 app = FastAPI(title="Deforestation check API", version="0.1.0")
 
@@ -74,26 +74,26 @@ class DistRequest(BaseModel):
     days: int = Field(30, ge=1, le=90)
 
 
-def _upstream(fn, *args):
+async def _upstream(fn, *args):
     try:
-        return fn(*args)
+        return await limits.run_guarded(fn, *args)
     except nasa.CredentialsMissing as e:
         raise HTTPException(503, str(e))
     except nasa.UpstreamError as e:
         raise HTTPException(502, str(e))
 
 
-@app.post("/v1/fires")
-def fires(req: FiresRequest):
+@app.post("/v1/fires", dependencies=[Depends(limits.rate_limit)])
+async def fires(req: FiresRequest):
     geom = parse_geometry(req.geometry)
-    res = _upstream(nasa.active_fires, geom, req.days)
+    res = await _upstream(nasa.active_fires, geom, req.days)
     return {**res, "method": FIRES_NOTE}
 
 
-@app.post("/v1/dist-alerts")
-def dist_alerts(req: DistRequest):
+@app.post("/v1/dist-alerts", dependencies=[Depends(limits.rate_limit)])
+async def dist_alerts(req: DistRequest):
     geom = parse_geometry(req.geometry)
-    res = _upstream(nasa.dist_alerts, geom, req.days)
+    res = await _upstream(nasa.dist_alerts, geom, req.days)
     return {**{k: (round(v, 3) if isinstance(v, float) else v) for k, v in res.items()}, "method": DIST_NOTE}
 
 
@@ -102,14 +102,14 @@ def health():
     return {"ok": True}
 
 
-@app.post("/v1/check")
-def check(req: CheckRequest):
+@app.post("/v1/check", dependencies=[Depends(limits.rate_limit)])
+async def check(req: CheckRequest):
     if not (2000 <= req.from_year < req.to_year <= hansen.LATEST_YEAR):
         raise HTTPException(422, f"need 2000 <= from_year < to_year <= {hansen.LATEST_YEAR}")
     if req.baseline and req.to_year <= 2020:
         raise HTTPException(422, "baseline worldcover2020 needs to_year > 2020")
     geom = parse_geometry(req.geometry)
-    res = hansen.analyse(geom, req.min_canopy, req.from_year, req.to_year, req.baseline)
+    res = await limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, req.baseline)
     wc = res.pop("worldcover", None)
     out = {
         "from_year": req.from_year,
