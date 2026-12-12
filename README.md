@@ -1,14 +1,15 @@
-# Deforestation check API
+# Global deforestation check API
 
-Give it a plot polygon and two years. One call to `/v1/check` returns the tree cover at the first year, the tree cover lost between the years and loss by year, an ESA WorldCover 2020 baseline next to it, a flag when the two datasets disagree, and recent activity (vegetation disturbance alerts and active fires) for the same polygon.
+Give it a plot polygon anywhere between 60S and 80N and two years. One call to `/v1/check` returns the tree cover at the first year, the tree cover lost between the years and loss by year, an ESA WorldCover 2020 baseline next to it, a flag when the two datasets disagree, and recent activity for the same polygon: forest alerts (GFW integrated alerts, RADD, or DIST-ALERT as the last resort) and active fires.
 
-There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart).
+There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart, and which alert source answered and how fresh it is).
 
 ## What it measures, and what it does not
 
 - It measures **tree cover loss** (UMD/Hansen). It does **not** measure legal deforestation. Plantation harvest, fire and natural disturbance count as loss. Tree cover gain after 2000 is ignored.
-- It is **not enough on its own for EUDR due diligence**. EUDR uses the FAO forest definition and the EU JRC 2020 forest map as reference, and this API uses neither.
-- **Savanna and cocoa caveats.** Hansen canopy is weak in dry savanna and under cocoa agroforestry. The forest number swings hard with the canopy threshold (see the spot checks below). Check known plots before trusting a number for Nigeria, and do not read a single threshold as truth.
+- It is **not enough on its own for formal due diligence** such as EUDR. EUDR uses the FAO forest definition and the EU JRC 2020 forest map as reference, and this API uses neither.
+- **Biome caveats.** Hansen canopy is weak in dry savanna, tree crops and agroforestry, anywhere in the world. The forest number swings hard with the canopy threshold (see the spot checks below). Check known plots before trusting a number, and do not read a single threshold as truth.
+- **Alerts are tropical only.** GFW integrated alerts cover 30N to 30S, RADD the humid tropical forests of South America, Central America, sub-Saharan Africa and Southeast Asia. Outside that, no alert source returns data, and the response says so instead of reporting zero.
 - Polygon bounding boxes are capped at 1 degree per side.
 
 ## Run
@@ -18,16 +19,21 @@ There is a drawing page at `/` (draw or paste a polygon, pick years, see the num
     open http://127.0.0.1:8099/
     .venv/bin/python -m pytest
 
-### Speed: local tile cache (optional, recommended)
+### Speed: local tile cache
 
-The public Hansen tiles are striped GeoTIFFs, so reading them live over HTTP is slow. `scripts/fetch_tiles.py` downloads tiles with parallel ranged requests and converts them to tiled, compressed Cloud Optimized GeoTIFFs in `data/hansen/` (gitignored). The default list is the four tiles that cover Nigeria (`20N_000E 20N_010E 10N_000E 10N_010E`, about 1.4 GB downloaded, less on disk after conversion).
+The public Hansen tiles are striped GeoTIFFs, so reading them live over HTTP is slow. The server therefore keeps a local cache of tiled, compressed Cloud Optimized GeoTIFFs in `HANSEN_CACHE` (default `data/hansen`, gitignored).
 
-    .venv/bin/python -I scripts/fetch_tiles.py --workers 8
-    .venv/bin/python -I scripts/fetch_tiles.py --tiles 10S_070W --workers 8   # any other Hansen tile
+- **Cache on first use.** The first request for a tile that is not cached is answered over plain HTTP, exactly as before. The server also queues that tile for a background download and conversion, so the next request for that area is fast. One tile is a pair of files, about 0.3 to 1 GB downloaded per tile. Any failure (full disk, unwritable folder, network fault) is logged and the server just keeps using HTTP. A tile that failed is not retried for 15 minutes.
+- **Bounded.** `HANSEN_CACHE_MAX_MB` (default 4096) caps the cache folder. When a new tile would not fit, it is not downloaded. Nothing is ever evicted, so a full cache stops growing instead of deleting tiles you fetched on purpose. `HANSEN_AUTOCACHE=0` turns the feature off.
+- **Pre-fetch.** `scripts/fetch_tiles.py` warms the cache ahead of time for any tiles, by name or by bounding box. Hansen tiles are 10 by 10 degrees, named by the upper-left corner:
 
-The API prefers a tile in `HANSEN_CACHE` (default `data/hansen`) and falls back to HTTP for tiles it does not have. `HANSEN_BASE` and `HANSEN_NAME` still point the fallback at another folder or mirror.
+      .venv/bin/python -I scripts/fetch_tiles.py --tiles 10S_070W 10N_110E --workers 8
+      .venv/bin/python -I scripts/fetch_tiles.py --bbox -63 -11 -62 -10     # minx miny maxx maxy, lon/lat
+      .venv/bin/python -I scripts/fetch_tiles.py --bbox 95 -6 120 8 --dry-run   # just list the tiles
 
-Measured on the 2 km Nigerian plot (bbox 9.99,8.00,10.01,8.02, two tiles), same machine, same day:
+`HANSEN_BASE` and `HANSEN_NAME` still point the fallback at another folder or mirror (a local folder is read as is and is never auto-cached).
+
+Measured on a 2 km plot in northern Nigeria (bbox 9.99,8.00,10.01,8.02, two tiles), same machine, same day:
 
 | Reads | Seconds |
 |---|---|
@@ -47,9 +53,60 @@ One response carries four things:
 1. **Hansen loss**: `area_ha`, `forest_ha_2000`, `forest_ha_at_from_year`, `loss_ha_between`, `loss_ha_by_year`. Tree cover loss, not legal deforestation.
 2. **WorldCover baseline** (`worldcover2020`, on by default): ESA WorldCover 2020 tree cover (class 10) next to Hansen forest at 2020, how much they agree, and Hansen loss after 2020 inside and outside WorldCover forest. If WorldCover cannot be read, the block is `{"available": false, "reason": ...}` and the Hansen numbers are unaffected. Opt out with `"baseline": "none"` (or `null`). A default baseline is skipped when `to_year` is 2020 or earlier; asking for `"worldcover2020"` explicitly with such a `to_year` is a 422.
 3. **Disagreement flag**: `datasets_disagree` and a plain-language `disagreement_note`. True when Hansen forest at 2020 (at your `min_canopy`) and WorldCover tree cover differ by more than 50 percent of the larger figure and by more than 1 ha. The rule is written in `method.disagreement_rule`. It is a warning to check the plot, not a verdict on which dataset is right. `null` when the baseline is off or unavailable.
-4. **Recent activity** (`recent_activity`, on by default): DIST-ALERT (`dist_days`, default 30) and FIRMS fires (`fires_days`, default 7, max 10, source `fires_source`, default `VIIRS_NOAA21_NRT`). Each part states its window and its freshest observation date (`latest_alert_date`, `latest_granule_date`, `latest_detection_date`). It fails soft: with a missing key or NASA down the block comes back with `available: false` and a `reason`, and the rest of the check is returned normally. Opt out with `"recent_activity": false`. FIRMS allows 5 days per request, so longer windows are stitched from dated requests. `method.freshness` states how current each dataset is.
+4. **Recent activity** (`recent_activity`, on by default), described next.
 
-The Earthdata token and FIRMS key can live in the environment or the gitignored `.env`. A fire or an alert is a hint, not proof, and the DIST-ALERT status code mapping is still unverified (see below).
+#### recent_activity
+
+    "recent_activity": {
+      "alert_source": "gfw_integrated_alerts",      // or wur_radd_alerts, opera_dist_alert, null
+      "alert_freshest_date": "2026-12-02",          // newest alert inside your polygon, null if none
+      "alerts": { "dataset_version": "v20261212", "alert_ha_in_window": 0.079, "alert_ha_high_confidence_in_window": 0,
+                  "alert_ha_any_date": 4.19, "area_freshest_alert_date": "2026-12-10", "pixel_size_m": 9.4, ... },
+      "dist_alert": {...}, "fires": {...}
+    }
+
+- **Alert source is chosen per polygon by what returns data.** `alert_source: "auto"` (the default) tries `gfw_integrated_alerts` (GLAD-L, GLAD-S2 and RADD combined, daily, 30N to 30S), then `wur_radd_alerts` (RADD radar, humid tropics), then `opera_dist_alert` (NASA DIST-ALERT, needs an Earthdata login, so it is the last resort). The first source that returns data wins. Name one source to use only that one. The reasons the earlier sources were passed over are in `alerts.skipped_sources`.
+- **"Returns data" means the source shows alerts somewhere in a coarse tile (about 150 km) around the polygon.** That tells the feed is live for the region. An empty area then reads as `alert_ha_in_window: 0` with a real `alerts` block. When no source returns data, `alert_source` is `null`, `alerts.available` is false and no hectare figure is given: no data is not "checked and clean".
+- **Windows and freshness.** `alert_days` (default 30, 1 to 365) is the look-back window for the GFW sources. `alert_freshest_date` is the newest alert date inside the polygon; `alerts.area_freshest_alert_date` is the newest anywhere in the surrounding tile (proof the feed is current there); `alerts.dataset_content_date` is the dataset's own last-update date. `alerts.ha_in_window_by_system` (integrated only) splits the area by GLAD-L, GLAD-S2 and RADD.
+- **Fires.** FIRMS fires (`fires_days`, default 7, max 10, source `fires_source`, default `VIIRS_NOAA21_NRT`). Needs a free `FIRMS_MAP_KEY`.
+- **Fails soft.** With a missing key or a provider down, the block comes back with `available: false` and a `reason`, and the rest of the check is returned normally. Opt out with `"recent_activity": false`. `method.freshness` states how current each dataset is.
+
+The Earthdata token and FIRMS key can live in the environment or the gitignored `.env`. A fire or an alert is a hint, not proof.
+
+#### How the GFW alerts are read (and what is verified)
+
+No key, no login: `GET https://data-api.globalforestwatch.org/dataset/<name>/latest` gives the newest version and its `content_date`, then the PNG tiles at `https://tiles.globalforestwatch.org/<name>/<version>/default/{z}/{x}/{y}.png` are fetched (zoom 14, about 10 m, dropping to a lower zoom for big polygons so a request never reads more than 36 tiles) and counted inside the polygon.
+
+- **Verified.** The pixel encoding (`day = red * 255 + green`, days since 2014-12-31) matches GFW's own front-end decoder source (github.com/wri/gfw, `providers/datasets-provider/config.js`). Checked against live data on 2026-12-12: the oldest alert dates are 2019-01 in Africa and 2020-01 elsewhere, which are the documented archive starts; no date is later than the dataset's `content_date`; at zoom 14, 97 to 100 percent of RADD pixels carry the same day in the integrated set; where the dates differ they are almost all multiples of 12 days, the Sentinel-1 cadence. Decoding is tested on a real tile fixture, and I broke the decoder on purpose to confirm those tests fail.
+- **Not verified.** The confidence rule (`blue >= 200` is high) and the per-system alpha bits come from GFW's decoder source only. I did not match any alert to a known clearing event on the ground or in imagery, so I cannot say how many alerts are real. Alert area is counted on web-map tiles, not the native grid, so it is approximate. GFW's terms for automated reads of the tile cache were not read (see `DATA-LICENCES.md`).
+- **DIST-ALERT** (`/v1/dist-alerts`, and the last-resort alert source) stays **unverified**: the status code mapping and the date base are from the product spec from memory.
+
+#### Alert coverage actually tested (2026-12-12)
+
+`scripts/alert_coverage.py` reads one coarse tile around each site and prints what each source returns. Alert pixel counts are for that one tile; the date is the newest alert in it.
+
+| Region | Site | gfw_integrated_alerts | wur_radd_alerts |
+|---|---|---|---|
+| Amazon | Brazil, Rondonia | data, to 2026-12-10 | data, to 2026-12-02 |
+| Amazon | Brazil, central Amazon | data, to 2026-12-10 | data, to 2026-11-27 |
+| Amazon | Peru, Madre de Dios | data, to 2026-11-29 | data, to 2026-11-29 |
+| Andes foothills | Colombia, Caqueta | data, to 2026-12-05 | data, but newest is 2026-07-05 |
+| Dry forest | Bolivia, Chiquitania | data, to 2026-12-08 | data, to 2026-11-27 |
+| Central America | Mexico, Chiapas | data, to 2026-12-07 | data, to 2026-11-29 |
+| Congo basin | DR Congo | data, to 2026-12-05 | data, to 2026-12-01 |
+| Congo basin | Cameroon SE, Gabon | data, to 2026-12-06 / 12-02 | data, to 2026-12-02 |
+| West Africa | Cote d'Ivoire | data, to 2026-12-08 | data (few pixels), to 2026-11-27 |
+| West Africa | Nigeria, Cross River | data, to 2026-12-02 | data, to 2026-11-23 |
+| East Africa | Ethiopia highlands | data, to 2026-12-03 | data, to 2026-11-25 |
+| Indian Ocean | Madagascar, east | data, to 2026-12-07 | data, to 2026-11-09 |
+| Southeast Asia | Borneo, Sumatra, Sarawak | data, to 2026-12-06 or 07 | data, to 2026-11-26 to 12-01 |
+| Southeast Asia | Myanmar N, Cambodia, Laos | data, to 2026-12-05 to 07 | data, to 2026-11-20 to 12-01 |
+| Oceania | Papua New Guinea | data, to 2026-12-03 | data, to 2026-11-30 |
+| South Asia | India, Western Ghats | data, to 2026-12-04 | **no data** |
+| Oceania | Australia, Queensland | sparse (524 px), to 2026-11-12 | **no data** |
+| Temperate and boreal | Germany, Canada, Siberia | **no data** | **no data** |
+
+Live end-to-end runs through `/v1/check` on 2026-12-12 on small plots in Rondonia, central Amazon, the Congo basin, Borneo, Cote d'Ivoire and northern Nigeria all picked `gfw_integrated_alerts`, and a plot in Germany fell through to DIST-ALERT because this server has an Earthdata token. Tropical coverage not in this table was not tested and is not claimed. A site with "no data" is a site where the tile showed no alerts at all; I cannot tell from here whether that is outside coverage or simply nothing flagged.
 
 ### POST /v1/fires
 
@@ -61,7 +118,7 @@ NASA FIRMS active fire detections inside the polygon for the last 1 to 5 days (t
 
     {"geometry": {...}, "days": 30}
 
-NASA OPERA DIST-ALERT (HLS, 30 m, updated within days). Searching granules is public, but the data files need an Earthdata login (checked: an anonymous request is redirected to the login page). The code reads credentials from `EARTHDATA_TOKEN` or a `urs.earthdata.nasa.gov` entry in `~/.netrc`, and answers 503 with instructions when neither is set. It is tested against a fake reader, plus one live run on 2026-12-12 on a 123 ha Nigerian plot that returned granules and dates (the numbers were not checked against any ground data). The status code mapping and the date base are taken from the product spec from memory and are not verified. Adjacent granules overlap, so hectares near a tile edge can be counted twice.
+NASA OPERA DIST-ALERT (HLS, 30 m, updated within days). Searching granules is public, but the data files need an Earthdata login (checked: an anonymous request is redirected to the login page). The code reads credentials from `EARTHDATA_TOKEN` or a `urs.earthdata.nasa.gov` entry in `~/.netrc`, and answers 503 with instructions when neither is set. It is tested against a fake reader, plus live runs that returned granules and dates (the numbers were not checked against any ground data). The status code mapping and the date base are taken from the product spec from memory and are not verified. Adjacent granules overlap, so hectares near a tile edge can be counted twice. Because the GFW sources need no login, DIST-ALERT is now only the last resort inside `/v1/check`.
 
 To enable it, as the account owner:
 
@@ -74,41 +131,54 @@ In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (d
 
 ## Spot checks on real plots
 
-2 km boxes picked by hand, canopy 30, 2020 to 2025, with the WorldCover baseline. Reproduce with `scripts/real_plots.py`. These show where the two datasets disagree. They are **not an accuracy measurement**: I have no ground truth for any of these plots.
+Small boxes (about 490 ha unless noted) picked by hand on four continents, canopy 30, 2020 to 2025, with the WorldCover baseline. Reproduce with `scripts/real_plots.py`. These show where the two datasets disagree. They are **not an accuracy measurement**: I have no ground truth for any of these plots. Nigeria is one example among several.
 
-| Plot (2 km box, about 490 ha) | Hansen forest 2020 (ha) | WorldCover forest 2020 (ha) | Both (ha) | Hansen loss 2021 to 2025 (ha) |
+| Plot | Hansen forest 2020 (ha) | WorldCover forest 2020 (ha) | Both (ha) | Hansen loss 2021 to 2025 (ha) |
 |---|---|---|---|---|
-| Cross River, Oban hills (8.60E 5.40N) | 446 | 486 | 442 | 36.0 |
-| Omo Forest Reserve (4.40E 6.85N) | 402 | 492 | 402 | 10.9 |
-| Ondo cocoa belt (5.00E 7.20N) | 481 | 484 | 479 | 0.5 |
-| Osun cocoa, Ife area (4.55E 7.45N) | 12 | 144 | 10 | 0.0 |
-| Nigeria timing plot, savanna (9.99E 8.00N) | 0.5 | 35 | 0 | 0.0 |
-| Rondonia (62.50W 10.80S, 122 ha box) | 70 | 77 | 57 | 1.6 |
+| Brazil, Rondonia (122 ha box) | 70 | 77 | 57 | 1.6 |
+| Brazil, Cerrado savanna | 38 | 71 | 33 | 2.4 |
+| Bolivia, Chiquitania dry forest | 471 | 475 | 471 | 0.0 |
+| DR Congo, Congo basin | 493 | 496 | 493 | 0.0 |
+| Cote d'Ivoire | 248 | 382 | 212 | 3.6 |
+| Nigeria, Cross River (Oban hills) | 446 | 486 | 442 | 36.0 |
+| Nigeria, Omo Forest Reserve | 402 | 492 | 402 | 10.9 |
+| Nigeria, Ondo forest and tree-crop mosaic | 481 | 484 | 479 | 0.5 |
+| Nigeria, Osun farmland mosaic | 12 | 144 | 10 | 0.0 |
+| Nigeria, northern savanna | 0.5 | 35 | 0 | 0.0 |
+| Madagascar, east coast | 30 | 8 | 5 | 0.0 |
+| Indonesia, Borneo | 495 | 496 | 495 | 0.0 |
+| Indonesia, Sumatra | 319 | 487 | 319 | 104.2 |
+| Papua New Guinea | 388 | 291 | 253 | 0.0 |
 
 What the numbers say, and what they do not:
 
-- Where trees are dense (Cross River, Ondo) the two agree within about 10 percent.
-- Where they disagree, WorldCover says more tree cover than Hansen at canopy 30. Omo is the clearest case: WorldCover calls the whole box trees, Hansen at 30 percent finds 402 ha. Osun is the extreme: 12 ha against 144 ha.
-- The Hansen figure depends heavily on the threshold. Same Omo box, forest at 2020: 489 ha at canopy 10, 402 at 30, 12 at 50. Osun: 339 ha at canopy 10, 12 at 30, 1 at 50. Ondo: 486, 481, 401. So for tree crops and mixed farmland a single canopy threshold can change the answer by an order of magnitude.
-- I cannot say which dataset is right for these boxes. Neither was checked against ground data or imagery. The Cross River loss of 36 ha inside what looks like protected forest is what the data says, and I did not investigate its cause.
-- On this sample the Hansen loss after 2020 sat inside WorldCover forest in every box, so the WorldCover filter changed nothing here. On a larger deforested Rondonia area (0.2 degree box) it split 545 ha inside and 19 ha outside WorldCover forest, so the filter does matter in some places.
+- Where lowland forest is dense and continuous (Congo basin, Bolivia, Borneo, Cross River, Ondo) the two datasets agree within about 10 percent.
+- Where they disagree it is mostly in mosaics, savanna and tree-crop country, on every continent: Cerrado (38 against 71 ha), Cote d'Ivoire (248 against 382), Osun (12 against 144), Sumatra (319 against 487). In those boxes WorldCover says more tree cover than Hansen at canopy 30.
+- It can go the other way: in the Madagascar and Papua New Guinea boxes Hansen finds more forest than WorldCover (30 against 8 ha, and 388 against 291 ha).
+- The Hansen figure depends heavily on the threshold. In the Omo box, forest at 2020 is 489 ha at canopy 10, 402 at 30 and 12 at 50. In the Osun box: 339 at 10, 12 at 30, 1 at 50. Ondo: 486, 481, 401. So for tree crops and mixed farmland a single canopy threshold can change the answer by an order of magnitude.
+- I cannot say which dataset is right for these boxes. Neither was checked against ground data or imagery. The large losses (Cross River 36 ha, Sumatra 104 ha) are what the data says, and I did not investigate their cause.
+- In most boxes the Hansen loss after 2020 sat inside WorldCover forest, so the WorldCover filter changed little. On a larger deforested Rondonia area (0.2 degree box) it split 545 ha inside and 19 ha outside WorldCover forest, so the filter does matter in some places.
 - The Rondonia numbers differ in both directions (Hansen only 13 ha, WorldCover only 20 ha), as expected from different sensors, dates and definitions.
 
 ## Data sources and freshness
 
 | Layer | Source | Freshness |
 |---|---|---|
-| Tree cover and loss | UMD/Hansen Global Forest Change v1.13, 30 m | annual, 2000 to 2025 |
+| Tree cover and loss | UMD/Hansen Global Forest Change v1.13, 30 m, 80N to 60S | annual, 2000 to 2025 |
 | Forest baseline | ESA WorldCover 2020 v100, 10 m | one 2020 snapshot |
+| Forest alerts (first choice) | GFW integrated alerts (GLAD-L, GLAD-S2, RADD), 10 m, 30N to 30S | daily |
+| Forest alerts (second) | RADD radar alerts (WUR), 10 m, humid tropics | about weekly, 6 to 12 day radar revisit |
+| Forest alerts (last resort) | NASA OPERA DIST-ALERT (HLS), 30 m | days, needs Earthdata login, unverified |
 | Active fires | NASA FIRMS VIIRS NRT, 375 m | near real time (hours) |
-| Disturbance alerts | NASA OPERA DIST-ALERT (HLS), 30 m | days, needs Earthdata login, unverified |
 
 ## Attribution
 
 - Hansen/UMD/Google/USGS/NASA. Hansen, M. C., et al. 2013. High-Resolution Global Maps of 21st-Century Forest Cover Change. Science 342: 850-53. CC BY 4.0. Changes: clipped to polygons, converted to hectares, re-encoded as COGs.
 - Optional baseline: ESA WorldCover 2020 v100. © ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium. Zanaga, D., et al., 2021, https://doi.org/10.5281/zenodo.5571936. CC BY 4.0.
+- RADD alerts. WUR, accessed through Global Nature Watch. Reiche, J., et al. 2021. Forest disturbance alerts for the Congo Basin using Sentinel-1. Environmental Research Letters, https://doi.org/10.1088/1748-9326/abd0a8. CC BY 4.0.
+- Integrated Deforestation Alerts. UMD/GLAD and WUR, accessed through Global Nature Watch. CC BY 4.0. Includes GLAD-L alerts (GLAD/UMD, Hansen et al. 2016, https://doi.org/10.1088/1748-9326/11/3/034008, CC BY 4.0) and GLAD-S2 alerts (GLAD/UMD, Pickens et al. 2020).
 - Fires: NASA FIRMS, https://firms.modaps.eosdis.nasa.gov/.
-- Alerts: NASA LP DAAC, OPERA DIST-ALERT-HLS V1, https://doi.org/10.5067/SNWG/OPERA_L3_DIST-ALERT-HLS_V1.001. Contains modified Copernicus Sentinel data (2020-2025).
+- Last-resort alerts: NASA LP DAAC, OPERA DIST-ALERT-HLS V1, https://doi.org/10.5067/SNWG/OPERA_L3_DIST-ALERT-HLS_V1.001. Contains modified Copernicus Sentinel data (2020-2025).
 - Basemap on the drawing page: © OpenStreetMap contributors (ODbL), light use only.
 
 `DATA-LICENCES.md` says exactly which licence statements I read on the official pages and which I could not verify (NASA's own data-use pages were unreachable). Code: MIT, see `LICENSE`.

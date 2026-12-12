@@ -8,7 +8,7 @@ Checked on 2026-12-12 against the official pages named below. "Verified" means I
 - Licence: Creative Commons Attribution 4.0 International (CC BY 4.0). Commercial use is allowed. You must give credit, link the licence and indicate changes. **Verified**, text on the official download page: https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13/download.html
 - Credit when displayed: "Source: Hansen/UMD/Google/USGS/NASA". **Verified**, same page.
 - Citation: Hansen, M. C., et al. 2013. High-Resolution Global Maps of 21st-Century Forest Cover Change. Science 342 (15 November): 850-53. Data: https://glad.earthengine.app/view/global-forest-change. **Verified**, same page.
-- Changes made here: pixel counts converted to hectares, restricted to a polygon and a canopy threshold, and the tiles are re-encoded as Cloud Optimized GeoTIFFs (values unchanged).
+- Changes made here: pixel counts converted to hectares, restricted to a polygon and a canopy threshold, and the tiles are re-encoded as Cloud Optimized GeoTIFFs (values unchanged). Tiles are cached on this server's disk on first use (bounded by `HANSEN_CACHE_MAX_MB`); that is a private working copy, not a redistribution.
 
 ## ESA WorldCover 2020 v100 (baseline, on by default in /v1/check)
 
@@ -22,6 +22,19 @@ Checked on 2026-12-12 against the official pages named below. "Verified" means I
 - EU law gives free, full and open access to Copernicus Sentinel data and service information without warranty. Where you communicate or distribute it, you must name the source: "Contains modified Copernicus Sentinel data [Year]". **Verified**, European Commission legal notice: https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice (published 2016, the page itself is old; I did not check for a newer notice).
 - OPERA DIST-ALERT metadata says the product "contains modified Copernicus Sentinel data (2020-2025)". **Verified**, NASA CMR collection record.
 
+## GFW integrated alerts, RADD, GLAD-L and GLAD-S2 (forest alerts, no login)
+
+Read from the public Global Forest Watch tile cache (`tiles.globalforestwatch.org`) and data API (`data-api.globalforestwatch.org`), without a key or an account. Licence and credit text below are from the GFW data API metadata for each dataset, read on 2026-12-12 (`/dataset/<name>`). **Verified** that the metadata says so; I did not read a separate terms page.
+
+- **RADD alerts.** Licence CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Credit when displayed: `Source: "RADD alerts". WUR, accessed through Global Nature Watch on [date]`. Cite: Reiche, J., Mullissa, A., Slagter, B., Gou, Y., Tsendbazar, N.E., Braun, C., Vollrath, A., Weisse, M.J., Stolle, F., Pickens, A., Donchyts, G., Clinton, N., Gorelick, N., Herold, M. 2021. Forest disturbance alerts for the Congo Basin using Sentinel-1. Environmental Research Letters. https://doi.org/10.1088/1748-9326/abd0a8. Sentinel-1 radar, 10 m, humid tropical forest.
+- **Integrated deforestation alerts** (GLAD-L, GLAD-S2 and RADD combined, daily, 30N to 30S). Licence CC BY 4.0. Credit when displayed: `Source: "Integrated Deforestation Alerts". UMD/GLAD and WUR, accessed through Global Nature Watch on [date]`. The three source systems are cited under their own entries.
+- **GLAD-L alerts** (Landsat, 30 m). Licence CC BY 4.0. Credit: `Source: "GLAD-L alerts". GLAD/UMD, accessed through Global Nature Watch on [date]`. Cite: Hansen, M.C., Krylov, A., Tyukavina, A., Potapov, P.V., Turubanova, S., Zutta, B., Ifo, S., Margono, B., Stolle, F., Moore, R. 2016. Humid tropical forest disturbance alerts using Landsat data. Environmental Research Letters 11 (3). https://doi.org/10.1088/1748-9326/11/3/034008.
+- **GLAD-S2 alerts** (Sentinel-2, 10 m, Amazon basin primary forest only). Licence CC BY 4.0 per the same metadata. Credit: `Source: "GLAD-S2 alerts". GLAD/UMD, accessed through Global Nature Watch on [date]`. Cite: Pickens, A.H., Hansen, M.C., Adusei, B., Potapov, P. 2020. Sentinel-2 Forest Loss Alert. Global Land Analysis and Discovery (GLAD), University of Maryland.
+- Changes made here: PNG tile pixels decoded to dates and confidence, counted inside a polygon and converted to hectares. The pixel decoding follows GFW's published front-end decoder; see `app/gfwalerts.py`.
+- `tests/fixtures/gfw_integrated_z14_borneo.png` is one real 1 KB tile of the integrated alerts (version v20261212), kept to test the decoder. It falls under the same CC BY 4.0 terms.
+- **Not verified:** GFW's usage terms for automated or high-volume reads of the tile cache. The tile cache worked without a key on 2026-12-12; the data API's query endpoints do ask for a key and this project does not use them. Requests send a generic User-Agent and no personal details. If this API gets real traffic, read GFW's terms or ask them first.
+- **Not verified:** the exact meaning of the blue channel (confidence) and the alpha bits (per-system flags). The day encoding (`red * 255 + green`, days since 2014-12-31) was checked against GFW's decoder source and against the data; the rest comes from the decoder source alone.
+
 ## NASA FIRMS active fires
 
 - Provider metadata for the related VIIRS NRT fire collections (NASA CMR, e.g. VJ214IMGTDL_NRT) says use constraints "None", free and open data, with a pointer to the LANCE disclaimer. **Verified** from CMR (https://cmr.earthdata.nasa.gov/search/collections.umm_json?keyword=VIIRS%20active%20fire%20NRT).
@@ -34,7 +47,7 @@ Checked on 2026-12-12 against the official pages named below. "Verified" means I
 - Provider metadata lists the licence link as NASA's Earthdata data use policy, and says extra usage constraints are in Section 5 of the product ATBD. **Verified** from CMR that these pointers exist. **Not verified**: the text of either (the Earthdata page returned 403 and I did not read the ATBD).
 - DOI: 10.5067/SNWG/OPERA_L3_DIST-ALERT-HLS_V1.001, publisher NASA LP DAAC (from CMR).
 - Data files need an Earthdata login. Search (CMR) is public. Verified by an anonymous request, which was redirected to urs.earthdata.nasa.gov.
-- `/v1/check` now queries FIRMS and DIST-ALERT on every call unless `recent_activity` is false, so one server key and one Earthdata token serve all callers. That is the shared-account case below, and it is **not verified** as allowed.
+- `/v1/check` queries FIRMS on every call unless `recent_activity` is false, and DIST-ALERT only when neither GFW alert source returned data for the region (or when `alert_source` names it). One server key and one Earthdata token then serve all callers. That is the shared-account case below, and it is **not verified** as allowed.
 - Each person who uses the integration should use their own Earthdata account and token. Do not share one account behind a public service without checking NASA's terms. **Not verified.**
 
 ## OpenStreetMap basemap (drawing page)
