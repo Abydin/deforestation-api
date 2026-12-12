@@ -28,6 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
@@ -132,10 +133,13 @@ def merc_lat(y):
 def decode_png(data):
     """PNG bytes to an int array (bands, 256, 256). GDAL reads PNG, so no Pillow needed."""
     import rasterio
+    from rasterio.errors import NotGeoreferencedWarning
 
     try:
-        with rasterio.MemoryFile(data) as mf, mf.open() as ds:
-            a = ds.read().astype(np.int32)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", NotGeoreferencedWarning)  # map tiles carry no georeferencing, by design
+            with rasterio.MemoryFile(data) as mf, mf.open() as ds:
+                a = ds.read().astype(np.int32)
     except Exception:  # noqa: BLE001
         raise UpstreamError("GFW tile was not a readable PNG") from None
     if a.ndim != 3 or a.shape[0] < 3 or a.shape[1:] != (TILE_PX, TILE_PX):

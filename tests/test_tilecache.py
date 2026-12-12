@@ -146,3 +146,39 @@ def test_fetch_script_resolves_tiles_from_names_and_bbox():
         mod.resolve_tiles(None, [0, 0, 5, 85])  # beyond Hansen's latitude range
     with pytest.raises(Exception):
         mod.parse_tile("nigeria")
+
+
+# ---- the parallel download itself -------------------------------------------------------
+
+def test_download_assembles_chunks_in_order_and_publishes_atomically(tmp_path, monkeypatch):
+    payload = bytes(range(256)) * 40  # 10240 bytes
+    monkeypatch.setattr(tilecache, "CHUNK", 1000)
+    monkeypatch.setattr(tilecache, "size_of", lambda url: len(payload))
+
+    def fake_get_chunk(url, start, end, path, tries=8):
+        with open(path, "wb") as f:
+            f.write(payload[start:end + 1])
+        return end - start + 1
+
+    monkeypatch.setattr(tilecache, "get_chunk", fake_get_chunk)
+    dest = tmp_path / "t.tif"
+    seen = []
+    tilecache.download(URL, str(dest), workers=3, progress=lambda d, t: seen.append((d, t)))
+    assert dest.read_bytes() == payload
+    assert sorted(os.listdir(tmp_path)) == ["t.tif"]  # no .part, no chunk folder left behind
+
+
+def test_download_failure_raises_and_leaves_no_destination(tmp_path, monkeypatch):
+    monkeypatch.setattr(tilecache, "CHUNK", 1000)
+    monkeypatch.setattr(tilecache, "size_of", lambda url: 5000)
+
+    def flaky(url, start, end, path, tries=8):
+        if start >= 2000:
+            raise RuntimeError("gave up")
+        open(path, "wb").write(b"x" * (end - start + 1))
+        return end - start + 1
+
+    monkeypatch.setattr(tilecache, "get_chunk", flaky)
+    with pytest.raises(RuntimeError, match="gave up"):
+        tilecache.download(URL, str(tmp_path / "t.tif"), workers=2)
+    assert not (tmp_path / "t.tif").exists()

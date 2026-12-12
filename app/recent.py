@@ -26,8 +26,8 @@ NOTE = (
 ALERTS_NOTE = (
     "Forest disturbance alerts from Global Forest Watch tiles (GFW integrated alerts, RADD), no login needed. "
     "Pixel decoding follows GFW's published decoder and was cross-checked against the data; confidence and "
-    "per-system fields come from GFW's source only. Alert area counted on resampled web tiles, so it is approximate "
-    "when pixel_size_m is above 10. Alerts are hints, not proof of deforestation, and no alert is not proof of none."
+    "per-system fields come from GFW's source only. Alert area is counted on web-map tiles (see pixel_size_m), not the native 10 m grid, so treat it as approximate. "
+    "Alerts are hints, not proof of deforestation, and no alert is not proof of none."
 )
 DIST_NOTE = "OPERA DIST-ALERT from HLS (Landsat and Sentinel-2), 30 m. Vegetation disturbance alerts. Status code mapping unverified."
 FIRES_NOTE = "NASA FIRMS VIIRS active fires, 375 m. Thermal anomalies only; clearing without fire is not seen."

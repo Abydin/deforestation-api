@@ -13,11 +13,11 @@ scripts/fetch_tiles.py uses the same download code for pre-fetching.
 """
 import logging
 import os
+import queue
 import shutil
 import threading
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 log = logging.getLogger("tilecache")
 
@@ -28,9 +28,26 @@ CHUNK = 4 * 1024 * 1024
 RETRY_AFTER_S = 900  # a tile that failed to cache is not retried for this long
 
 _lock = threading.Lock()
-_inflight = {}  # file name -> Future
+_inflight = set()  # file names queued or running
 _failed = {}  # file name -> time of failure
-_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tilecache")
+_jobs = queue.Queue()
+_worker = None  # one daemon thread, so a server or script can exit without waiting for a big download
+
+
+def _work():
+    while True:
+        args = _jobs.get()
+        try:
+            fetch_into_cache(*args)
+        finally:
+            _jobs.task_done()
+
+
+def _ensure_worker():
+    global _worker
+    if _worker is None or not _worker.is_alive():
+        _worker = threading.Thread(target=_work, name="tilecache", daemon=True)
+        _worker.start()
 
 
 def size_of(url):
@@ -68,13 +85,31 @@ def download(url, dest, workers=WORKERS, progress=None):
     for i, start in enumerate(range(0, total, CHUNK)):
         end = min(start + CHUNK, total) - 1
         jobs.append((start, end, os.path.join(chunkdir, f"{i:05d}")))
-    done = 0
-    with ThreadPoolExecutor(workers) as ex:
-        futs = [ex.submit(get_chunk, url, s, e, p) for s, e, p in jobs]
-        for f in as_completed(futs):
-            done += f.result()
-            if progress:
-                progress(done, total)
+    todo = queue.Queue()
+    for j in jobs:
+        todo.put(j)
+    sizes, errors = [], []
+
+    def work():  # daemon threads: an exiting server or script must not wait for the rest of a download
+        while not errors:
+            try:
+                s, e, p = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                sizes.append(get_chunk(url, s, e, p))
+            except Exception as err:  # noqa: BLE001
+                errors.append(err)
+
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(workers)]
+    for t in threads:
+        t.start()
+    while any(t.is_alive() for t in threads):
+        time.sleep(0.2)
+        if progress:
+            progress(sum(sizes), total)
+    if errors:
+        raise errors[0]
     with open(dest + ".part", "wb") as out:
         for _, _, p in jobs:
             with open(p, "rb") as f:
@@ -147,7 +182,7 @@ def fetch_into_cache(url, cache_dir, name):
         return False
     finally:
         with _lock:
-            _inflight.pop(name, None)
+            _inflight.discard(name)
 
 
 def request(url, cache_dir, name):
@@ -160,12 +195,11 @@ def request(url, cache_dir, name):
         failed_at = _failed.get(name)
         if failed_at is not None and time.monotonic() - failed_at < RETRY_AFTER_S:
             return
-        _inflight[name] = _pool.submit(fetch_into_cache, url, cache_dir, name)
+        _inflight.add(name)
+        _jobs.put((url, cache_dir, name))
+    _ensure_worker()
 
 
-def drain(timeout=None):
-    """Wait for queued downloads. For tests and shutdown scripts."""
-    with _lock:
-        futs = list(_inflight.values())
-    for f in futs:
-        f.result(timeout)
+def drain():
+    """Wait for queued downloads to finish. For tests; a server never needs it."""
+    _jobs.join()
