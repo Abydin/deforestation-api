@@ -1,15 +1,19 @@
 """Read Hansen Global Forest Change tiles and summarise forest loss inside a polygon.
 
 Data: UMD / Hansen et al. Global Forest Change v1.13 (2000 to 2025), 30 m,
-public tiles. HANSEN_BASE can point at a local folder of the same files.
-A local cache of Cloud Optimized GeoTIFFs (see scripts/fetch_tiles.py) in HANSEN_CACHE
-(default data/hansen) is preferred when a tile is present there; otherwise HTTP is used.
+public tiles, worldwide between 80N and 60S. HANSEN_BASE can point at a local folder of the same files.
+A local cache of Cloud Optimized GeoTIFFs in HANSEN_CACHE (default data/hansen) is preferred when a
+tile is present there. A tile that is missing is read over HTTP and, unless HANSEN_AUTOCACHE=0, also
+queued for background caching (app/tilecache.py), so the next request for that area is fast.
+scripts/fetch_tiles.py pre-fetches tiles by name or bounding box.
 """
 import math
 import os
 from collections import defaultdict
 
 import numpy as np
+
+from . import tilecache
 
 HANSEN_BASE = os.environ.get(
     "HANSEN_BASE",
@@ -47,14 +51,28 @@ def tiles_for_bbox(minx, miny, maxx, maxy):
     return sorted(ids)
 
 
+def tiles_covering(minx, miny, maxx, maxy):
+    """Every tile a bounding box touches, any size. tiles_for_bbox is the cheap two-per-axis version."""
+    eps = 1e-9
+    lo_x, lo_y = math.floor(minx / 10) * 10, math.floor(miny / 10) * 10
+    lons = range(lo_x, max(lo_x, math.floor((maxx - eps) / 10) * 10) + 1, 10)
+    lats = range(lo_y, max(lo_y, math.floor((maxy - eps) / 10) * 10) + 1, 10)
+    return sorted({tile_id(lat, lon) for lat in lats for lon in lons})
+
+
 def layer_path(layer: str, tid: str) -> str:
-    """Local cached tile when present, else the HANSEN_BASE (HTTP or folder) location."""
+    """Local cached tile when present, else the HANSEN_BASE (HTTP or folder) location.
+
+    A tile read over HTTP is also queued for background caching, so only the first request pays for it.
+    """
     fn = f"{HANSEN_NAME}_{layer}_{tid}.tif"
+    remote = f"{HANSEN_BASE}/{fn}"
     if HANSEN_CACHE:
         local = os.path.join(HANSEN_CACHE, fn)
         if os.path.exists(local):
             return local
-    return f"{HANSEN_BASE}/{fn}"
+        tilecache.request(remote, HANSEN_CACHE, fn)
+    return remote
 
 
 def pixel_area_ha(lat: float) -> float:

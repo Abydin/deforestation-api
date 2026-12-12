@@ -1,6 +1,6 @@
 import pytest
 
-from app import limits, nasa, worldcover
+from app import limits, nasa, tilecache, worldcover
 
 
 @pytest.fixture(autouse=True)
@@ -25,3 +25,11 @@ def no_network(monkeypatch):
 
     monkeypatch.setattr(nasa.urllib.request, "urlopen", down)
     monkeypatch.setattr(worldcover, "read_classes", wc_down)
+
+
+@pytest.fixture(autouse=True)
+def no_background_tile_cache(monkeypatch):
+    """Reading a tile over HTTP queues a background download. Tests never start one; test_tilecache re-enables it."""
+    monkeypatch.setattr(tilecache, "ENABLED", False)
+    tilecache._inflight.clear()
+    tilecache._failed.clear()

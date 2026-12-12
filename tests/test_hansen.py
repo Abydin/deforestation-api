@@ -4,8 +4,8 @@ from app import hansen
 
 def test_tile_id_matches_hansen_naming():
     assert hansen.tile_id(-10.2, -62.3) == "10S_070W"
-    assert hansen.tile_id(9.0, 7.5) == "10N_000E"   # southern Nigeria
-    assert hansen.tile_id(12.0, 12.0) == "20N_010E"  # north-east Nigeria
+    assert hansen.tile_id(9.0, 7.5) == "10N_000E"   # West Africa
+    assert hansen.tile_id(12.0, 12.0) == "20N_010E"  # Lake Chad region
     assert hansen.tile_bounds("10S_070W") == (-70, -20, -60, -10)
 
 
