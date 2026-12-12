@@ -34,6 +34,10 @@
   .box.warn h2 { color:var(--warn); }
   .box h2 { font-size:14px; margin:0 0 4px; }
   svg text { font:10px system-ui,sans-serif; fill:#5b6b62; }
+  code { font:12px ui-monospace,Menlo,monospace; }
+  .scroll { max-height:340px; overflow:auto; }
+  td.bad, .bad { color:var(--warn); }
+  .batch td, .batch th { padding:4px 6px 4px 0; font-size:13px; }
   .check { display:flex; align-items:center; gap:8px; font-weight:400; margin:12px 0 0; }
   .check input { width:auto; }
   @media (max-width: 800px) { .layout { grid-template-columns:1fr; grid-template-rows:auto 60vh; height:auto; } }
@@ -59,6 +63,19 @@
   <label class="check"><input id="nowc" type="checkbox"> Skip the ESA WorldCover 2020 comparison (faster)</label>
   <label class="check"><input id="norecent" type="checkbox"> Skip recent activity (forest alerts and fires)</label>
 
+  <div class="box" id="batchbox">
+    <h2>Many plots: upload a file</h2>
+    <p class="note">A GeoJSON file (Polygon, MultiPolygon or Point features) or a CSV with <code>id,lat,lon,radius_m</code> (latitude first, radius optional), up to 50 plots. A point becomes a circle of radius_m metres. Uses the years and options above.</p>
+    <input id="file" type="file" accept=".csv,.geojson,.json,text/csv,application/json,application/geo+json">
+    <div class="row">
+      <div><label for="radius">Default radius (m)</label><input id="radius" type="number" min="1" max="25000" value="100"></div>
+      <div><label for="shape">Point becomes</label><select id="shape"><option value="circle">circle</option><option value="square">square</option></select></div>
+    </div>
+    <button id="gobatch" type="button">Check the file</button>
+    <div id="batchstatus" role="status" class="note"></div>
+    <div id="batchresult"></div>
+  </div>
+
   <label for="gj">Polygon (GeoJSON, lon/lat)</label>
   <textarea id="gj" spellcheck="false" placeholder='{"type":"Polygon","coordinates":[[[lon,lat],...]]}'></textarea>
   <button id="go">Check this plot</button><button id="clear" class="secondary" type="button">Clear</button>
@@ -74,6 +91,7 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
 <script src="overlays.js"></script>
+<script src="batch.js"></script>
 <script>
 const API = location.protocol === 'file:' ? 'http://127.0.0.1:8099' : '';
 const $ = (id) => document.getElementById(id);
@@ -146,7 +164,7 @@ $('gj').addEventListener('change', () => {
     status('');
   } catch (err) { status('That is not valid GeoJSON.', true); }
 });
-$('clear').onclick = () => { drawn.clearLayers(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
+$('clear').onclick = () => { drawn.clearLayers(); batchLayer.clearLayers(); $('batchresult').replaceChildren(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
 
 function status(msg, isErr) { const s = $('status'); s.textContent = msg; s.className = isErr ? 'err' : ''; }
 function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
@@ -282,6 +300,71 @@ function render(j) {
   m.append(el('p', `Not for: ${j.method.not_for}`, 'note'));
   out.append(m);
 }
+
+
+/* Many plots: upload, results table, CSV download. */
+const batchLayer = new L.FeatureGroup().addTo(map);
+let lastBatch = null;
+function batchStatus(msg, isErr) { const s = $('batchstatus'); s.textContent = msg; s.className = 'note' + (isErr ? ' bad' : ''); }
+function download(name, text, type) {
+  const a = el('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function renderBatch(j) {
+  lastBatch = j;
+  const out = $('batchresult'); out.replaceChildren();
+  const s = j.summary, box = el('div', undefined, 'box'); box.append(el('h2', 'Combined result'));
+  box.append(table([
+    ['Plots submitted', fmt(s.plots_submitted)], ['Plots checked', fmt(s.plots_checked)], ['Plots that failed', fmt(s.plots_failed)],
+    ['Plots with tree cover loss', fmt(s.plots_with_loss)], ['Plots where the datasets disagree', fmt(s.plots_datasets_disagree)],
+    ['Total tree cover loss (ha)', fmt(s.total_loss_ha)], ['Area checked (ha)', fmt(s.total_area_ha)],
+  ]));
+  box.append(el('p', j.summary_text, 'note')); out.append(box);
+  const wrap = el('div', undefined, 'scroll'), t = el('table', undefined, 'batch');
+  const head = el('tr'); ['Plot', 'Loss (ha)', 'of forest', 'Datasets', 'Alerts up to'].forEach((h, i) => head.append(el('th', h, i ? 'n' : '')));
+  t.append(head);
+  batchLayer.clearLayers();
+  j.plots.forEach((p) => {
+    const tr = el('tr'), r = p.result;
+    if (p.ok) {
+      const pct = r.forest_ha_at_from_year > 0 ? `${(100 * r.loss_ha_between / r.forest_ha_at_from_year).toFixed(1)}%` : 'no forest';
+      const dis = r.datasets_disagree === true ? 'disagree' : r.datasets_disagree === false ? 'agree' : 'unknown';
+      const ra = r.recent_activity || {};
+      tr.append(el('td', p.id), el('td', fmt(r.loss_ha_between), 'n'), el('td', pct, 'n'), el('td', dis, dis === 'disagree' ? 'n bad' : 'n'), el('td', ra.alert_freshest_date || '-', 'n'));
+    } else {
+      const c = el('td', `${p.error.code}: ${p.error.message}`, 'bad'); c.colSpan = 4; tr.append(el('td', p.id), c);
+    }
+    t.append(tr);
+    if (p.geometry) {
+      const color = !p.ok ? '#8a3b12' : r.loss_ha_between > 0 ? '#c0392b' : '#1f6b45';
+      const layer = L.geoJSON(p.geometry, { style: { color, weight: 2, fillOpacity: 0.25 } });
+      layer.bindTooltip(p.id); batchLayer.addLayer(layer);
+    }
+  });
+  wrap.append(t); out.append(wrap);
+  const dl = el('button', 'Download results (CSV)'); dl.type = 'button';
+  dl.onclick = () => download('deforestation-check-results.csv', BatchTools.resultsToCsv(j.plots), 'text/csv');
+  out.append(dl);
+  if (batchLayer.getLayers().length) map.fitBounds(batchLayer.getBounds(), { maxZoom: 14 });
+}
+$('gobatch').onclick = async () => {
+  const f = $('file').files[0];
+  if (!f) return batchStatus('Choose a GeoJSON or CSV file first.', true);
+  let upload;
+  try { upload = BatchTools.parseUpload(f.name, await f.text()); } catch (e) { return batchStatus(e.message, true); }
+  const body = { ...upload, shape: $('shape').value, default_radius_m: +$('radius').value || 100, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
+  if ($('nowc').checked) body.baseline = 'none';
+  if ($('norecent').checked) body.recent_activity = false;
+  $('gobatch').disabled = true; $('batchresult').replaceChildren();
+  batchStatus('Checking every plot. A big file can take minutes; skipping recent activity makes it much faster.');
+  try {
+    const r = await fetch(API + '/v1/check-batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : (j.error && j.error.message) || 'The request was rejected, check the file and years.');
+    batchStatus(''); renderBatch(j);
+  } catch (e) { batchStatus(e.message, true); }
+  finally { $('gobatch').disabled = false; }
+};
 
 $('go').onclick = async () => {
   let geometry;

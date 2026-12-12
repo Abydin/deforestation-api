@@ -1,5 +1,7 @@
 import asyncio
+import math
 import os
+import time
 from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, Request
@@ -12,7 +14,7 @@ from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import discovery, hansen, limits, nasa, overlays, recent, worldcover
+from . import batch, discovery, hansen, limits, nasa, overlays, recent, worldcover
 from .errors import ApiError, error_block
 from .summary import summarize_check
 
@@ -213,13 +215,18 @@ def _baseline_block(req, res):
     return block, disagree, note
 
 
-async def run_check(req: CheckRequest):
-    """The whole /v1/check pipeline. The HTTP route and the MCP tools both call this one function."""
+def _check_options(req):
+    """Years and baseline sanity, shared by one check and a batch (a batch fails whole on these, not per plot)."""
     if not (2000 <= req.from_year < req.to_year <= hansen.LATEST_YEAR):
         raise ApiError(422, "invalid_years", f"need 2000 <= from_year < to_year <= {hansen.LATEST_YEAR}")
     explicit = "baseline" in req.model_fields_set
     if explicit and req.baseline == "worldcover2020" and req.to_year <= 2020:
         raise ApiError(422, "invalid_baseline", "baseline worldcover2020 needs to_year > 2020")
+
+
+async def run_check(req: CheckRequest):
+    """The whole /v1/check pipeline. The HTTP route and the MCP tools both call this one function."""
+    _check_options(req)
     geom = parse_geometry(req.geometry)
     use_baseline = req.baseline == "worldcover2020" and req.to_year > 2020
     recent_job = _recent(req, geom) if req.recent_activity else asyncio.sleep(0, recent.unavailable("not requested"))
@@ -254,6 +261,124 @@ async def run_check(req: CheckRequest):
 )
 async def check(req: CheckRequest):
     return await run_check(req)
+
+
+class BatchRequest(BaseModel):
+    model_config = {"json_schema_extra": {"examples": [discovery.BATCH_EXAMPLE_REQUEST]}}
+
+    geojson: Optional[dict] = Field(
+        None,
+        description=f"GeoJSON FeatureCollection, at most {batch.MAX_PLOTS} features. Polygon and MultiPolygon features are used as drawn; "
+        "Point features become a circle or square of properties.radius_m (default default_radius_m). Feature id or properties.id/name is the plot id. Use this OR csv.",
+    )
+    csv: Optional[str] = Field(
+        None,
+        description=f"CSV text with columns id,lat,lon and an optional radius_m (header row optional, latitude BEFORE longitude), at most {batch.MAX_PLOTS} rows. Each row becomes a circle or square around the point. Use this OR geojson.",
+        examples=["id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150"],
+    )
+    shape: Literal[batch.SHAPES] = Field("circle", description="Shape made around a point: circle (radius) or square (half side = radius)")
+    default_radius_m: float = Field(batch.DEFAULT_RADIUS_M, ge=batch.MIN_RADIUS_M, le=batch.MAX_RADIUS_M, description="Radius in metres for points that carry none")
+    from_year: int = Field(2020, ge=2000, description="Baseline year. Loss is counted AFTER this year.")
+    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description="End year, at most the latest Hansen year.")
+    min_canopy: int = Field(30, ge=1, le=100, description="Canopy percent in 2000 that counts as forest.")
+    baseline: Optional[Literal["worldcover2020", "none"]] = Field("worldcover2020", description='ESA WorldCover 2020 baseline per plot, on by default. "none" skips it.')
+    recent_activity: bool = Field(True, description="Include alerts and fires for each plot. false is much faster for a big batch.")
+    alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365)
+    alert_source: Literal[recent.ALERT_SOURCES] = Field("auto")
+    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90)
+    fires_days: int = Field(recent.DEFAULT_FIRES_DAYS, ge=1, le=nasa.RECENT_FIRES_MAX_DAYS)
+    fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(None)
+
+
+BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
+BATCH_TIMEOUT_S = float(os.environ.get("BATCH_TIMEOUT_S", "600"))
+BATCH_RETRY_S = 1.5  # pause before the first retry of a plot the server was too busy to take (doubles on the next)
+BATCH_PLOTS_PER_HIT = 5  # a batch of n plots counts as ceil(n / 5) requests against the per-IP rate limit
+_OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
+
+
+def parse_batch(req: BatchRequest):
+    """The plots in a batch request (each a dict with id, geometry or parse_error). Raises ApiError for an unusable request."""
+    if (req.geojson is None) == (req.csv is None):
+        raise ApiError(422, "invalid_input", "send exactly one of geojson (a FeatureCollection) or csv")
+    plots = (
+        batch.parse_feature_collection(req.geojson, req.default_radius_m, req.shape)
+        if req.geojson is not None
+        else batch.parse_csv(req.csv, req.default_radius_m, req.shape)
+    )
+    return batch.disambiguate_ids(plots)
+
+
+def _plot_request(req: BatchRequest, geometry):
+    kw = {f: getattr(req, f) for f in _OPTION_FIELDS}
+    if "baseline" in req.model_fields_set:
+        kw["baseline"] = req.baseline
+    return CheckRequest(geometry=geometry, **kw)
+
+
+def _failed(plot, code, message, hint=None):
+    from .errors import ERROR_CODES
+
+    return {
+        "index": plot["index"], "id": plot["id"], "ok": False, "geometry": plot.get("geometry"), "input": plot.get("input"),
+        "error": {"code": code, "message": message, "hint": hint or ERROR_CODES.get(code, ERROR_CODES["http_error"])},
+    }
+
+
+async def run_batch(req: BatchRequest, plots=None):
+    """Check every plot with the single-check pipeline. A plot that fails is reported on its own row and never sinks the rest.
+
+    Plots run BATCH_CONCURRENCY at a time. The server-wide slots in limits.run_guarded still apply, so a busy server answers a plot
+    with server_busy; that is retried a couple of times before it is reported. Plots not started before BATCH_TIMEOUT_S are
+    reported as timeout, not silently dropped.
+    """
+    _check_options(req)
+    plots = parse_batch(req) if plots is None else plots
+    gate, deadline = asyncio.Semaphore(BATCH_CONCURRENCY), time.monotonic() + BATCH_TIMEOUT_S
+
+    async def one(plot):
+        if plot.get("parse_error"):
+            return _failed(plot, "invalid_geometry", plot["parse_error"])
+        async with gate:
+            if time.monotonic() > deadline:
+                return _failed(plot, "timeout", "not started before the batch time limit; send fewer plots or set recent_activity to false")
+            for attempt in range(3):
+                try:
+                    res = await run_check(_plot_request(req, plot["geometry"]))
+                    res.pop("method", None)  # identical for every plot, sent once at the top
+                    return {"index": plot["index"], "id": plot["id"], "ok": True, "geometry": plot["geometry"], "input": plot["input"], "result": res}
+                except ApiError as e:
+                    if e.code == "server_busy" and attempt < 2:
+                        await asyncio.sleep(BATCH_RETRY_S * (attempt + 1))
+                        continue
+                    b = error_block(e)
+                    return _failed(plot, b["code"], b["message"], b["hint"])
+                except Exception as e:  # noqa: BLE001 - one plot must not take the batch down
+                    return _failed(plot, "http_error", f"unexpected error ({type(e).__name__})")
+
+    items = list(await asyncio.gather(*(one(p) for p in plots)))
+    totals = batch.summarize(items)
+    return {
+        "summary": totals,
+        "summary_text": batch.summary_text(totals, req.from_year, req.to_year),
+        "options": {**{f: getattr(req, f) for f in ("from_year", "to_year", "min_canopy", "shape", "default_radius_m", "recent_activity")}, "baseline": req.baseline},
+        "plots": items,
+        "method": METHOD,
+    }
+
+
+@app.post(
+    "/v1/check-batch",
+    dependencies=[Depends(limits.rate_limit)],
+    tags=["check"],
+    summary=f"Check up to {batch.MAX_PLOTS} plots at once (GeoJSON FeatureCollection or CSV of points)",
+    description=discovery.BATCH_DESCRIPTION,
+    responses=discovery.ERROR_RESPONSES,
+)
+async def check_batch(req: BatchRequest, request: Request):
+    plots = parse_batch(req)
+    limits.charge(request, math.ceil(len(plots) / BATCH_PLOTS_PER_HIT) - 1)  # the dependency already counted one
+    return await run_batch(req, plots)
 
 
 @app.get(

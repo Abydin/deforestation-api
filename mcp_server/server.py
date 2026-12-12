@@ -3,7 +3,7 @@ which calls the same pipeline as the HTTP API.
 
 Run:  python -m mcp_server
 """
-from typing import Annotated, Any, Dict, List, Optional, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError as McpToolError
@@ -47,6 +47,23 @@ async def check_deforestation(
 ) -> Dict[str, Any]:
     try:
         return await tools.check_deforestation(bbox, geometry, from_year, to_year, min_canopy, include_recent)
+    except tools.ToolError as e:
+        raise _wrap(e)
+
+
+@mcp.tool(name="check_many", description=tools.MANY_TOOL_DESCRIPTION, annotations=_READ_ONLY)
+async def check_many(
+    geojson: Annotated[Optional[Union[Dict[str, Any], str]], Field(description="GeoJSON FeatureCollection of Polygon, MultiPolygon or Point features (or a JSON string of it). Use this OR csv.")] = None,
+    csv: Annotated[Optional[str], Field(description="CSV text: id,lat,lon[,radius_m], latitude first, header optional. Use this OR geojson.")] = None,
+    from_year: Annotated[int, Field(description="Baseline year; loss is counted AFTER it (2020 is the EUDR cut-off).", ge=2000, le=hansen.LATEST_YEAR)] = 2020,
+    to_year: Annotated[Optional[int], Field(description=f"End year, default {hansen.LATEST_YEAR}.", ge=2001, le=hansen.LATEST_YEAR)] = None,
+    min_canopy: Annotated[int, Field(description="Canopy percent in 2000 that counts as forest.", ge=1, le=100)] = 30,
+    include_recent: Annotated[bool, Field(description="Also fetch recent alerts and fires for every plot (much slower for a big batch).")] = False,
+    shape: Annotated[Literal["circle", "square"], Field(description="Shape made around a point.")] = "circle",
+    default_radius_m: Annotated[float, Field(description="Radius in metres for points that carry none.", ge=1, le=25000)] = 100.0,
+) -> Dict[str, Any]:
+    try:
+        return await tools.check_many(geojson, csv, from_year, to_year, min_canopy, include_recent, shape, default_radius_m)
     except tools.ToolError as e:
         raise _wrap(e)
 

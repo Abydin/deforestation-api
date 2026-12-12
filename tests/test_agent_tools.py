@@ -151,3 +151,51 @@ def test_coverage_info_is_honest_and_bounded():
     assert c["limits"]["max_bbox_side_degrees"] == hansen.MAX_SIDE_DEG
     assert "Germany" in c["tested_alert_regions"]["no_alert_data_in_any_gfw_source"]
     assert len(json.dumps(c, indent=2)) <= t.MAX_OUTPUT_CHARS
+
+
+# ---- check_many ----
+
+def test_many_description_states_honesty_and_limits():
+    d = t.MANY_TOOL_DESCRIPTION
+    assert "not legal deforestation" in d.lower() and "EUDR" in d and str(t.batch.MAX_PLOTS) in d and "latitude BEFORE longitude" in d
+
+
+def test_check_many_returns_summary_and_short_rows(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    out = run(t.check_many(csv="a,6.0,7.0,150\nb,6.1,7.1\nbad,x,1"))
+    assert out["ok"] and out["summary"]["plots_checked"] == 2 and out["summary"]["plots_failed"] == 1
+    rows = {r["id"]: r for r in out["plots"]}
+    assert rows["a"]["ok"] and rows["a"]["loss_ha_between"] > 0 and 0 < rows["a"]["loss_pct_of_forest"] <= 100
+    assert "worldcover2020" not in rows["a"] and "recent_activity" not in rows["a"]
+    assert rows["bad"]["error"]["code"] == "invalid_geometry"
+    assert "not a legal finding" in out["summary_text"] and "EUDR" in out["not_for"]
+
+
+def test_check_many_accepts_geojson_text_and_rejects_bad_input():
+    with pytest.raises(t.ToolError) as e:
+        run(t.check_many(geojson="{not json"))
+    assert e.value.code == "invalid_input"
+    with pytest.raises(t.ToolError) as e:
+        run(t.check_many())
+    assert e.value.code == "invalid_input" and "exactly one" in e.value.message
+    with pytest.raises(t.ToolError) as e:
+        run(t.check_many(csv="a,6,7", from_year=2025, to_year=2020))
+    assert e.value.code == "invalid_years"
+    with pytest.raises(t.ToolError) as e:
+        run(t.check_many(csv="\n".join(f"p{i},6,7" for i in range(t.batch.MAX_PLOTS + 1))))
+    assert e.value.code == "too_many_plots"
+
+
+def test_check_many_fits_the_output_cap_with_a_full_batch(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    out = run(t.check_many(csv="\n".join(f"plot-number-{i},6.0,7.0" for i in range(t.batch.MAX_PLOTS))))
+    assert len(json.dumps(out, indent=2)) <= t.MAX_OUTPUT_CHARS
+    assert out["summary"]["plots_checked"] == t.batch.MAX_PLOTS  # the summary counts every plot even if rows were cut
+    assert len(out["plots"]) == t.batch.MAX_PLOTS or out["truncated"]
+
+
+def test_cap_many_drops_rows_not_the_summary():
+    obj = {"summary": {"plots_checked": 40}, "summary_text": "s", "not_for": "n", "plots": [{"id": f"x{i}", "pad": "y" * 400} for i in range(40)]}
+    out = t.cap_many(obj, limit=3000)
+    assert out["truncated"] and 0 < len(out["plots"]) < 40 and out["summary"]["plots_checked"] == 40
+    assert str(40 - len(out["plots"])) in out["truncated_note"]

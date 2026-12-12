@@ -9,7 +9,7 @@ import math
 
 from pydantic import ValidationError
 
-from . import discovery, hansen, limits, main, nasa, recent, worldcover
+from . import batch, discovery, hansen, limits, main, nasa, recent, worldcover
 from .errors import ERROR_CODES, ApiError, error_block
 from .summary import CAVEAT
 
@@ -41,6 +41,15 @@ ALERTS_TOOL_DESCRIPTION = (
     "for an area. Near real time, tropics only for alerts. If no alert source has data the result says unavailable, which is NOT "
     "the same as no clearing. " + AREA_DOC + " " + HONESTY
 )
+MANY_TOOL_DESCRIPTION = (
+    "Check many plots at once (up to {cap}) for tree cover loss between two years, with the same pipeline and the same honesty rules as "
+    "check_deforestation. Give EITHER `geojson` (a FeatureCollection of Polygon, MultiPolygon or Point features, or a JSON string of it) OR "
+    "`csv` (columns id,lat,lon and an optional radius_m, latitude BEFORE longitude, header optional). A point becomes a circle (or square) "
+    "of radius_m metres, default {radius:g}. Returns a combined `summary` (plots checked, plots with loss, plots where Hansen and WorldCover "
+    "disagree, total loss in hectares) and one short row per plot; a plot that fails has its own `error` and never fails the rest. Recent "
+    "alerts are off by default here because they make a big batch slow; set include_recent true to add them. Large batches can take minutes. "
+    "For one plot's detail, call check_deforestation on it. "
+).format(cap=batch.MAX_PLOTS, radius=batch.DEFAULT_RADIUS_M) + HONESTY
 COVERAGE_TOOL_DESCRIPTION = (
     "Describe what this service covers: datasets and their freshness, the regions where alerts were actually tested, limits "
     "(bbox size, years, rate), and what the results do and do not prove. Call this before relying on results for an unfamiliar region."
@@ -211,6 +220,66 @@ async def check_deforestation(bbox=None, geometry=None, from_year=2020, to_year=
         req = main.CheckRequest(geometry=gj, from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent))
         return await main.run_check(req)
     return cap_output(compact_check(await _guard(go())))
+
+
+def _many_row(item):
+    if not item["ok"]:
+        return {"id": item["id"], "ok": False, "error": item["error"]}
+    r = item["result"]
+    forest = r["forest_ha_at_from_year"]
+    ra = r.get("recent_activity") or {}
+    row = {
+        "id": item["id"], "ok": True, "area_ha": r["area_ha"], "forest_ha_at_from_year": forest, "loss_ha_between": r["loss_ha_between"],
+        "loss_pct_of_forest": round(100.0 * r["loss_ha_between"] / forest, 1) if forest > 0 else None,
+        "datasets_disagree": r["datasets_disagree"],
+    }
+    if ra.get("requested"):
+        row["alert_source"], row["alert_freshest_date"] = ra.get("alert_source"), ra.get("alert_freshest_date")
+    return row
+
+
+async def check_many(geojson=None, csv=None, from_year=2020, to_year=None, min_canopy=30, include_recent=False, shape="circle", default_radius_m=batch.DEFAULT_RADIUS_M):
+    if isinstance(geojson, str):
+        try:
+            geojson = json.loads(geojson)
+        except ValueError:
+            raise ToolError("invalid_input", "geojson string is not valid JSON")
+    from_year, to_year = _years(from_year, to_year)
+
+    async def go():
+        req = main.BatchRequest(
+            geojson=geojson, csv=csv, shape=shape, default_radius_m=default_radius_m,
+            from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent),
+        )
+        return await main.run_batch(req)
+
+    res = await _guard(go())
+    out = {
+        "ok": True, "summary": res["summary"], "summary_text": res["summary_text"],
+        "plots": [_many_row(i) for i in res["plots"]],
+        "not_for": "Tree cover loss, not legal deforestation, and not enough alone for EUDR. Alerts and fires are hints. " + CAVEAT,
+    }
+    return cap_many(out)
+
+
+def cap_many(obj, limit=MAX_OUTPUT_CHARS):
+    """Keep the summary and honesty text; if the rows do not fit, keep the first rows that do and say how many were left out."""
+    def size():
+        return len(json.dumps(obj, indent=2, default=str))
+
+    if size() <= limit:
+        return obj
+    rows, total = obj["plots"], len(obj["plots"])
+    note = "{n} plot rows were left out to fit the size cap. The summary still counts every plot. Check the omitted plots one by one with check_deforestation."
+    obj["truncated"] = True  # the note is part of the output, so it is in place before rows are dropped to make room
+    while rows:
+        obj["truncated_note"] = note.format(n=total - len(rows))
+        if size() <= limit:
+            break
+        rows.pop()
+    else:
+        obj["truncated_note"] = note.format(n=total)
+    return obj
 
 
 async def recent_alerts(bbox=None, geometry=None, alert_days=recent.DEFAULT_ALERT_DAYS, fires_days=recent.DEFAULT_FIRES_DAYS):

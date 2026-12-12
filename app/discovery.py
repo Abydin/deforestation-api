@@ -6,7 +6,7 @@ so the documents cannot drift from the code.
 """
 from pydantic import BaseModel, Field
 
-from . import hansen, limits, nasa, worldcover
+from . import batch, hansen, limits, nasa, worldcover
 from .errors import ERROR_CODES
 
 REPO_NOTE = "Open source, MIT licence."
@@ -63,6 +63,24 @@ measured.
 It measures **tree cover loss, not legal deforestation**, and is **not enough alone for EUDR** or similar due diligence.
 Loss years run 2001 to {hansen.LATEST_YEAR}; the newest year is partial evidence. Alerts exist for the tropics only; when no
 alert source has data the block says so rather than reporting zero.
+"""
+
+BATCH_EXAMPLE_REQUEST = {
+    "csv": "id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150\nfarm-b,4.20,9.50,200",
+    "from_year": 2020, "to_year": hansen.LATEST_YEAR, "min_canopy": 30, "recent_activity": False,
+}
+
+BATCH_DESCRIPTION = f"""
+Check many plots in one call. Send EITHER `geojson` (a FeatureCollection of Polygon, MultiPolygon or Point features) OR `csv`
+(`id,lat,lon[,radius_m]`, latitude first), at most {batch.MAX_PLOTS} plots. A point becomes a circle (or a square with `shape`) of
+`radius_m` metres (default {batch.DEFAULT_RADIUS_M:g}). Each plot runs through the same pipeline as `/v1/check` with the same options, and
+comes back on its own row: `ok` true with the full `result`, or `ok` false with an `error` (code, message, hint). One bad plot never
+fails the rest. `summary` combines the checked plots: plots checked, plots with loss, plots where Hansen and WorldCover disagree, and
+total loss in hectares.
+
+Limits: a batch of n plots counts as ceil(n / 5) requests against the {limits.RATE_LIMIT_PER_MIN} per minute per-IP limit, plots run a
+few at a time, and a large batch can take minutes (set `recent_activity` to false to make it much faster). Plots not started before the
+batch time limit come back as `timeout`. Same honesty rules as `/v1/check`: tree cover loss, not legal deforestation, not enough alone for EUDR.
 """
 
 FIRES_DESCRIPTION = (
@@ -130,6 +148,7 @@ def render_llms_txt(base_url):
 ## Endpoints
 
 - [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
+- [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as ceil(plots / 5) requests toward the rate limit.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.
 - [POST {base_url}/v1/dist-alerts]({base_url}/v1/dist-alerts): NASA DIST-ALERT, UNVERIFIED, needs a server Earthdata login.
 - [GET {base_url}/v1/overlays]({base_url}/v1/overlays): tile URLs, dataset versions and credit text for the web map layers (NASA GIBS satellite imagery, tree cover loss, forest alerts). For people building a map, not needed to check a plot.
@@ -138,7 +157,7 @@ def render_llms_txt(base_url):
 - [GET {base_url}/.well-known/api-catalog]({base_url}/.well-known/api-catalog): RFC 9727 catalog.
 - GET {base_url}/health: liveness.
 
-MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools `check_deforestation`, `recent_alerts` and `coverage_info`. Setup is in the README section "Use from agents and LLMs".
+MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools `check_deforestation`, `check_many` (batch), `recent_alerts` and `coverage_info`. Setup is in the README section "Use from agents and LLMs".
 
 ## Limits
 

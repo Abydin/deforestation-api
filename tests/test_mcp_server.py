@@ -22,9 +22,9 @@ def tools():
     return {x.name: x for x in run(mcp.list_tools())}
 
 
-def test_three_tools_with_honest_descriptions_and_schemas():
+def test_four_tools_with_honest_descriptions_and_schemas():
     ts = tools()
-    assert set(ts) == {"check_deforestation", "recent_alerts", "coverage_info"}
+    assert set(ts) == {"check_deforestation", "check_many", "recent_alerts", "coverage_info"}
     assert "not legal deforestation" in ts["check_deforestation"].description.lower()
     assert "EUDR" in ts["check_deforestation"].description
     props = ts["check_deforestation"].inputSchema["properties"]
@@ -62,3 +62,21 @@ def test_coverage_info_over_mcp():
     content = res[0] if isinstance(res, tuple) else res
     text = content[0].text
     assert json.loads(text)["does_not_prove"]
+
+
+def test_check_many_over_mcp(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    props = tools()["check_many"].inputSchema["properties"]
+    assert {"geojson", "csv", "from_year", "to_year", "min_canopy", "include_recent", "shape", "default_radius_m"} <= set(props)
+    res = run(mcp.call_tool("check_many", {"csv": "a,6.0,7.0\nb,6.1,7.1", "include_recent": False}))
+    content = res[0] if isinstance(res, tuple) else res
+    out = json.loads(content[0].text)
+    assert out["ok"] and out["summary"]["plots_checked"] == 2
+
+
+def test_check_many_errors_carry_code_and_hint():
+    with pytest.raises(ToolError) as e:
+        run(mcp.call_tool("check_many", {"csv": "a,6,7", "default_radius_m": 0}))
+    with pytest.raises(ToolError) as e2:
+        run(mcp.call_tool("check_many", {}))
+    assert "invalid_input" in str(e2.value) and "hint" in str(e2.value)

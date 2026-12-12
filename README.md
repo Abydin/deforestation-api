@@ -114,6 +114,22 @@ No key, no login: `GET https://data-api.globalforestwatch.org/dataset/<name>/lat
 
 Live end-to-end runs through `/v1/check` on 2026-12-12 on small plots in Rondonia, central Amazon, the Congo basin, Borneo, Cote d'Ivoire and northern Nigeria all picked `gfw_integrated_alerts`, and a plot in Germany fell through to DIST-ALERT because this server has an Earthdata token. Tropical coverage not in this table was not tested and is not claimed. A site with "no data" is a site where the tile showed no alerts at all; I cannot tell from here whether that is outside coverage or simply nothing flagged.
 
+### POST /v1/check-batch
+
+Many plots in one call, up to 50 (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON FeatureCollection **or** a CSV of points. The same options as `/v1/check` (`from_year`, `to_year`, `min_canopy`, `baseline`, `recent_activity`, `alert_days` and the rest) apply to every plot.
+
+    {"csv": "id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150\nfarm-b,4.20,9.50,200", "from_year": 2020, "recent_activity": false}
+
+    {"geojson": {"type": "FeatureCollection", "features": [
+      {"type": "Feature", "id": "block-1", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [...]}},
+      {"type": "Feature", "properties": {"name": "gate", "radius_m": 80}, "geometry": {"type": "Point", "coordinates": [7.0, 6.0]}}]}}
+
+- **Input.** CSV columns are `id,lat,lon` with an optional `radius_m`, latitude before longitude, header row optional (a header may reorder columns). In GeoJSON, Polygon and MultiPolygon features are used as drawn, and Point features (and CSV rows) become a **circle** of `radius_m` metres, or a **square** with half side `radius_m` when `shape` is `"square"`. The default radius is 100 m (`default_radius_m`). The plot id is the feature `id`, or `properties.id`, `properties.name`, or `plot-N`; duplicate ids get `-2`, `-3`. Each plot must pass the same validation as a single check (valid polygon, inside 60S to 80N, bounding box at most 1 degree).
+- **Output.** `plots` holds one row per submitted plot, in order: `{"id", "ok": true, "geometry", "input", "result": {...the full /v1/check result without the shared method block}}` or `{"id", "ok": false, "error": {code, message, hint}}`. **One bad plot never fails the batch**: it is reported on its own row. `summary` combines the plots that were checked: `plots_checked`, `plots_failed`, `plots_with_loss`, `plots_datasets_disagree` (and `plots_datasets_comparison_unavailable`), `total_loss_ha`, `total_area_ha`. `summary_text` is a quotable paragraph with the same caveats as a single check. Overlapping plots are counted twice in the totals.
+- **Limits.** A batch of n plots counts as ceil(n / 5) requests against the per-IP rate limit (a batch is refused whole with 429 if it does not fit). Plots run `BATCH_CONCURRENCY` (default 2) at a time under the same server-wide concurrency cap and per-plot timeouts as `/v1/check`; a plot the server was too busy to take is retried twice, then reported as `server_busy`. Plots not started within `BATCH_TIMEOUT_S` (default 600) are reported as `timeout`. A large batch with recent activity can take many minutes, so set `recent_activity` to `false` when you only need the loss numbers. More than 50 plots is a 422 `too_many_plots`.
+
+The drawing page has an upload box for this: pick a GeoJSON or CSV file, get the combined result, a results table, the plots drawn on the map and a CSV download of the table. The MCP tool `check_many` does the same for agents.
+
 ### POST /v1/fires
 
     {"geometry": {...}, "days": 5}
@@ -143,7 +159,7 @@ The web page at `/` links to `/docs`, `/openapi.json` and `/llms.txt` under "Use
 
 - **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
 - **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.
-- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `rate_limited`, `server_busy`, `timeout`, `upstream_unavailable`, `credentials_missing`, `not_found`.
+- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `rate_limited`, `server_busy`, `timeout`, `upstream_unavailable`, `credentials_missing`, `not_found`.
 
 ### MCP server
 
@@ -158,6 +174,7 @@ Tools (all read-only, they call the same pipeline as `POST /v1/check`, nothing i
 | Tool | What it does |
 |---|---|
 | `check_deforestation` | `bbox` `[min_lon, min_lat, max_lon, max_lat]` or GeoJSON `geometry`, plus `from_year`, `to_year`, `min_canopy`, `include_recent`. Returns Hansen loss, the WorldCover baseline, `datasets_disagree`, recent activity and a quotable `summary`. |
+| `check_many` | Up to 50 plots at once: `geojson` (FeatureCollection) or `csv` (`id,lat,lon[,radius_m]`), plus the same year and canopy options; points become circles. Returns a combined `summary` (plots checked, plots with loss, plots where the datasets disagree, total loss ha), a quotable `summary_text` and one short row per plot; a failed plot has its own `error`. Recent alerts are off by default here (slow); `include_recent` turns them on. |
 | `recent_alerts` | Forest alerts (GFW integrated, RADD, DIST-ALERT as last resort) and FIRMS fires for an area. Unavailable is reported as unavailable, never as zero. |
 | `coverage_info` | Datasets and freshness, the regions where alerts were actually tested, limits, and what results do and do not prove. |
 

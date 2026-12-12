@@ -28,17 +28,20 @@ class RateLimiter:
         self.hits = defaultdict(deque)
         self.lock = threading.Lock()
 
-    def check(self, key):
-        """Return 0 if allowed, else the seconds until the next request would be allowed."""
+    def check(self, key, cost=1):
+        """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
+        all or nothing: it is refused whole, never half counted."""
         limit = RATE_LIMIT_PER_MIN if self.limit is None else self.limit
         now = self.clock()
         with self.lock:
             q = self.hits[key]
             while q and now - q[0] >= self.window:
                 q.popleft()
-            if len(q) >= limit:
-                return max(1, int(self.window - (now - q[0])) + 1)
-            q.append(now)
+            if len(q) + cost > limit:
+                # the wait is until enough old hits expire; a cost above the whole limit can never pass, so cap the wait at a window
+                need = len(q) + cost - limit
+                return max(1, int(self.window - (now - q[min(need, len(q)) - 1])) + 1) if q else int(self.window)
+            q.extend([now] * cost)
             if len(self.hits) > 10000:  # bound memory: drop idle keys
                 for k in [k for k, v in self.hits.items() if not v or now - v[-1] >= self.window]:
                     del self.hits[k]
@@ -62,6 +65,15 @@ def rate_limit(request: Request):
     wait = limiter.check(client_ip(request))
     if wait:
         raise ApiError(429, "rate_limited", "rate limit exceeded, slow down", headers={"Retry-After": str(wait)})
+
+
+def charge(request: Request, cost):
+    """Count `cost` hits against the caller's rate limit in one go (for a batch of plots). Raises 429 like rate_limit."""
+    if cost <= 0:
+        return
+    wait = limiter.check(client_ip(request), cost)
+    if wait:
+        raise ApiError(429, "rate_limited", f"rate limit exceeded ({cost} more requests needed for this batch), slow down", headers={"Retry-After": str(wait)})
 
 
 async def run_guarded(fn, *args, timeout=None, sem=None):

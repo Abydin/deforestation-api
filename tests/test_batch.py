@@ -1,0 +1,194 @@
+"""Batch checks: parsing, point to plot geometry, partial failure, summary, rate cost. Network is mocked (conftest blocks it)."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from shapely.geometry import shape
+
+from app import batch, hansen, limits, main
+from app.errors import ApiError
+from app.main import app
+from test_api import SQUARE, fake_read
+
+client = TestClient(app)
+CSV3 = "id,lat,lon,radius_m\nbrazil,-10.195,-62.795,150\ncameroon,4.2,9.5,200\nindonesia,-1.5,113.2,100\n"
+
+
+@pytest.fixture(autouse=True)
+def mocked_hansen(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    monkeypatch.setattr(main, "BATCH_RETRY_S", 0)
+
+
+def post(body, **kw):
+    return client.post("/v1/check-batch", json={"recent_activity": False, "baseline": "none", **body}, **kw)
+
+
+def test_point_to_polygon_is_metre_true():
+    circle = shape(batch.point_to_polygon(0.0, 10.0, 100, "circle"))
+    square = shape(batch.point_to_polygon(0.0, 10.0, 100, "square"))
+    ha = lambda g: g.area * (111320.0 ** 2) / 10000  # at the equator one degree is 111.32 km both ways
+    assert 3.05 < ha(circle) < 3.2  # pi * 100 m squared = 3.14 ha
+    assert 3.95 < ha(square) < 4.05  # 200 m by 200 m
+    high = shape(batch.point_to_polygon(60.0, 10.0, 100, "square"))
+    minx, miny, maxx, maxy = high.bounds
+    assert (maxx - minx) > 1.9 * (maxy - miny)  # at 60N a degree of longitude is half as long, so the box is wider in degrees
+
+
+def test_csv_header_optional_and_per_row_errors():
+    plots = batch.parse_csv("farm-a,1.0,2.0\nfarm-b,abc,2.0\n,3.0,4.0,50\nfarm-d,95,2.0\nfarm-e,1,2,0\nfarm-f,1")
+    assert [p["id"] for p in plots] == ["farm-a", "farm-b", "plot-3", "farm-d", "farm-e", "farm-f"]
+    assert plots[0]["input"] == {"lat": 1.0, "lon": 2.0, "radius_m": batch.DEFAULT_RADIUS_M, "shape": "circle"}
+    assert plots[2]["input"]["radius_m"] == 50.0
+    assert "not a number" in plots[1]["parse_error"] and "lat must be" in plots[3]["parse_error"]
+    assert "radius_m must be" in plots[4]["parse_error"] and "expected id,lat,lon" in plots[5]["parse_error"]
+
+
+def test_csv_with_named_header_reorders_columns():
+    plots = batch.parse_csv("id,lon,lat\nx,2.0,1.0")
+    assert plots[0]["input"]["lat"] == 1.0 and plots[0]["input"]["lon"] == 2.0
+
+
+def test_csv_header_without_lat_lon_is_rejected():
+    with pytest.raises(ApiError) as e:
+        batch.parse_csv("id,x,y\na,1,2")
+    assert e.value.status_code == 422
+
+
+def test_three_plots_on_three_continents_with_summary():
+    r = post({"csv": CSV3})
+    assert r.status_code == 200
+    j = r.json()
+    assert [p["id"] for p in j["plots"]] == ["brazil", "cameroon", "indonesia"]
+    assert all(p["ok"] and p["result"]["loss_ha_between"] > 0 for p in j["plots"])
+    assert all("method" not in p["result"] for p in j["plots"]) and "tree cover loss" in j["method"]["measures"]
+    s = j["summary"]
+    assert s["plots_checked"] == 3 and s["plots_failed"] == 0 and s["plots_with_loss"] == 3
+    assert s["total_loss_ha"] == pytest.approx(sum(p["result"]["loss_ha_between"] for p in j["plots"]), abs=0.002)
+    assert "not a legal finding" in j["summary_text"]
+    assert j["plots"][0]["geometry"]["type"] == "Polygon" and j["plots"][0]["input"]["radius_m"] == 150.0
+
+
+def test_one_bad_plot_does_not_sink_the_batch(monkeypatch):
+    def flaky(tid, bbox):
+        if bbox[0] > 100:  # the Indonesian plot
+            raise RuntimeError("tile read blew up")
+        return fake_read(tid, bbox)
+
+    monkeypatch.setattr(hansen, "read_window", flaky)
+    csv_ = CSV3 + "bad-row,notalat,1\n"
+    j = post({"csv": csv_}).json()
+    ok = {p["id"]: p["ok"] for p in j["plots"]}
+    assert ok == {"brazil": True, "cameroon": True, "indonesia": False, "bad-row": False}
+    err = {p["id"]: p["error"] for p in j["plots"] if not p["ok"]}
+    assert err["bad-row"]["code"] == "invalid_geometry"
+    assert err["indonesia"]["code"] == "http_error" and "RuntimeError" in err["indonesia"]["message"] and "tile read blew up" not in err["indonesia"]["message"]
+    assert j["summary"]["plots_checked"] == 2 and j["summary"]["plots_failed"] == 2 and j["summary"]["plots_submitted"] == 4
+
+
+def test_feature_collection_polygon_point_and_garbage():
+    fc = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "id": "poly", "properties": {}, "geometry": SQUARE},
+        {"type": "Feature", "properties": {"name": "pt", "radius_m": 80}, "geometry": {"type": "Point", "coordinates": [7.0, 6.0]}},
+        {"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]}},
+        {"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]]]}},
+        "not a feature",
+    ]}
+    j = post({"geojson": fc}).json()
+    rows = {p["id"]: p for p in j["plots"]}
+    assert rows["poly"]["ok"] and rows["pt"]["ok"] and rows["pt"]["input"]["radius_m"] == 80.0
+    assert rows["plot-3"]["error"]["code"] == "invalid_geometry"  # a LineString is not a plot
+    assert rows["plot-4"]["error"]["code"] == "area_too_large"  # the single-check validation applies per plot
+    assert rows["plot-5"]["error"]["code"] == "invalid_geometry"
+    assert j["summary"]["plots_checked"] == 2 and j["summary"]["plots_failed"] == 3
+
+
+def test_duplicate_ids_are_made_unique():
+    j = post({"csv": "a,6.0,7.0\na,6.1,7.1\na,6.2,7.2"}).json()
+    assert [p["id"] for p in j["plots"]] == ["a", "a-2", "a-3"]
+
+
+def test_request_level_errors():
+    assert post({}).status_code == 422
+    assert post({"csv": "a,1,2", "geojson": {"type": "FeatureCollection", "features": []}}).status_code == 422
+    assert post({"geojson": {"type": "Feature"}}).status_code == 422
+    assert post({"geojson": {"type": "FeatureCollection", "features": []}}).status_code == 422
+    assert post({"csv": ""}).status_code == 422
+    r = post({"csv": "a,1,2", "from_year": 2025, "to_year": 2020})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_years"
+
+
+def test_cap_on_plot_count(monkeypatch):
+    rows = "\n".join(f"p{i},6.0,7.0" for i in range(batch.MAX_PLOTS + 1))
+    r = post({"csv": rows})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "too_many_plots" and str(batch.MAX_PLOTS) in r.json()["detail"]
+    ok = post({"csv": "\n".join(f"p{i},6.0,7.0" for i in range(batch.MAX_PLOTS))})
+    assert ok.status_code == 200 and ok.json()["summary"]["plots_checked"] == batch.MAX_PLOTS
+
+
+def test_batch_counts_against_the_rate_limit_by_plot_count():
+    limits.limiter.limit = 4
+    fifteen = "\n".join(f"p{i},6.0,7.0" for i in range(15))  # ceil(15 / 5) = 3 hits
+    assert post({"csv": fifteen}).status_code == 200
+    two = post({"csv": "a,6.0,7.0\nb,6.1,7.1"})  # 1 hit, the 4th
+    assert two.status_code == 200
+    r = post({"csv": "a,6.0,7.0"})
+    assert r.status_code == 429 and "Retry-After" in r.headers
+    limits.limiter.hits.clear()
+    limits.limiter.limit = 2
+    assert post({"csv": fifteen}).status_code == 429  # 3 hits can never fit in a limit of 2, and is refused whole
+    assert post({"csv": "a,6.0,7.0"}).status_code == 200  # the refused batch left no half-counted hits behind
+
+
+def test_busy_server_is_retried_then_reported(monkeypatch):
+    calls = {"n": 0}
+    real = main.run_check
+
+    async def busy_twice(req):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise ApiError(503, "server_busy", "server is busy, retry shortly")
+        return await real(req)
+
+    monkeypatch.setattr(main, "run_check", busy_twice)
+    j = post({"csv": "a,6.0,7.0"}).json()
+    assert j["plots"][0]["ok"] and calls["n"] == 3
+
+    async def always_busy(req):
+        raise ApiError(503, "server_busy", "server is busy, retry shortly")
+
+    monkeypatch.setattr(main, "run_check", always_busy)
+    j = post({"csv": "a,6.0,7.0"}).json()
+    assert j["plots"][0]["error"]["code"] == "server_busy" and j["summary"]["plots_failed"] == 1
+
+
+def test_plots_not_started_before_the_deadline_are_reported_not_dropped(monkeypatch):
+    monkeypatch.setattr(main, "BATCH_TIMEOUT_S", -1)
+    j = post({"csv": CSV3}).json()
+    assert [p["error"]["code"] for p in j["plots"]] == ["timeout"] * 3 and j["summary"]["plots_checked"] == 0
+
+
+def test_summary_counts_disagreement_and_unknown_separately():
+    def item(loss, disagree):
+        return {"ok": True, "result": {"loss_ha_between": loss, "area_ha": 10.0, "datasets_disagree": disagree}}
+
+    s = batch.summarize([item(1.5, True), item(0, False), item(2.0, None), {"ok": False, "error": {}}])
+    assert s["plots_checked"] == 3 and s["plots_failed"] == 1
+    assert s["plots_with_loss"] == 2 and s["plots_datasets_disagree"] == 1 and s["plots_datasets_comparison_unavailable"] == 1
+    assert s["total_loss_ha"] == 3.5 and s["total_area_ha"] == 30.0
+
+
+def test_openapi_and_llms_document_the_batch_endpoint():
+    spec = client.get("/openapi.json").json()
+    op = spec["paths"]["/v1/check-batch"]["post"]
+    assert "not legal deforestation" in op["description"] and str(batch.MAX_PLOTS) in op["summary"]
+    assert {"200", "422", "429"} <= set(op["responses"])
+    t = client.get("/llms.txt").text
+    assert "/v1/check-batch" in t and "check_many" in t and "total_loss_ha" in t
+
+
+def test_web_page_has_the_upload_box_and_helpers():
+    t = client.get("/").text
+    for needle in ("batch.js", 'id="file"', "/v1/check-batch", "Download results (CSV)"):
+        assert needle in t, needle
+    assert client.get("/batch.js").status_code == 200
