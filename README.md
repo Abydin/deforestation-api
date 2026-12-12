@@ -133,6 +133,8 @@ In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (d
 
 The API is built to be read by machines as well as people.
 
+The web page at `/` links to `/docs`, `/openapi.json` and `/llms.txt` under "Use it from code".
+
 - **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
 - **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.
 - **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `rate_limited`, `server_busy`, `timeout`, `upstream_unavailable`, `credentials_missing`, `not_found`.

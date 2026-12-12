@@ -44,6 +44,7 @@
 <aside>
   <h1>Global deforestation check</h1>
   <p class="sub">Anywhere between 60&deg;S and 80&deg;N. Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
+  <p class="note"><b>Use it from code:</b> <a href="/docs" target="_blank" rel="noopener">API docs</a> &middot; <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a> &middot; <a href="/llms.txt" target="_blank" rel="noopener">For AI agents (llms.txt)</a></p>
 
   <div class="row">
     <div><label for="from">From year</label><input id="from" type="number" min="2000" max="2024" value="2020"></div>
@@ -70,6 +71,7 @@
 <script>
 const API = location.protocol === 'file:' ? 'http://127.0.0.1:8099' : '';
 const $ = (id) => document.getElementById(id);
+if (API) document.querySelectorAll('.note a[href^="/"]').forEach((a) => { a.href = API + a.getAttribute('href'); });
 const map = L.map('map').setView([5.0, 20.0], 3);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
