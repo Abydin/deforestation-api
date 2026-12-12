@@ -1,0 +1,128 @@
+"""Read Hansen Global Forest Change tiles and summarise forest loss inside a polygon.
+
+Data: UMD / Hansen et al. Global Forest Change v1.13 (2000 to 2025), 30 m,
+public tiles. HANSEN_BASE can point at a local folder of the same files.
+"""
+import math
+import os
+from collections import defaultdict
+
+import numpy as np
+
+HANSEN_BASE = os.environ.get(
+    "HANSEN_BASE",
+    "https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13",
+)
+HANSEN_NAME = os.environ.get("HANSEN_NAME", "Hansen_GFC-2025-v1.13")
+LATEST_YEAR = 2025
+PIXEL_DEG = 0.00025
+M_PER_DEG = 111320.0
+
+
+def tile_id(lat: float, lon: float) -> str:
+    """Tiles are 10x10 degrees, named by the upper-left corner, e.g. 10N_000E."""
+    top = math.floor(lat / 10) * 10 + 10
+    left = math.floor(lon / 10) * 10
+    return f"{abs(top):02d}{'N' if top >= 0 else 'S'}_{abs(left):03d}{'E' if left >= 0 else 'W'}"
+
+
+def tile_bounds(tid: str):
+    top = int(tid[:2]) * (1 if tid[2] == "N" else -1)
+    left = int(tid[4:7]) * (1 if tid[7] == "E" else -1)
+    return (left, top - 10, left + 10, top)  # minx, miny, maxx, maxy
+
+
+def tiles_for_bbox(minx, miny, maxx, maxy):
+    ids = set()
+    eps = 1e-9
+    for lat in (miny, maxy - eps if maxy - eps > miny else maxy):
+        for lon in (minx, maxx - eps if maxx - eps > minx else maxx):
+            ids.add(tile_id(lat, lon))
+    # a bbox can span more than two tiles per axis only if it is over 10 degrees, which we refuse
+    return sorted(ids)
+
+
+def layer_path(layer: str, tid: str) -> str:
+    return f"{HANSEN_BASE}/{HANSEN_NAME}_{layer}_{tid}.tif"
+
+
+def pixel_area_ha(lat: float) -> float:
+    return (PIXEL_DEG * M_PER_DEG) ** 2 * math.cos(math.radians(lat)) / 1e4
+
+
+def read_window(tid: str, bbox):
+    """Return (loss, treecover, transform) for the bbox clipped to one tile."""
+    import rasterio
+    from rasterio.windows import from_bounds
+
+    with rasterio.Env(
+        GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
+        CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
+        GDAL_HTTP_TIMEOUT="120",
+    ):
+        with rasterio.open(layer_path("lossyear", tid)) as ds:
+            win = from_bounds(*bbox, transform=ds.transform).round_offsets().round_lengths()
+            loss = ds.read(1, window=win)
+            transform = ds.window_transform(win)
+        with rasterio.open(layer_path("treecover2000", tid)) as ds:
+            tc = ds.read(1, window=win)
+    return loss, tc, transform
+
+
+def summarize(loss, tc, mask, row_ha, min_canopy, from_year, to_year):
+    """Pure numpy maths so it can be tested without any network.
+
+    loss: lossyear band (0 = no loss, 1..25 = 2001..2025). tc: tree cover 2000 in percent.
+    mask: True inside the polygon. row_ha: hectares per pixel for each row (shape (rows,)).
+    Forest at year Y = canopy >= min_canopy in 2000 and not lost up to Y.
+    """
+    w = row_ha[:, None] * np.ones_like(mask, dtype=float)
+    inside = mask
+    forest2000 = (tc >= min_canopy) & inside
+    out = {
+        "area_ha": float((w * inside).sum()),
+        "forest_ha_2000": float((w * forest2000).sum()),
+        "loss_ha_by_year": {},
+    }
+    for y in range(1, LATEST_YEAR - 2000 + 1):
+        ha = float((w * (forest2000 & (loss == y))).sum())
+        if ha > 0:
+            out["loss_ha_by_year"][2000 + y] = ha
+    lost_by_from = (loss >= 1) & (loss <= from_year - 2000)
+    forest_at_from = forest2000 & ~lost_by_from
+    lost_between = forest_at_from & (loss > from_year - 2000) & (loss <= to_year - 2000)
+    out["forest_ha_at_from_year"] = float((w * forest_at_from).sum())
+    out["loss_ha_between"] = float((w * lost_between).sum())
+    return out
+
+
+def combine(parts):
+    total = defaultdict(float)
+    by_year = defaultdict(float)
+    for p in parts:
+        for k in ("area_ha", "forest_ha_2000", "forest_ha_at_from_year", "loss_ha_between"):
+            total[k] += p[k]
+        for y, ha in p["loss_ha_by_year"].items():
+            by_year[y] += ha
+    total["loss_ha_by_year"] = dict(sorted(by_year.items()))
+    return dict(total)
+
+
+def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR):
+    """geom is a shapely geometry in EPSG:4326."""
+    from rasterio.features import geometry_mask
+
+    minx, miny, maxx, maxy = geom.bounds
+    parts = []
+    for tid in tiles_for_bbox(minx, miny, maxx, maxy):
+        tminx, tminy, tmaxx, tmaxy = tile_bounds(tid)
+        bbox = (max(minx, tminx), max(miny, tminy), min(maxx, tmaxx), min(maxy, tmaxy))
+        if bbox[0] >= bbox[2] or bbox[1] >= bbox[3]:
+            continue
+        loss, tc, transform = read_window(tid, bbox)
+        mask = geometry_mask([geom], out_shape=loss.shape, transform=transform, invert=True)
+        rows = np.arange(loss.shape[0])
+        lats = transform.f + (rows + 0.5) * transform.e
+        row_ha = np.array([pixel_area_ha(float(l)) for l in lats])
+        parts.append(summarize(loss, tc, mask, row_ha, min_canopy, from_year, to_year))
+    return combine(parts)

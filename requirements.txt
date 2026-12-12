@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+shapely
+rasterio
+numpy
+pytest
+httpx
