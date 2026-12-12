@@ -129,6 +129,52 @@ To enable it, as the account owner:
 
 In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (default 30 per IP), `MAX_CONCURRENT` (4 running analyses, extra requests get 503), `REQUEST_TIMEOUT_S` (120, then 504), `RECENT_TIMEOUT_S` (60, then recent_activity is marked unavailable, the check still returns), `TRUST_PROXY=1` to read the client IP from `X-Forwarded-For` (only behind a proxy you control), `CORS_ORIGINS` (default `*`). Run a single worker, or put a shared limiter in front, if you need global limits.
 
+## Use from agents and LLMs
+
+The API is built to be read by machines as well as people.
+
+- **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
+- **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.
+- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `rate_limited`, `server_busy`, `timeout`, `upstream_unavailable`, `credentials_missing`, `not_found`.
+
+### MCP server
+
+A stdio [Model Context Protocol](https://modelcontextprotocol.io) server in `mcp_server/`. It needs Python 3.10 or newer and the optional `mcp` SDK; the base API still runs on plain `requirements.txt`.
+
+    python3.13 -m venv .venv-mcp
+    .venv-mcp/bin/pip install -r requirements.txt -r requirements-mcp.txt
+    .venv-mcp/bin/python -m mcp_server        # speaks MCP on stdin/stdout
+
+Tools (all read-only, they call the same pipeline as `POST /v1/check`, nothing is reimplemented):
+
+| Tool | What it does |
+|---|---|
+| `check_deforestation` | `bbox` `[min_lon, min_lat, max_lon, max_lat]` or GeoJSON `geometry`, plus `from_year`, `to_year`, `min_canopy`, `include_recent`. Returns Hansen loss, the WorldCover baseline, `datasets_disagree`, recent activity and a quotable `summary`. |
+| `recent_alerts` | Forest alerts (GFW integrated, RADD, DIST-ALERT as last resort) and FIRMS fires for an area. Unavailable is reported as unavailable, never as zero. |
+| `coverage_info` | Datasets and freshness, the regions where alerts were actually tested, limits, and what results do and do not prove. |
+
+Output is compact JSON, capped at about 8000 characters (fire detections are limited to 10, and if still too big the least important detail is dropped and `truncated: true` says so). Bad input comes back as a tool error whose text is JSON with `error.code` and `error.hint`. Tool descriptions state that the data is tree cover loss, not legal deforestation, and not enough alone for EUDR. The stdio server has no per-IP rate limit (it is your own process); the concurrency cap and timeouts still apply, and the live data fetches use your network.
+
+**Claude Desktop** (`claude_desktop_config.json`) and any client that reads an `mcpServers` block:
+
+    {
+      "mcpServers": {
+        "deforestation": {
+          "command": "/ABSOLUTE/PATH/deforestation-api/.venv-mcp/bin/python",
+          "args": ["-m", "mcp_server"],
+          "env": { "PYTHONPATH": "/ABSOLUTE/PATH/deforestation-api" }
+        }
+      }
+    }
+
+**Claude Code:**
+
+    claude mcp add deforestation -e PYTHONPATH=/ABSOLUTE/PATH/deforestation-api -- /ABSOLUTE/PATH/deforestation-api/.venv-mcp/bin/python -m mcp_server
+
+Optional keys (`FIRMS_MAP_KEY`, `EARTHDATA_TOKEN`) are read from the environment or the gitignored `.env` as for the HTTP API; without them fires and DIST-ALERT report unavailable.
+
+Example prompt: *"Use the deforestation tools on bbox [-62.80, -10.20, -62.79, -10.19] for tree cover loss since 2020. Quote the summary, tell me whether the two datasets agree, and say what this cannot tell me about EUDR."* A good answer reports hectares of tree cover loss, repeats the caveat that it is not legal deforestation, and does not call the plot compliant or clean.
+
 ## Spot checks on real plots
 
 Small boxes (about 490 ha unless noted) picked by hand on four continents, canopy 30, 2020 to 2025, with the WorldCover baseline. Reproduce with `scripts/real_plots.py`. These show where the two datasets disagree. They are **not an accuracy measurement**: I have no ground truth for any of these plots. Nigeria is one example among several.
