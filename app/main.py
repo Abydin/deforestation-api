@@ -10,7 +10,7 @@ from shapely.geometry import shape
 
 from . import hansen, limits, nasa, recent, worldcover
 
-app = FastAPI(title="Deforestation check API", version="0.1.0")
+app = FastAPI(title="Global deforestation check API", version="0.2.0")
 
 # Public read-only API with no cookies or credentials, so any origin may call it.
 # Set CORS_ORIGINS="https://a.example,https://b.example" to restrict.
@@ -27,7 +27,7 @@ METHOD = {
     "dataset": "UMD/Hansen Global Forest Change v1.13 (2000 to 2025), 30 m",
     "measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss.",
     "forest_definition": "tree canopy of at least min_canopy percent in 2000; tree cover gain after 2000 is ignored",
-    "not_for": "formal EUDR due diligence on its own. EUDR uses the FAO forest definition and the EU JRC 2020 forest map.",
+    "not_for": "formal regulatory due diligence on its own (EUDR, for example, uses the FAO forest definition and the EU JRC 2020 forest map). Coverage is worldwide between 80N and 60S, but accuracy varies by biome.",
     "disagreement_rule": (
         f"datasets_disagree is true when Hansen forest at 2020 and WorldCover tree cover at 2020 differ by more than "
         f"{int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and by more than {worldcover.DISAGREE_ABS_HA:g} ha. "
@@ -36,7 +36,8 @@ METHOD = {
     "freshness": {
         "hansen_loss": "annual, loss years 2001 to 2025; the newest loss year is a partial-evidence year, not near real time",
         "worldcover_baseline": "a single 2020 snapshot",
-        "dist_alert": "days behind the present; the freshest date seen is in recent_activity.dist_alert",
+        "alerts": "GFW integrated alerts are daily and RADD about weekly, in the tropics only (integrated 30N to 30S, RADD humid tropics); the source used and its freshest date are recent_activity.alert_source and alert_freshest_date",
+        "dist_alert": "last resort when no GFW source has data; days behind the present, needs an Earthdata login; freshest date in recent_activity.dist_alert",
         "fires": "hours behind the present; the freshest detection date is in recent_activity.fires",
     },
 }
@@ -70,8 +71,12 @@ class CheckRequest(BaseModel):
         description='ESA WorldCover 2020 tree-cover baseline, on by default. Send "none" or null to skip it. '
         "Asking for it explicitly needs to_year > 2020; left on by default with an earlier to_year it is skipped.",
     )
-    recent_activity: bool = Field(True, description="Include DIST-ALERT and FIRMS fires for the polygon. false skips them.")
-    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90, description="DIST-ALERT look-back window in days")
+    recent_activity: bool = Field(True, description="Include forest alerts and FIRMS fires for the polygon. false skips them.")
+    alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365, description="Look-back window in days for GFW integrated and RADD alerts")
+    alert_source: Literal[recent.ALERT_SOURCES] = Field(
+        "auto", description="auto tries gfw_integrated_alerts, then wur_radd_alerts, then opera_dist_alert, and uses the first that returns data. Name one to use only that source."
+    )
+    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90, description="DIST-ALERT look-back window in days (used only when it is the alert source)")
     fires_days: int = Field(
         recent.DEFAULT_FIRES_DAYS, ge=1, le=nasa.RECENT_FIRES_MAX_DAYS, description="FIRMS fires look-back window in days"
     )
@@ -140,7 +145,7 @@ async def _recent(req, geom):
     """Never raises: a busy server or a timeout just marks recent_activity unavailable."""
     try:
         return await limits.run_guarded(
-            recent.build, geom, req.dist_days, req.fires_days, req.fires_source,
+            recent.build, geom, req.dist_days, req.fires_days, req.fires_source, req.alert_days, req.alert_source,
             timeout=limits.RECENT_TIMEOUT_S, sem=limits.recent_slots,
         )
     except HTTPException as e:
