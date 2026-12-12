@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Deforestation check</title>
+<title>Global deforestation check</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css">
 <style>
@@ -42,8 +42,8 @@
 <body>
 <div class="layout">
 <aside>
-  <h1>Deforestation check</h1>
-  <p class="sub">Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
+  <h1>Global deforestation check</h1>
+  <p class="sub">Anywhere between 60&deg;S and 80&deg;N. Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
 
   <div class="row">
     <div><label for="from">From year</label><input id="from" type="number" min="2000" max="2024" value="2020"></div>
@@ -51,7 +51,7 @@
     <div><label for="canopy">Min canopy %</label><input id="canopy" type="number" min="1" max="100" value="30"></div>
   </div>
   <label class="check"><input id="nowc" type="checkbox"> Skip the ESA WorldCover 2020 comparison (faster)</label>
-  <label class="check"><input id="norecent" type="checkbox"> Skip recent activity (fires and disturbance alerts)</label>
+  <label class="check"><input id="norecent" type="checkbox"> Skip recent activity (forest alerts and fires)</label>
 
   <label for="gj">Polygon (GeoJSON, lon/lat)</label>
   <textarea id="gj" spellcheck="false" placeholder='{"type":"Polygon","coordinates":[[[lon,lat],...]]}'></textarea>
@@ -59,8 +59,8 @@
   <div id="status" role="status"></div>
   <div id="result"></div>
 
-  <p class="note">Method: this measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for EUDR due diligence. Savanna and cocoa agroforestry are weak spots, so check known plots first. Fires and disturbance alerts are hints, not proof, and the alert status mapping is unverified.</p>
-  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Recent activity: NASA FIRMS and NASA OPERA DIST-ALERT (HLS). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only.</p>
+  <p class="note">Method: this measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for formal due diligence such as EUDR. Dry savanna, tree crops and agroforestry are weak spots anywhere in the world, so check known plots first. Fires and forest alerts are hints, not proof. Alerts cover the tropics only; the DIST-ALERT status mapping (last-resort source) is unverified.</p>
+  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Alerts: "RADD alerts", WUR, and "Integrated Deforestation Alerts" (UMD/GLAD and WUR), accessed through Global Nature Watch / Global Forest Watch (CC BY 4.0; Reiche et al. 2021, doi:10.1088/1748-9326/abd0a8). Fires: NASA FIRMS. Last-resort alerts: NASA OPERA DIST-ALERT (HLS). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only.</p>
 </aside>
 <div id="map"></div>
 </div>
@@ -70,7 +70,7 @@
 <script>
 const API = location.protocol === 'file:' ? 'http://127.0.0.1:8099' : '';
 const $ = (id) => document.getElementById(id);
-const map = L.map('map').setView([8.0, 10.0], 9);
+const map = L.map('map').setView([5.0, 20.0], 3);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -139,23 +139,47 @@ function chart(byYear) {
   return svg;
 }
 
+function alertsSection(c, r) {
+  const a = r.alerts, d = r.dist_alert;
+  c.append(el('h2', 'Forest alerts'));
+  c.append(table([
+    ['Alert source used', r.alert_source || 'none returned data'],
+    ['Freshest alert date in plot', r.alert_freshest_date || 'none seen'],
+  ]));
+  if (a && a.available && a.source !== 'opera_dist_alert') {
+    c.append(table([
+      ['Dataset version (content date)', `${a.dataset_version} (${a.dataset_content_date})`],
+      ['Window', `${a.window_start} to ${a.window_end}`],
+      ['Alert area in window (ha)', fmt(a.alert_ha_in_window)],
+      ['of which high confidence (ha)', fmt(a.alert_ha_high_confidence_in_window)],
+      ['Alert area, all dates since archive start (ha)', fmt(a.alert_ha_any_date)],
+      ['Newest alert anywhere around the plot (about 150 km)', a.area_freshest_alert_date || 'none'],
+      ['Tile pixel size (m)', fmt(a.pixel_size_m)],
+    ]));
+    c.append(el('p', a.note, 'note'));
+  } else if (a && !a.available) {
+    c.append(el('p', `No alert source returned data for this area. ${a.reason}`, 'note'));
+    c.append(el('p', 'Alerts exist for the tropics only (integrated 30N to 30S, RADD humid tropical forest). No data here is not evidence that nothing was cleared.', 'note'));
+  }
+  if (d && d.available) {
+    c.append(el('h2', 'Vegetation disturbance alerts (DIST-ALERT, last resort)'));
+    c.append(table([
+      ['Window', `${d.window_start} to ${d.window_end}`],
+      ['Alert area in window (ha)', fmt(d.alert_ha_in_window)],
+      ['Freshest alert date', d.latest_alert_date || 'none seen'],
+      ['Freshest satellite pass', d.latest_granule_date || 'unknown'],
+    ]));
+    c.append(el('p', d.note, 'note'));
+  }
+}
+
 function recentBox(r) {
   const c = el('div', undefined, 'box'); c.append(el('h2', 'Recent activity (near real time)'));
   if (r.requested === false) { c.append(el('p', 'Skipped at your request.', 'note')); return c; }
-  if (!r.available) c.append(el('p', `Not available: ${r.reason}`, 'note'));
-  const d = r.dist_alert, f = r.fires;
-  if (d) {
-    c.append(el('h2', 'Vegetation disturbance alerts (DIST-ALERT)'));
-    if (d.available) {
-      c.append(table([
-        ['Window', `${d.window_start} to ${d.window_end}`],
-        ['Alert area in window (ha)', fmt(d.alert_ha_in_window)],
-        ['Freshest alert date', d.latest_alert_date || 'none seen'],
-        ['Freshest satellite pass', d.latest_granule_date || 'unknown'],
-      ]));
-    } else c.append(el('p', `Not available: ${d.reason}`, 'note'));
-    c.append(el('p', d.note, 'note'));
-  }
+  if (!r.alerts && !r.fires) { c.append(el('p', `Not available: ${r.reason}`, 'note')); }
+  else if (!r.available) c.append(el('p', `Not available: ${r.reason}`, 'note'));
+  const f = r.fires;
+  if (r.alerts) alertsSection(c, r);
   if (f) {
     c.append(el('h2', `Active fires (${f.source})`));
     if (f.available) {
