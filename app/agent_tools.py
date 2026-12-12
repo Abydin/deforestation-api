@@ -1,0 +1,265 @@
+"""Tool logic for AI agents. No MCP import here, so it runs on the base install and is testable anywhere.
+
+`mcp_server/` registers these three functions as MCP tools. They call the same pipeline as the HTTP API
+(`main.run_check`, `main._recent`, `main.parse_geometry`); nothing is recomputed here. This module only
+accepts friendlier input (bbox, Feature, JSON string), shapes a compact output, and caps its size.
+"""
+import json
+import math
+
+from pydantic import ValidationError
+
+from . import discovery, hansen, limits, main, nasa, recent, worldcover
+from .errors import ERROR_CODES, ApiError, error_block
+from .summary import CAVEAT
+
+MAX_OUTPUT_CHARS = 8000  # measured on the indent=2 JSON an MCP client receives
+MAX_FIRES = 10
+MAX_LOSS_YEARS = 26
+
+HONESTY = (
+    "Measures satellite-detected TREE COVER LOSS (UMD/Hansen), not legal deforestation: plantation harvest, fire and "
+    "natural disturbance count as loss. NOT enough on its own for EUDR or other due diligence (EUDR uses the FAO forest "
+    "definition and the EU JRC 2020 forest map). Alerts and fires are hints; absence of either is not proof of none. "
+    "Never describe a result as deforestation-free or compliant."
+)
+
+AREA_DOC = (
+    "Area to check, as EITHER `bbox` = [min_lon, min_lat, max_lon, max_lat] in degrees (longitude first), OR `geometry` = a "
+    "GeoJSON Polygon or MultiPolygon (a Feature wrapping one, or a JSON string of it, also works). Give exactly one. "
+    "The bounding box may be at most 1 degree wide and tall; latitudes -60 to 80."
+)
+
+CHECK_TOOL_DESCRIPTION = (
+    "Check an area for tree cover loss between two years using UMD/Hansen satellite data (30 m), with an ESA WorldCover "
+    "2020 baseline, a flag when the two datasets disagree, and recent forest alerts and fires. Returns compact JSON plus "
+    "a `summary` sentence block that is safe to quote. " + AREA_DOC + " Loss is counted after from_year up to to_year "
+    f"(default 2020 to {hansen.LATEST_YEAR}). " + HONESTY
+)
+ALERTS_TOOL_DESCRIPTION = (
+    "Recent forest alerts (GFW integrated alerts, then RADD, then NASA DIST-ALERT as last resort) and NASA FIRMS active fires "
+    "for an area. Near real time, tropics only for alerts. If no alert source has data the result says unavailable, which is NOT "
+    "the same as no clearing. " + AREA_DOC + " " + HONESTY
+)
+COVERAGE_TOOL_DESCRIPTION = (
+    "Describe what this service covers: datasets and their freshness, the regions where alerts were actually tested, limits "
+    "(bbox size, years, rate), and what the results do and do not prove. Call this before relying on results for an unfamiliar region."
+)
+
+
+class ToolError(Exception):
+    """A failure with a stable code and a hint, surfaced to the agent as a structured error."""
+
+    def __init__(self, code, message, hint=None):
+        super().__init__(message)
+        self.code, self.message = code, message
+        self.hint = hint or ERROR_CODES.get(code, ERROR_CODES["http_error"])
+
+    def payload(self):
+        return {"ok": False, "error": {"code": self.code, "message": self.message, "hint": self.hint}}
+
+    def __str__(self):
+        return json.dumps(self.payload(), separators=(",", ":"))
+
+
+def _from_http(exc):
+    b = error_block(exc)
+    return ToolError(b["code"], b["message"], b["hint"])
+
+
+def _num(v, name):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise ToolError("invalid_geometry", f"{name} must be a finite number, got {v!r}")
+    return float(v)
+
+
+def area_to_geometry(bbox=None, geometry=None):
+    """bbox or GeoJSON in, validated shapely geometry out. Same validation as the HTTP API (main.parse_geometry)."""
+    if (bbox is None) == (geometry is None):
+        raise ToolError("invalid_geometry", "give exactly one of bbox or geometry", "Pass bbox=[min_lon, min_lat, max_lon, max_lat] or a GeoJSON geometry, not both and not neither.")
+    if bbox is not None:
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            raise ToolError("invalid_geometry", "bbox must be [min_lon, min_lat, max_lon, max_lat]")
+        x0, y0, x1, y1 = (_num(v, "bbox value") for v in bbox)
+        if not (x0 < x1 and y0 < y1):
+            raise ToolError("invalid_geometry", "bbox needs min_lon < max_lon and min_lat < max_lat", "Longitude comes first: [min_lon, min_lat, max_lon, max_lat].")
+        geometry = {"type": "Polygon", "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]}
+    if isinstance(geometry, str):
+        try:
+            geometry = json.loads(geometry)
+        except ValueError:
+            raise ToolError("invalid_geometry", "geometry string is not valid JSON")
+    if isinstance(geometry, dict) and geometry.get("type") == "Feature":
+        geometry = geometry.get("geometry")
+    try:
+        return main.parse_geometry(geometry), geometry
+    except ApiError as e:
+        raise _from_http(e)
+
+
+def _years(from_year, to_year):
+    to_year = hansen.LATEST_YEAR if to_year is None else to_year
+    for name, v in (("from_year", from_year), ("to_year", to_year)):
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise ToolError("invalid_years", f"{name} must be an integer year")
+    if not (2000 <= from_year < to_year <= hansen.LATEST_YEAR):
+        raise ToolError("invalid_years", f"need 2000 <= from_year < to_year <= {hansen.LATEST_YEAR}")
+    return from_year, to_year
+
+
+async def _guard(awaitable):
+    """Turn HTTP-layer failures and bad parameters into ToolError."""
+    try:
+        return await awaitable
+    except ApiError as e:
+        raise _from_http(e)
+    except ValidationError as e:
+        first = e.errors()[0]
+        raise ToolError("invalid_input", f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}")
+
+
+# ---- compact shaping ----
+
+def compact_recent(ra):
+    ra = ra or {}
+    alerts = ra.get("alerts") or {}
+    fires = ra.get("fires") or {}
+    out = {
+        "available": bool(ra.get("available")),
+        "as_of": ra.get("as_of"),
+        "alert_source": ra.get("alert_source"),
+        "alert_freshest_date": ra.get("alert_freshest_date"),
+        "alerts": {k: alerts[k] for k in (
+            "available", "source", "days", "window_start", "window_end", "alert_ha_in_window",
+            "alert_ha_high_confidence_in_window", "freshest_alert_date", "reason", "tried",
+        ) if k in alerts},
+        "fires": {k: fires[k] for k in ("available", "source", "days", "count", "latest_detection_date", "reason") if k in fires},
+        "note": ra.get("note"),
+    }
+    if fires.get("available"):
+        out["fires"]["detections"] = (fires.get("fires") or [])[:MAX_FIRES]
+        out["fires"]["detections_truncated"] = fires.get("count", 0) > MAX_FIRES
+    if ra.get("reason"):
+        out["reason"] = ra["reason"]
+    return out
+
+
+def compact_check(res):
+    wc = res.get("worldcover2020")
+    if wc and wc.get("available"):
+        wc = {k: v for k, v in wc.items() if k != "note"}
+    elif wc:
+        wc = {"available": False, "reason": wc.get("reason")}
+    return {
+        "ok": True,
+        "summary": res["summary"],
+        "area_ha": res["area_ha"],
+        "from_year": res["from_year"],
+        "to_year": res["to_year"],
+        "min_canopy": res["min_canopy"],
+        "forest_ha_at_from_year": res["forest_ha_at_from_year"],
+        "loss_ha_between": res["loss_ha_between"],
+        "loss_ha_by_year": res["loss_ha_by_year"],
+        "worldcover2020": wc,
+        "datasets_disagree": res["datasets_disagree"],
+        "disagreement_note": res["disagreement_note"],
+        "recent_activity": compact_recent(res.get("recent_activity")) if res.get("recent_activity", {}).get("requested") else {"requested": False},
+        "measures": res["method"]["measures"],
+        "not_for": res["method"]["not_for"],
+        "attribution": "Hansen/UMD/Google/USGS/NASA (CC BY 4.0); ESA WorldCover 2020 (CC BY 4.0); GFW/WUR alerts (CC BY 4.0); NASA FIRMS.",
+    }
+
+
+def cap_output(obj, limit=MAX_OUTPUT_CHARS):
+    """Shrink obj until its indent=2 JSON fits `limit` characters; flag it with `truncated` and say what was dropped.
+
+    The summary and the honesty fields are never dropped. Drop order: fire detections, alert detail,
+    WorldCover detail, loss-by-year detail.
+    """
+
+    def size():
+        return len(json.dumps(obj, indent=2, default=str))
+
+    if size() <= limit:
+        return obj
+    dropped = []
+
+    def drop(label, fn):
+        if size() > limit:
+            try:
+                fn()
+                dropped.append(label)
+            except (KeyError, TypeError):
+                pass
+
+    ra = obj.get("recent_activity") if isinstance(obj.get("recent_activity"), dict) else {}
+    drop("fire detections", lambda: (ra["fires"].pop("detections"), ra["fires"].pop("detections_truncated", None)))
+    drop("alert detail", lambda: ra.__setitem__("alerts", {k: v for k, v in ra["alerts"].items() if k in ("available", "source", "alert_ha_in_window", "freshest_alert_date")}))
+    drop("worldcover detail", lambda: obj.__setitem__("worldcover2020", {k: v for k, v in obj["worldcover2020"].items() if k in ("available", "reason")}))
+    drop("loss by year", lambda: obj.__setitem__("loss_ha_by_year", dict(sorted(obj["loss_ha_by_year"].items(), key=lambda kv: -kv[1])[:5])))
+    obj["truncated"] = True
+    obj["truncated_note"] = "Output was cut to fit the size cap; dropped: " + (", ".join(dropped) or "nothing recoverable") + ". Call recent_alerts for alert and fire detail."
+    return obj
+
+
+# ---- the three tools ----
+
+async def check_deforestation(bbox=None, geometry=None, from_year=2020, to_year=None, min_canopy=30, include_recent=True):
+    geom, gj = area_to_geometry(bbox, geometry)
+    from_year, to_year = _years(from_year, to_year)
+    async def go():
+        req = main.CheckRequest(geometry=gj, from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent))
+        return await main.run_check(req)
+    return cap_output(compact_check(await _guard(go())))
+
+
+async def recent_alerts(bbox=None, geometry=None, alert_days=recent.DEFAULT_ALERT_DAYS, fires_days=recent.DEFAULT_FIRES_DAYS):
+    geom, gj = area_to_geometry(bbox, geometry)
+    async def go():
+        req = main.CheckRequest(geometry=gj, alert_days=alert_days, fires_days=fires_days)
+        return await main._recent(req, geom)
+    block = await _guard(go())
+    out = {"ok": True, "recent_activity": compact_recent(block)}
+    out["summary"] = _recent_summary(block)
+    out["not_for"] = "Alerts and fires are hints, not proof of deforestation, and absence of either is not proof of none. " + CAVEAT
+    return cap_output(out)
+
+
+def _recent_summary(block):
+    from .summary import _recent_sentences  # same wording as /v1/check, one source of truth
+
+    if not block.get("available"):
+        return "No alert source and no fire feed returned data for this area, so near real time status is unknown. That is different from no clearing."
+    return " ".join(_recent_sentences({"recent_activity": {**block, "requested": True}}))
+
+
+def coverage_info():
+    return {
+        "ok": True,
+        "datasets": {
+            "tree_cover_loss": f"UMD/Hansen Global Forest Change v1.13, 30 m, loss years 2001 to {hansen.LATEST_YEAR} (newest year is partial evidence), latitudes -60 to 80",
+            "baseline": "ESA WorldCover 2020 v100, 10 m, a single 2020 snapshot",
+            "alerts": "GFW integrated alerts (daily, 30N to 30S), then RADD (about weekly, humid tropics), then NASA DIST-ALERT (last resort, unverified, needs server login)",
+            "fires": f"NASA FIRMS VIIRS 375 m, hours behind present, default source {nasa.FIRMS_SOURCE}",
+        },
+        "tested_alert_regions": discovery.TESTED_ALERT_REGIONS,
+        "limits": {
+            "max_bbox_side_degrees": hansen.MAX_SIDE_DEG,
+            "latitude_range": [-60, 80],
+            "years": [2000, hansen.LATEST_YEAR],
+            "http_rate_limit_per_min_per_ip": limits.RATE_LIMIT_PER_MIN,
+            "max_concurrent_analyses": limits.MAX_CONCURRENT,
+            "request_timeout_s": int(limits.REQUEST_TIMEOUT_S),
+            "max_output_chars": MAX_OUTPUT_CHARS,
+            "disagreement_rule": f"differ by more than {int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and by more than {worldcover.DISAGREE_ABS_HA:g} ha",
+        },
+        "proves": "That satellite data shows tree cover disappearing in the polygon between the years (check_deforestation), or that an alert or fire was seen recently (recent_alerts).",
+        "does_not_prove": [
+            "that the loss was illegal or was deforestation (harvest, fire and natural disturbance count as loss)",
+            "EUDR compliance or non-compliance (needs FAO forest definition, EU JRC 2020 forest map, and supply-chain evidence)",
+            "that an area is clean when nothing is reported (alerts are tropical only; unavailable is not zero)",
+            "which of Hansen and WorldCover is right when they disagree",
+        ],
+        "error_codes": sorted(ERROR_CODES),
+        "summary": "Global tree cover loss check, 2000 to {y}. Alerts are tropical only and were tested in the listed regions only. Loss is not the same as deforestation, and this is not enough alone for EUDR.".format(y=hansen.LATEST_YEAR),
+    }
