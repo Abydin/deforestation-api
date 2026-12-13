@@ -1,0 +1,23 @@
+# Secrets and local state never enter the image.
+.env
+.env.*
+*.pem
+*.key
+.git
+.gitignore
+.venv
+.venv-*
+data
+tiles
+prodes_gt.json
+# Not needed at run time (the MCP server is stdio and runs locally, tests and scripts are dev tools).
+tests
+scripts
+mcp_server
+requirements.txt
+requirements-mcp.txt
+.pytest_cache
+__pycache__
+*.pyc
+*.md
+LICENSE
