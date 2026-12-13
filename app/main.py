@@ -464,6 +464,17 @@ class BatchRequest(BaseModel):
 
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
 BATCH_TIMEOUT_S = float(os.environ.get("BATCH_TIMEOUT_S", "600"))
+
+
+def batch_timeout_s(plot_count):
+    """Seconds a batch may keep starting plots. Local mode: BATCH_TIMEOUT_S (default 600), as before. Public mode: never more than
+    config.PUBLIC_BATCH_BASE_S + PUBLIC_BATCH_PER_PLOT_S per plot, so one public batch cannot hold the server for ten minutes;
+    BATCH_TIMEOUT_S can lower that but not raise it."""
+    if not config.public_mode():
+        return BATCH_TIMEOUT_S
+    return min(BATCH_TIMEOUT_S, config.PUBLIC_BATCH_BASE_S + config.PUBLIC_BATCH_PER_PLOT_S * plot_count)
+
+
 BATCH_RETRY_S = 1.5  # pause before the first retry of a plot the server was too busy to take (doubles on the next)
 # A batch of n plots costs n requests against the per-IP rate limit (capped at the whole limit), see limits.batch_cost.
 _OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "jrc_baseline", "natural_forest_baseline", "forest_typology_baseline", "typology_years", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
@@ -501,12 +512,12 @@ async def run_batch(req: BatchRequest, plots=None):
     """Check every plot with the single-check pipeline. A plot that fails is reported on its own row and never sinks the rest.
 
     Plots run BATCH_CONCURRENCY at a time. The server-wide slots in limits.run_guarded still apply, so a busy server answers a plot
-    with server_busy; that is retried a couple of times before it is reported. Plots not started before BATCH_TIMEOUT_S are
+    with server_busy; that is retried a couple of times before it is reported. Plots not started before batch_timeout_s are
     reported as timeout, not silently dropped.
     """
     _check_options(req)
     plots = parse_batch(req) if plots is None else plots
-    gate, deadline = asyncio.Semaphore(BATCH_CONCURRENCY), time.monotonic() + BATCH_TIMEOUT_S
+    gate, deadline = asyncio.Semaphore(BATCH_CONCURRENCY), time.monotonic() + batch_timeout_s(len(plots))
 
     async def one(plot):
         if plot.get("parse_error"):

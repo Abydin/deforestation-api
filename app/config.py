@@ -36,6 +36,10 @@ PUBLIC_RATE_LIMIT_PER_MIN = 10
 PUBLIC_MAX_SIDE_DEG = 0.25
 PUBLIC_MAX_BATCH_PLOTS = 10
 PUBLIC_MAX_BODY_BYTES = 262144
+# A batch stops STARTING plots after this many seconds: base + per_plot * plots, so a public batch is bounded by its size
+# (10 plots: 130 s) instead of the 600 s local default. A plot already started still ends within REQUEST_TIMEOUT_S.
+PUBLIC_BATCH_BASE_S = 30.0
+PUBLIC_BATCH_PER_PLOT_S = 10.0
 RECENT_DISABLED_REASON = (
     "recent activity (forest alerts and fires) is off in public mode: it needs Global Forest Watch tiles or this server's own NASA "
     "credentials, see DATA-LICENCES.md"

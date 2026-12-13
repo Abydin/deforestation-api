@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from shapely.geometry import shape
 
-from app import batch, hansen, limits, main, report
+from app import batch, config, hansen, limits, main, report
 from app.errors import ApiError
 from app.main import app
 from webpage import page_source
@@ -241,3 +241,25 @@ def test_web_page_has_the_upload_box_and_helpers():
     for needle in ("batch.js", 'id="file"', "/v1/check-batch", "Download results (CSV)"):
         assert needle in t, needle
     assert client.get("/batch.js").status_code == 200
+
+
+# ---- how long a batch may keep starting plots ----
+
+def test_batch_deadline_is_unchanged_locally_and_capped_by_plot_count_in_public_mode(monkeypatch):
+    monkeypatch.delenv("PUBLIC_MODE", raising=False)
+    monkeypatch.setattr(main, "BATCH_TIMEOUT_S", 600.0)
+    assert main.batch_timeout_s(50) == main.batch_timeout_s(1) == 600.0  # local mode: the operator's value, as before
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    one, ten = main.batch_timeout_s(1), main.batch_timeout_s(10)
+    assert one == config.PUBLIC_BATCH_BASE_S + config.PUBLIC_BATCH_PER_PLOT_S < ten == config.PUBLIC_BATCH_BASE_S + 10 * config.PUBLIC_BATCH_PER_PLOT_S
+    assert ten <= 150 < 600  # far below the local default
+    monkeypatch.setattr(main, "BATCH_TIMEOUT_S", 20.0)
+    assert main.batch_timeout_s(10) == 20.0  # an operator may only tighten it, never widen it past the public cap
+
+
+def test_run_batch_uses_the_capped_deadline_in_public_mode(monkeypatch):
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    seen = []
+    monkeypatch.setattr(main, "batch_timeout_s", lambda n: seen.append(n) or -1)  # already past: plots are reported, not run
+    r = post({"csv": "a,6.0,7.0\nb,6.1,7.1"})
+    assert seen == [2] and [p["error"]["code"] for p in r.json()["plots"]] == ["timeout", "timeout"]
