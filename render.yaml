@@ -9,8 +9,7 @@ services:
     envVars:
       - key: PUBLIC_MODE
         value: "true"
-      # Set this to the service URL Render gives you, so /llms.txt links are absolute.
       - key: PUBLIC_BASE_URL
-        sync: false
+        value: https://deforestation-api.onrender.com
       # Optional keys: add them in the Render dashboard as secrets, never in this file.
       # TRUST_PROXY is left off on purpose until the hop count is verified (see README).
