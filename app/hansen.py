@@ -130,9 +130,14 @@ def combine(parts):
     total = defaultdict(float)
     by_year = defaultdict(float)
     extra = defaultdict(float)
-    wc_error = None
+    wc_error = jrc_error = None
+    jrc_extra, jrc_decimated = defaultdict(float), False
     for p in parts:
         wc_error = wc_error or p.get("worldcover_error")
+        jrc_error = jrc_error or p.get("jrc_error")
+        jrc_decimated = jrc_decimated or p.get("jrc_decimated", False)
+        for k, v in p.get("jrc", {}).items():
+            jrc_extra[k] += v
         for k in ("area_ha", "forest_ha_2000", "forest_ha_at_from_year", "loss_ha_between"):
             total[k] += p[k]
         for y, ha in p["loss_ha_by_year"].items():
@@ -144,11 +149,16 @@ def combine(parts):
         total["worldcover_error"] = wc_error  # partial WorldCover sums would be misleading, so drop them
     elif extra:
         total["worldcover"] = dict(extra)
+    if jrc_error:
+        total["jrc_error"] = jrc_error  # same: a partial sum over some tiles would mislead
+    elif jrc_extra:
+        total["jrc"] = dict(jrc_extra)
+        total["jrc_decimated"] = jrc_decimated
     return dict(total)
 
 
-def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=None):
-    """geom is a shapely geometry in EPSG:4326. baseline="worldcover2020" adds the ESA comparison."""
+def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=None, jrc_baseline=False):
+    """geom is a shapely geometry in EPSG:4326. baseline="worldcover2020" adds the ESA comparison, jrc_baseline=True the EU JRC GFC2020 one."""
     from rasterio.features import geometry_mask
 
     minx, miny, maxx, maxy = geom.bounds
@@ -174,5 +184,16 @@ def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=N
                 part["worldcover_error"] = str(e)
             except Exception as e:  # noqa: BLE001
                 part["worldcover_error"] = f"WorldCover comparison failed ({type(e).__name__})"
+        if jrc_baseline:
+            from . import jrc
+
+            try:  # an extra, like WorldCover: a failure here must not cost the Hansen result
+                frac, decimated = jrc.read_forest_fraction(transform.c, transform.f, loss.shape[0], loss.shape[1])
+                part["jrc"] = jrc.summarize(loss, tc, frac, mask, row_ha, min_canopy, to_year)
+                part["jrc_decimated"] = decimated
+            except jrc.JrcUnavailable as e:
+                part["jrc_error"] = str(e)
+            except Exception as e:  # noqa: BLE001
+                part["jrc_error"] = f"EU JRC GFC2020 comparison failed ({type(e).__name__})"
         parts.append(part)
     return combine(parts)
