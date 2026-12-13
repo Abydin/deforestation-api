@@ -437,7 +437,7 @@ function renderBatch(j) {
     if (p.geometry) {
       const color = !p.ok ? '#8a3b12' : r.loss_ha_between > 0 ? '#c0392b' : '#1f6b45';
       const layer = L.geoJSON(p.geometry, { style: { color, weight: 2, fillOpacity: 0.25 } });
-      layer.bindTooltip(p.id); batchLayer.addLayer(layer);
+      layer.bindTooltip(BatchTools.tooltipNode(document, p.id)); batchLayer.addLayer(layer);
     }
   });
   wrap.append(t); out.append(wrap);

@@ -41,6 +41,14 @@
     return [COLUMNS].concat(plots.map(rowValues)).map(function (row) { return row.map(csvCell).join(','); }).join('\r\n') + '\r\n';
   }
 
-  var api = { parseUpload: parseUpload, csvCell: csvCell, resultsToCsv: resultsToCsv, rowValues: rowValues, COLUMNS: COLUMNS };
+  /* The tooltip for a plot on the map, as a DOM node whose text is set with textContent. Leaflet puts a STRING through innerHTML, so a
+     plot id from an uploaded file such as <img src=x onerror=...> would run script on the page; a text node cannot. */
+  function tooltipNode(doc, text) {
+    var n = doc.createElement('div');
+    n.textContent = text === null || text === undefined ? '' : String(text);
+    return n;
+  }
+
+  var api = { tooltipNode: tooltipNode, parseUpload: parseUpload, csvCell: csvCell, resultsToCsv: resultsToCsv, rowValues: rowValues, COLUMNS: COLUMNS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.BatchTools = api;
 })(typeof window !== 'undefined' ? window : this);
