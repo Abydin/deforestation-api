@@ -17,6 +17,8 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 from shapely.geometry import Point
 
+from . import config
+
 FIRMS_URL = "https://firms.modaps.eosdis.nasa.gov/api/area/csv"
 # VIIRS_SNPP_NRT stopped updating on 2026-11-02 (checked via the FIRMS data_availability API
 # on 2026-12-12); NOAA-21 is current, so it is the default. Override with FIRMS_SOURCE.
@@ -37,6 +39,15 @@ class CredentialsMissing(UpstreamError):
     pass
 
 
+class DisabledInPublicMode(UpstreamError):
+    """The operator's own NASA credentials are not offered to anonymous callers in public mode (see config.shared_keys_allowed)."""
+
+
+def require_shared_keys_allowed():
+    if not config.shared_keys_allowed():
+        raise DisabledInPublicMode(config.SHARED_KEYS_DISABLED_REASON)
+
+
 def _env_file_value(name):
     path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
     try:
@@ -51,6 +62,7 @@ def _env_file_value(name):
 
 
 def firms_key():
+    require_shared_keys_allowed()
     key = os.environ.get("FIRMS_MAP_KEY") or _env_file_value("FIRMS_MAP_KEY")
     if not key:
         raise CredentialsMissing("FIRMS_MAP_KEY is not configured on the server")
@@ -240,6 +252,7 @@ def granule_date(title):
 
 
 def dist_alerts(geom, days, reader=None, today=None):
+    require_shared_keys_allowed()
     reader = reader or read_granule
     today = today or datetime.now(timezone.utc).date()
     if reader is read_granule:

@@ -33,9 +33,10 @@ ORIGIN_X, ORIGIN_Y = -180.0, 80.0
 FULL_RES_MAX_HANSEN_PX = 1_000_000
 MAJORITY = ((SUB * SUB + 1) // 2) / (SUB * SUB) - 1e-4  # 5 of 9, with room for float32 rounding
 
+LICENCE = "CC BY 4.0 per JRC copyright.txt, not independently verified"  # says where the claim comes from, see DATA-LICENCES.md
 ATTRIBUTION = (
     "Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, "
-    "doi:10.2905/JRC.3KATEH8, CC BY 4.0"
+    f"doi:10.2905/JRC.3KATEH8, {LICENCE}"
 )
 KNOWN_ISSUES = (
     "JRC's own known issues: forest is overestimated in smallholder oil palm (Indonesia, Malaysia, West Africa), cocoa "

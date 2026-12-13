@@ -175,7 +175,7 @@ def test_default_check_has_jrc_block_with_attribution_and_caveats(monkeypatch, h
     assert b["available"] is True and b["datasets_disagree"] is False and b["disagreement_note"] is None
     assert b["decimated_read"] is False
     assert b["loss_ha_after_2020_on_jrc_forest"] == j["loss_ha_between"] and b["loss_ha_after_2020_outside_jrc_forest"] == 0
-    assert b["attribution"] == "Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0"
+    assert b["attribution"] == "Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0 per JRC copyright.txt, not independently verified"
     assert "smallholder oil palm" in b["note"]["known_issues"] and "cocoa" in b["note"]["known_issues"] and "coffee" in b["note"]["known_issues"]
     assert "not legal proof" in b["note"]["not_legal_proof"] and "does not mean a plot is compliant" in b["note"]["not_legal_proof"]
     assert "jrc_disagreement_rule" in j["method"] and "50 percent" in j["method"]["jrc_disagreement_rule"]
@@ -350,7 +350,7 @@ def test_html_report_escapes_unavailable_reason_too():
 def test_report_lists_jrc_in_data_used_with_exact_attribution_only_when_used():
     rep = hostile_report()
     used = {d["id"]: d for d in rep["data_used"]}
-    assert used["jrc_gfc2020"]["attribution"] == jrc.ATTRIBUTION and used["jrc_gfc2020"]["licence"] == "CC BY 4.0"
+    assert used["jrc_gfc2020"]["attribution"] == jrc.ATTRIBUTION and used["jrc_gfc2020"]["licence"] == jrc.LICENCE == "CC BY 4.0 per JRC copyright.txt, not independently verified"
     rep = hostile_report(available=False)
     assert "jrc_gfc2020" not in {d["id"] for d in rep["data_used"]}
     assert any("EU JRC" in c and "not legal proof" in c for c in rep["caveats"])

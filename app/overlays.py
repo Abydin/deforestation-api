@@ -7,7 +7,7 @@ alert datasets, which fails soft.
 
 Licence checks for each source are recorded in DATA-LICENCES.md.
 """
-from . import gfwalerts, hansen
+from . import config, gfwalerts, hansen
 from .nasa import UpstreamError
 
 GIBS_BASE = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best"
@@ -82,6 +82,8 @@ def _alert(dataset, name, hint):
 
 
 def build():
+    if not config.gfw_allowed():  # public mode: GFW states no usage terms for its tiles, so only the NASA GIBS imagery is offered
+        return {"imagery": _imagery(), "loss": None, "alerts": [], "acknowledgement": GIBS_ACK, "gfw_disabled": config.GFW_DISABLED_REASON}
     return {
         "imagery": _imagery(),
         "loss": _loss(),

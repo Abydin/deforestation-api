@@ -4,7 +4,7 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, forest_typology, hansen, limits, natural_forest
+from app import config, forest_typology, gfwalerts, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report
 from app.main import app
 from test_api import fake_read
 
@@ -14,7 +14,7 @@ SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.
 WIDE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.5, 6.0], [7.5, 6.5], [7.0, 6.5], [7.0, 6.0]]]}  # 0.5 degree sides
 REASON = "disabled in public mode until licence terms are confirmed, see DATA-LICENCES.md"
 ENV = ("PUBLIC_MODE", "CORS_ORIGINS", "BASEMAP_URL", "BASEMAP_ATTRIBUTION", "RATE_LIMIT_PER_MIN", "MAX_SIDE_DEG", "MAX_BATCH_PLOTS",
-       "MAX_BODY_BYTES", "NATURAL_FOREST_ENABLED", "FOREST_TYPOLOGY_ENABLED")
+       "MAX_BODY_BYTES", "NATURAL_FOREST_ENABLED", "FOREST_TYPOLOGY_ENABLED", "PUBLIC_ALLOW_SHARED_KEYS", "PUBLIC_ALLOW_GFW")
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +41,7 @@ def test_default_is_not_public_and_changes_nothing(monkeypatch):
     assert r.status_code == 200 and "x-public-mode" not in r.headers
     assert r.json()["natural_forest_2020"]["reason"] != REASON
     cfg = client.get("/v1/web-config").json()
-    assert cfg["public_mode"] is False and cfg["layers"] == {"natural_forest": True, "forest_typology": True}
+    assert cfg["public_mode"] is False and cfg["layers"] == {"natural_forest": True, "forest_typology": True, "gfw": True, "shared_keys": True, "recent_activity": True}
     assert cfg["basemap"]["url"] == "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
     pre = client.options("/health", headers={"Origin": "https://any.example", "Access-Control-Request-Method": "GET"})
     assert pre.headers["access-control-allow-origin"] == "*"
@@ -78,7 +78,9 @@ def test_opting_out_still_omits_the_blocks_in_public_mode(public, monkeypatch):
 
 
 def test_web_config_hides_the_layer_checkboxes_in_public_mode(public):
-    assert client.get("/v1/web-config").json()["layers"] == {"natural_forest": False, "forest_typology": False}
+    assert client.get("/v1/web-config").json()["layers"] == {
+        "natural_forest": False, "forest_typology": False, "gfw": False, "shared_keys": False, "recent_activity": False,
+    }
 
 
 # ---- (b) basemap ----
@@ -223,3 +225,118 @@ def test_app_starts_with_no_tokens_at_all(public, monkeypatch):
     for k in ("FIRMS_MAP_KEY", "EARTHDATA_TOKEN", "GFW_API_KEY"):
         monkeypatch.delenv(k, raising=False)
     assert client.get("/health").json() == {"ok": True}
+
+
+# ---- (g) shared-key paths and GFW tiles are off by default in public mode ----
+
+SHARED = "PUBLIC_ALLOW_SHARED_KEYS"
+
+
+@pytest.fixture
+def net(monkeypatch):
+    """Counts every attempt to open a URL through the NASA and GFW modules (conftest already makes each one fail)."""
+    calls = []
+
+    def counting(*a, **k):
+        calls.append(a)
+        raise OSError("network blocked in tests")
+
+    monkeypatch.setattr(nasa.urllib.request, "urlopen", counting)
+    monkeypatch.setattr(gfwalerts.urllib.request, "urlopen", counting)
+    monkeypatch.setenv("FIRMS_MAP_KEY", "fake-firms-key-for-tests")
+    monkeypatch.setenv("EARTHDATA_TOKEN", "fake-earthdata-token-for-tests")
+    return calls
+
+
+def test_flags_default_to_off_in_public_mode_and_on_locally(monkeypatch):
+    assert config.shared_keys_allowed() and config.gfw_allowed() and config.recent_allowed()
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    assert not config.shared_keys_allowed() and not config.gfw_allowed() and not config.recent_allowed()
+    monkeypatch.setenv(SHARED, "true")
+    assert config.shared_keys_allowed() and not config.gfw_allowed() and config.recent_allowed()
+    monkeypatch.delenv(SHARED)
+    monkeypatch.setenv("PUBLIC_ALLOW_GFW", "yes")
+    assert config.gfw_allowed() and not config.shared_keys_allowed() and config.recent_allowed()
+    monkeypatch.setenv(SHARED, "maybe")  # not a true value
+    assert not config.shared_keys_allowed()
+
+
+def test_fires_and_dist_alerts_are_refused_in_public_mode_without_touching_the_network(public, net):
+    for path in ("/v1/fires", "/v1/dist-alerts"):
+        r = client.post(path, json={"geometry": SQUARE})
+        assert r.status_code == 403 and r.json()["error"]["code"] == "disabled_in_public_mode", path
+        assert "PUBLIC_ALLOW_SHARED_KEYS" in r.json()["error"]["message"]
+    assert net == []
+
+
+def test_the_operator_can_opt_the_shared_key_paths_back_in(public, net, monkeypatch):
+    monkeypatch.setenv(SHARED, "true")
+    r = client.post("/v1/fires", json={"geometry": SQUARE})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "upstream_unavailable"  # it tried the (blocked) network
+    assert len(net) == 1
+
+
+def test_gfw_tile_reads_are_refused_in_public_mode_and_allowed_by_opt_in(public, net, monkeypatch):
+    for call in (lambda: gfwalerts._get("https://tiles.globalforestwatch.org/x"), lambda: gfwalerts.latest("gfw_integrated_alerts")):
+        with pytest.raises(nasa.DisabledInPublicMode):
+            call()
+    assert net == []
+    monkeypatch.setenv("PUBLIC_ALLOW_GFW", "true")
+    with pytest.raises(nasa.UpstreamError):
+        gfwalerts._get("https://tiles.globalforestwatch.org/x")
+    assert len(net) == 1
+
+
+def test_public_check_skips_recent_activity_without_taking_a_worker_slot(public, monkeypatch, net):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    monkeypatch.setattr(recent, "build", lambda *a, **k: pytest.fail("recent.build must not run"))
+    j = check().json()
+    ra = j["recent_activity"]
+    assert ra["available"] is False and ra["reason"] == config.RECENT_DISABLED_REASON and "DATA-LICENCES.md" in ra["reason"]
+    assert net == []
+
+
+def test_one_source_enabled_reports_the_other_as_disabled_with_the_operator_switch(public, monkeypatch, net):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    monkeypatch.setenv("PUBLIC_ALLOW_GFW", "true")
+    monkeypatch.setattr(gfwalerts, "probe", lambda dataset, geom: (0, None))  # GFW answers: no alerts here
+    ra = check().json()["recent_activity"]
+    assert "PUBLIC_ALLOW_SHARED_KEYS" in ra["fires"]["reason"] and "PUBLIC_ALLOW_SHARED_KEYS" in ra["dist_alert"]["reason"]
+    assert net == []
+
+
+def test_overlays_offer_only_nasa_imagery_in_public_mode(public, net):
+    body = client.get("/v1/overlays")
+    j = body.json()
+    assert body.status_code == 200 and j["loss"] is None and j["alerts"] == [] and len(j["imagery"]) == 3
+    assert "globalforestwatch" not in body.text and "DATA-LICENCES.md" in j["gfw_disabled"]
+    assert net == []
+
+
+def test_overlays_with_gfw_opt_in_or_locally_still_list_the_gfw_layers(monkeypatch, net):
+    assert client.get("/v1/overlays").json()["loss"]["url"].startswith("https://tiles.globalforestwatch.org/")
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    monkeypatch.setenv("PUBLIC_ALLOW_GFW", "true")
+    assert overlays.build()["loss"] is not None and len(overlays.build()["alerts"]) == 2
+
+
+def test_page_hides_the_controls_of_disabled_features():
+    html = open(os.path.join(WEB, "index.html")).read()
+    for needle in ("cfg.layers.gfw", "alertdaysrow", "cfg.layers.recent_activity", "norecentrow", "gfwnote", "if (lc) {"):
+        assert needle in html, needle
+    assert "$('norecent').checked = true" in html and "$('alertdaysrow').hidden = true" in html
+
+
+def test_jrc_licence_line_says_where_the_claim_comes_from_everywhere_it_is_printed(public, monkeypatch):
+    qualified = "CC BY 4.0 per JRC copyright.txt, not independently verified"
+    assert jrc.LICENCE == qualified and jrc.ATTRIBUTION.endswith(qualified)
+    assert [d["licence"] for d in report._DATASETS if d["id"] == "jrc_gfc2020"] == [qualified]
+    for text in (client.get("/llms.txt").text, open(os.path.join(WEB, "index.html")).read(), open(os.path.join(os.path.dirname(WEB), "DATA-LICENCES.md")).read()):
+        assert "JRC.3KATEH8, CC BY 4.0" in text and "JRC.3KATEH8, CC BY 4.0 per JRC copyright.txt, not independently verified" in text
+        assert text.count("JRC.3KATEH8, CC BY 4.0") == text.count("JRC.3KATEH8, CC BY 4.0 per JRC copyright.txt, not independently verified")
+
+
+def test_jrc_stays_on_in_public_mode(public, monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    j = check().json()
+    assert "jrc_gfc2020" in j  # on by default, unlike the layers with unresolved terms

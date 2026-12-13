@@ -199,6 +199,8 @@ class DistRequest(BaseModel):
 async def _upstream(fn, *args):
     try:
         return await limits.run_guarded(fn, *args)
+    except nasa.DisabledInPublicMode as e:
+        raise ApiError(403, "disabled_in_public_mode", str(e))
     except nasa.CredentialsMissing as e:
         raise ApiError(503, "credentials_missing", str(e))
     except nasa.UpstreamError as e:
@@ -380,7 +382,12 @@ async def run_check(req: CheckRequest):
     use_nf = req.natural_forest_baseline and req.to_year > 2020 and natural_forest.enabled()
     plan = _typology_plan(req)
     use_ft = plan if plan and forest_typology.enabled() else None
-    recent_job = _recent(req, geom) if req.recent_activity else asyncio.sleep(0, recent.unavailable("not requested"))
+    if not req.recent_activity:
+        recent_job = asyncio.sleep(0, recent.unavailable("not requested"))
+    elif not config.recent_allowed():  # public mode with every source off: do not even take a worker slot
+        recent_job = asyncio.sleep(0, recent.unavailable(config.RECENT_DISABLED_REASON))
+    else:
+        recent_job = _recent(req, geom)
     res, recent_block = await asyncio.gather(
         limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None, use_jrc, use_nf, use_ft),
         recent_job,

@@ -5,7 +5,27 @@ Checked on 2026-12-12 against the official pages named below. "Verified" means I
 
 ## Terms research of 2026-12-13
 
-A research agent re-read the terms of the datasets below on 2026-12-13 and I added what it found to the entries. Where an entry says "per the 2026-12-13 research", I did not read that page myself and the statement is that agent's reading. Sections marked **Verified** above and below remain what I read on the cited page on the date given.
+Research notes dated 2026-12-13 re-read the terms of the datasets below, and I added what they found to the entries. Where an entry says "per the 2026-12-13 research", I did not read that page myself and the statement is taken from those notes. Sections marked **Verified** above and below remain what I read on the cited page on the date given.
+
+## Public mode (`PUBLIC_MODE=true`, the default of the Docker image)
+
+What each layer does on an instance anyone can reach. "Off" layers cannot be switched on by a caller; the two opt-ins are for the operator only.
+
+| Layer | Public mode | Why | Operator switch |
+|---|---|---|---|
+| Hansen Global Forest Change | ON | CC BY 4.0, verified | none |
+| ESA WorldCover 2020 | ON | CC BY 4.0, verified | none |
+| EU JRC GFC2020 | ON | CC BY 4.0 per JRC `copyright.txt`, not independently verified by us; every printed licence line says so | none (clients can skip it with `jrc_baseline: false`) |
+| Natural Forests of the World 2020 | OFF | licence unresolved, see its section | none |
+| Forest Typology v2 beta | OFF | licence unverified at source | none |
+| GFW integrated and RADD alerts (tile reads) | OFF | GFW states no usage terms for its tiles | `PUBLIC_ALLOW_GFW=true` |
+| GFW tree cover loss and alert map overlays | OFF | same tile host, same missing terms | `PUBLIC_ALLOW_GFW=true` |
+| NASA FIRMS fires (`/v1/fires`, recent activity) | OFF | uses the operator's own `FIRMS_MAP_KEY`; the FIRMS terms below say not to hand it to third parties | `PUBLIC_ALLOW_SHARED_KEYS=true` |
+| OPERA DIST-ALERT (`/v1/dist-alerts`, recent activity) | OFF | uses the operator's own Earthdata token; same restriction | `PUBLIC_ALLOW_SHARED_KEYS=true` |
+| NASA GIBS satellite imagery (browser tiles) | ON | NASA's acknowledgement is shown, see its section | none |
+| OpenStreetMap basemap | OFF | light use only; the operator chooses a provider | `BASEMAP_URL`, `BASEMAP_ATTRIBUTION` |
+
+Public mode is a set of defaults, not a legal opinion: ON means "not known to be a problem", not "cleared".
 
 ## Hansen Global Forest Change v1.13 (2000 to 2025)
 
@@ -25,8 +45,8 @@ A research agent re-read the terms of the datasets below on 2026-12-13 and I add
 
 ## EU JRC Global Forest Cover 2020 v4 (GFC2020, EUDR reference map, on by default in /v1/check)
 
-- Licence: CC BY 4.0. Attribution string used verbatim in every `jrc_gfc2020` block, report and `llms.txt`: "Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0". The licence and the attribution text come from the research brief dated 2026-12-13; I did not re-read the JRC data page myself, so treat them as **Not verified** by me until you have looked at https://forobs.jrc.ec.europa.eu/GFC and the doi.
-- Per the 2026-12-13 research: the JRC `copyright.txt` that ships with the data says CC BY 4.0, and the European Commission's reuse Decision 2011/833/EU permits commercial and non-commercial reuse of Commission documents and data with acknowledgement. No rate limit is stated for the download server. The `data.jrc.ec.europa.eu` portal page for the dataset could not be read by that agent, so it was not used as a source (rejected).
+- Licence: CC BY 4.0. Attribution string used verbatim in every `jrc_gfc2020` block, report and `llms.txt`: "Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0 per JRC copyright.txt, not independently verified". The licence and the attribution text come from the research brief dated 2026-12-13; I did not re-read the JRC data page myself, so treat them as **Not verified** by me until you have looked at https://forobs.jrc.ec.europa.eu/GFC and the doi.
+- Per the 2026-12-13 research: the JRC `copyright.txt` that ships with the data says CC BY 4.0, and the European Commission's reuse Decision 2011/833/EU permits commercial and non-commercial reuse of Commission documents and data with acknowledgement. No rate limit is stated for the download server. The `data.jrc.ec.europa.eu` portal page for the dataset could not be read for those notes, so it was not used as a source (rejected).
 - Read from the single global Cloud Optimized GeoTIFF on the JRC open data server (`jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/FOREST/GFC2020/LATEST/single-cog/`). About 38 GB; it is never downloaded, only the window a plot needs is read with HTTP range requests, and nothing is cached or redistributed. **Verified** by reading the file header on 2026-12-13: EPSG:4326, one uint8 band (1 = forest), pixel 1/12000 degree, origin 180W 80N, extent to 60S, 1024 pixel tiles. The server's terms for automated reads were not read. **Not verified.**
 - Changes made here: pixels counted inside a polygon, 3x3 JRC pixels combined onto the Hansen grid, converted to hectares. Large plots are read with area averaging (the response says `decimated_read`).
 - JRC's own known issues, repeated in every block: forest is overestimated in smallholder oil palm, cocoa agroforestry and coffee; plantations and orchards can be mistaken for forest; recently burned or clear-cut forest may be missed; weaker in tropical dry forest and on steep slopes. It is a reference for risk assessment, not legal proof.

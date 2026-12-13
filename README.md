@@ -179,16 +179,32 @@ The repo has a `Dockerfile` for any container host. It uses a slim Python base a
     # optional server-side keys, passed at run time and never echoed by the API:
     docker run --rm -p 7860:7860 -e FIRMS_MAP_KEY=... -e EARTHDATA_TOKEN=... deforestation-api
 
-The image sets `PUBLIC_MODE=true` so a container is safe by default. Pass `-e PUBLIC_MODE=false` for a private copy that behaves like a local run. The Dockerfile has not been built by me yet (no Docker daemon was running when it was written); the same requirements were checked in a clean virtualenv by running the app from a copy holding only `app/` and `web/`.
+The image sets `PUBLIC_MODE=true` so a container starts with the switches below (it is not a security guarantee: read what it leaves on). Pass `-e PUBLIC_MODE=false` for a private copy that behaves like a local run. The Dockerfile has not been built by me yet (no Docker daemon was running when it was written); the same requirements were checked in a clean virtualenv by running the app from a copy holding only `app/` and `web/`.
 
-**Public mode.** `PUBLIC_MODE=true` (default off outside the image):
+**Public mode.** `PUBLIC_MODE=true` (default off outside the image). Exactly what it does:
 
-- The Natural Forests and Forest Typology layers are forced off whatever the request or `NATURAL_FOREST_ENABLED` / `FOREST_TYPOLOGY_ENABLED` say. Their blocks come back `available: false` with the reason "disabled in public mode until licence terms are confirmed, see DATA-LICENCES.md", nothing is read for them, and the web page hides their checkboxes.
-- The web page sends no tile request to `tile.openstreetmap.org`. The basemap comes from `/v1/web-config`: nothing in public mode unless you set `BASEMAP_URL`, in which case the plain background is replaced by that layer. With no basemap the page shows a plain background plus the drawn polygon and the overlays. **You must pick a tile provider whose terms allow your traffic and put its required credit in `BASEMAP_ATTRIBUTION`**; this project does not choose one for you. The satellite and tree cover loss overlays still load from NASA GIBS and Global Forest Watch tiles; check their terms for your traffic too.
+*Switched off by default*
+
+- **Natural Forests of the World and Forest Typology** are forced off whatever the request or `NATURAL_FOREST_ENABLED` / `FOREST_TYPOLOGY_ENABLED` say (licence unresolved or unverified). Their blocks come back `available: false` with the reason "disabled in public mode until licence terms are confirmed, see DATA-LICENCES.md", nothing is read for them, and the web page hides their checkboxes. No override.
+- **The shared-key paths: NASA FIRMS fires and OPERA DIST-ALERT.** They spend the operator's own `FIRMS_MAP_KEY` and Earthdata credentials, which DATA-LICENCES.md says not to hand to third parties. `/v1/fires` and `/v1/dist-alerts` answer 403 `disabled_in_public_mode`, and nothing is requested from NASA. Opt in with `PUBLIC_ALLOW_SHARED_KEYS=true` once you are sure your use is allowed.
+- **Everything read from Global Forest Watch tiles** (the GFW integrated and RADD alert checks, and the tree cover loss and alert map overlays), because GFW states no usage terms for its tiles. `/v1/overlays` then lists only the NASA GIBS imagery. Opt in with `PUBLIC_ALLOW_GFW=true`.
+- When all three recent-activity sources are off, `recent_activity` in a check comes back unavailable with that reason, no worker slot is used, and the page hides the alert-days field and the "skip recent activity" box.
+- `/docs` and `/redoc` are not served (they load scripts from a public CDN); `/openapi.json` stays.
+
+*Left on*
+
+- **Hansen tree cover loss** (CC BY 4.0, verified), **ESA WorldCover** (CC BY 4.0, verified) and **NASA GIBS imagery**.
+- **The EU JRC GFC2020 map.** Its licence is CC BY 4.0 per JRC's `copyright.txt`, which I have not independently verified, and every place that prints the licence now says exactly that. If you need certainty before hosting, send `jrc_baseline: false` in your own clients or confirm with JRC first.
+
+*Also changed*
+
+- The web page sends no tile request to `tile.openstreetmap.org`. The basemap comes from `/v1/web-config`: nothing in public mode unless you set `BASEMAP_URL`, in which case the plain background is replaced by that layer. **You must pick a tile provider whose terms allow your traffic and put its required credit in `BASEMAP_ATTRIBUTION`**; this project does not choose one for you. The NASA GIBS imagery layers are still offered; check NASA's terms for your traffic.
 - Stricter defaults (each can be overridden): 10 requests per minute per client, polygon sides at most 0.25 degree, 10 plots per batch, request body at most 262144 bytes (413 above that). The 429 and 503 messages say that a check takes about 5 to 20 seconds on a cold start and that the server runs only a few at once.
 - CORS: no origin is allowed unless `CORS_ORIGINS` lists it. (Outside public mode the default stays `*`.)
 - Every response carries `X-Public-Mode: 1`.
 - FIRMS and Earthdata tokens are optional and read only on the server; no endpoint returns them.
+
+The per-layer table is in the "Public mode" section of DATA-LICENCES.md.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -205,6 +221,8 @@ The image sets `PUBLIC_MODE=true` so a container is safe by default. Pass `-e PU
 | `TRUSTED_PROXY_HOPS` | 1 | How many proxies you run in front of the app. The client IP is the Nth entry of `X-Forwarded-For` counted from the RIGHT, because each proxy appends the address it saw and everything to the left is written by the caller. A header with fewer entries, or an entry that is not an IP address, falls back to the socket peer (so everyone behind the proxy shares one bucket: fail closed) |
 | `CLIENT_IP_HEADER` | unset | Optional name of a header your platform sets to the client IP and overwrites if a caller sends it (for example `Fly-Client-IP`). Used only with `TRUST_PROXY=1`, checked before `X-Forwarded-For`; an invalid value is ignored. Leave unset unless the platform documents that it replaces the header |
 | `MAX_INFLIGHT_PER_IP` | 2 | Analyses one client may have running at once, never above half of `MAX_CONCURRENT`; more get 429 `too_many_concurrent` with `Retry-After` |
+| `PUBLIC_ALLOW_SHARED_KEYS` | false | Public mode only: allow FIRMS fires and DIST-ALERT, which use this server's own NASA credentials |
+| `PUBLIC_ALLOW_GFW` | false | Public mode only: allow reads of Global Forest Watch tiles (alert checks, loss and alert overlays) |
 | `FIRMS_MAP_KEY` | unset | Optional, NASA FIRMS fires |
 | `EARTHDATA_TOKEN` | unset | Optional, DIST-ALERT last-resort alerts |
 | `GFW_API_KEY` | unset | Not read by this version: the GFW sources used here need no key, so setting it does nothing |
@@ -220,7 +238,7 @@ The image sets `PUBLIC_MODE=true` so a container is safe by default. Pass `-e PU
 
 - **Map tiles.** The drawing page loads street tiles from `tile.openstreetmap.org`. OpenStreetMap's tile policy allows that for light use only: the browser sends its own User-Agent and a Referer (the page sets `referrerPolicy` on the tile layer to keep it), the attribution is shown on the map, nothing is prefetched or bulk downloaded, and the server may block heavy use without notice. **A public deployment should use a different tile provider (a hosted one under its own terms, or self-hosted tiles) or accept the risk of being blocked.** With `PUBLIC_MODE=true` the page does not call OpenStreetMap at all; set `BASEMAP_URL` and `BASEMAP_ATTRIBUTION` for your provider. A copy of the page opened from a `file:` address sends no Referer, which does not meet that policy; serve it over http or https.
 - **Data layers with open licence questions.** Set `NATURAL_FOREST_ENABLED=false` (licence unresolved) and `FOREST_TYPOLOGY_ENABLED=false` (licence unverified at source, and a beta) on any public instance until the producers have confirmed the terms. See DATA-LICENCES.md.
-- **GFW tiles.** The page and the alert code read `tiles.globalforestwatch.org`, which states no usage terms that I could find. That dependency is an unspecified-terms risk; prefer primary sources if traffic grows.
+- **GFW tiles.** The page and the alert code read `tiles.globalforestwatch.org`, which states no usage terms that I could find. That dependency is an unspecified-terms risk; prefer primary sources if traffic grows. In public mode these reads are off unless `PUBLIC_ALLOW_GFW=true`.
 
 ### Public API guards
 

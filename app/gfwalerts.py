@@ -35,7 +35,8 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 from shapely.ops import transform as shp_transform
 
-from .nasa import UpstreamError
+from . import config
+from .nasa import DisabledInPublicMode, UpstreamError
 
 LATEST_URL = "https://data-api.globalforestwatch.org/dataset/{dataset}/latest"
 TILE_URL = "https://tiles.globalforestwatch.org/{dataset}/{version}/default/{z}/{x}/{y}.png"
@@ -60,8 +61,15 @@ _latest_cache = {}
 _latest_lock = threading.Lock()
 
 
+def require_allowed():
+    """GFW tiles state no usage terms, so public mode does not read them unless the operator opts in (PUBLIC_ALLOW_GFW)."""
+    if not config.gfw_allowed():
+        raise DisabledInPublicMode(config.GFW_DISABLED_REASON)
+
+
 def _get(url, accept_missing=False):
     """Bytes, or None for a tile the server does not have (only when accept_missing)."""
+    require_allowed()
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as r:
@@ -77,6 +85,7 @@ def _get(url, accept_missing=False):
 
 def latest(dataset, now=None):
     """(version, content_date) of the newest dataset version, cached for an hour."""
+    require_allowed()
     now = now if now is not None else time.monotonic()
     with _latest_lock:
         hit = _latest_cache.get(dataset)

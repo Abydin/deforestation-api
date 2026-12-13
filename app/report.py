@@ -51,7 +51,7 @@ _DATASETS = (
      "attribution": "© ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium. Zanaga, D., et al., 2021, https://doi.org/10.5281/zenodo.5571936.",
      "url": "https://esa-worldcover.org/en/data-access"},
     {"id": "jrc_gfc2020", "name": "EU JRC Global Forest Cover 2020 (GFC2020)", "role": "EUDR reference forest map, 2020 baseline for comparison",
-     "version": "v4, about 9.3 m", "licence": "CC BY 4.0",
+     "version": "v4, about 9.3 m", "licence": jrc.LICENCE,
      "attribution": jrc.ATTRIBUTION,
      "url": "https://forobs.jrc.ec.europa.eu/GFC"},
     {"id": "natural_forest_2020", "name": "Natural Forests of the World 2020 (Google DeepMind and WRI)", "role": "plantation versus natural forest check, 2020 model estimate",
