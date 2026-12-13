@@ -18,6 +18,7 @@ ERROR_CODES = {
     "payload_too_large": "Send a smaller request body: fewer plots, or split the file into several requests.",
     "rate_limited": "Wait for the number of seconds in the Retry-After header, then retry.",
     "server_busy": "The server is at its concurrency cap. Retry in a few seconds.",
+    "too_many_concurrent": "You already have the maximum number of checks running. Wait for one to finish (see Retry-After) and retry.",
     "timeout": "Use a smaller polygon or retry later.",
     "upstream_unavailable": "A data provider is down or refused the request. Retry later; the other parts of a check still work.",
     "credentials_missing": "This feature needs a server-side credential that is not configured. It is not something the caller can fix.",

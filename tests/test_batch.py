@@ -126,18 +126,28 @@ def test_cap_on_plot_count(monkeypatch):
     assert ok.status_code == 200 and ok.json()["summary"]["plots_checked"] == batch.MAX_PLOTS
 
 
-def test_batch_counts_against_the_rate_limit_by_plot_count():
-    limits.limiter.limit = 4
-    fifteen = "\n".join(f"p{i},6.0,7.0" for i in range(15))  # ceil(15 / 5) = 3 hits
-    assert post({"csv": fifteen}).status_code == 200
-    two = post({"csv": "a,6.0,7.0\nb,6.1,7.1"})  # 1 hit, the 4th
-    assert two.status_code == 200
+def test_batch_costs_one_hit_per_plot_not_one_per_five():
+    limits.limiter.limit = 6
+    three = "a,6.0,7.0\nb,6.1,7.1\nc,6.2,7.2"
+    assert post({"csv": three}).status_code == 200  # 3 hits
+    assert len(limits.limiter.hits["testclient"]) == 3
+    assert post({"csv": three}).status_code == 200  # the 6th hit
     r = post({"csv": "a,6.0,7.0"})
     assert r.status_code == 429 and "Retry-After" in r.headers
     limits.limiter.hits.clear()
-    limits.limiter.limit = 2
-    assert post({"csv": fifteen}).status_code == 429  # 3 hits can never fit in a limit of 2, and is refused whole
-    assert post({"csv": "a,6.0,7.0"}).status_code == 200  # the refused batch left no half-counted hits behind
+    limits.limiter.limit = 5
+    assert post({"csv": three}).status_code == 200  # 3 of 5
+    assert post({"csv": three}).status_code == 429  # needs 3, two left: refused whole
+    assert len(limits.limiter.hits["testclient"]) == 4  # only the one base hit of the refused request, no half-counted plots
+    assert post({"csv": "a,6.0,7.0"}).status_code == 200
+
+
+def test_batch_cost_is_capped_at_the_whole_limit():
+    limits.limiter.limit = 4
+    fifteen = "\n".join(f"p{i},6.0,7.0" for i in range(15))
+    assert limits.batch_cost(15) == 4
+    assert post({"csv": fifteen}).status_code == 200  # a big batch is allowed once, then the window is full
+    assert post({"csv": "a,6.0,7.0"}).status_code == 429
 
 
 def test_busy_server_is_retried_then_reported(monkeypatch):

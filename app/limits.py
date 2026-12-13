@@ -1,10 +1,17 @@
 """Public-API guards with no external service: per-IP rate limit, concurrency cap, timeout.
 
 All in memory, per process. Run one worker (or put a shared limiter in front) if you need
-the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, MAX_CONCURRENT, REQUEST_TIMEOUT_S,
-TRUST_PROXY (1 to read the client IP from the first X-Forwarded-For entry).
+the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, REQUEST_TIMEOUT_S,
+TRUST_PROXY (1 to take the client IP from X-Forwarded-For), TRUSTED_PROXY_HOPS (how many proxies you run in front, default 1),
+CLIENT_IP_HEADER (optional platform header that carries the client IP, honoured only with TRUST_PROXY=1).
+
+Client IP behind a proxy: every proxy APPENDS the address it saw to X-Forwarded-For, so the left side is whatever the caller wrote
+and only the entries your own proxies added (the right side) can be believed. With TRUSTED_PROXY_HOPS=N the client is the Nth entry
+counted from the right. A header shorter than N, or an entry that is not an IP address, falls back to the socket peer.
 """
 import asyncio
+import contextvars
+import ipaddress
 import os
 import threading
 import time
@@ -19,7 +26,7 @@ RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.c
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "60"))  # recent_activity is an extra, so it gets less time
-TRUST_PROXY = os.environ.get("TRUST_PROXY") == "1"
+DEFAULT_MAX_INFLIGHT_PER_IP = 2
 WINDOW_S = 60.0
 BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
 
@@ -30,10 +37,13 @@ class RateLimiter:
         self.hits = defaultdict(deque)
         self.lock = threading.Lock()
 
+    def effective_limit(self):
+        return config.rate_limit_per_min() if self.limit is None else self.limit
+
     def check(self, key, cost=1):
         """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
         all or nothing: it is refused whole, never half counted."""
-        limit = config.rate_limit_per_min() if self.limit is None else self.limit
+        limit = self.effective_limit()
         now = self.clock()
         with self.lock:
             q = self.hits[key]
@@ -55,12 +65,54 @@ slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
 
 
+def _env_int(name, default, minimum=1):
+    try:
+        return max(minimum, int(os.environ.get(name, "").strip()))
+    except ValueError:
+        return default
+
+
+def _valid_ip(text):
+    """The normalised address, or None when `text` is not an IP address (so a forged or garbage entry is never a bucket key)."""
+    try:
+        return str(ipaddress.ip_address((text or "").strip()))
+    except ValueError:
+        return None
+
+
 def client_ip(request: Request) -> str:
-    if TRUST_PROXY:
-        fwd = request.headers.get("x-forwarded-for")
-        if fwd:
-            return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    """The address rate limits are counted against. Without TRUST_PROXY=1 that is the socket peer, always."""
+    peer = request.client.host if request.client else "unknown"
+    if os.environ.get("TRUST_PROXY") != "1":
+        return peer
+    named = os.environ.get("CLIENT_IP_HEADER", "").strip()
+    if named:  # a platform header (for example one the edge overwrites); only read when the operator names it
+        ip = _valid_ip(request.headers.get(named, ""))
+        if ip:
+            return ip
+    entries = [e.strip() for v in request.headers.getlist("x-forwarded-for") for e in v.split(",")]
+    hops = _env_int("TRUSTED_PROXY_HOPS", 1)
+    if len(entries) < hops:
+        return peer  # fewer entries than proxies we trust: the request did not come the way we think, do not guess
+    return _valid_ip(entries[-hops]) or peer
+
+
+# The caller of the current HTTP request, set by the rate-limit dependency so run_guarded can count work per IP.
+_caller = contextvars.ContextVar("caller_ip", default=None)
+_inflight = defaultdict(int)  # (ip, id(semaphore)) -> analyses this caller has running
+_inflight_lock = threading.Lock()
+
+
+def inflight_cap():
+    """Most analyses one IP may have running per semaphore: MAX_INFLIGHT_PER_IP (default 2), never above half the slots,
+    so one caller cannot take them all while another waits. With a single slot the cap is 1."""
+    return max(1, min(_env_int("MAX_INFLIGHT_PER_IP", DEFAULT_MAX_INFLIGHT_PER_IP), MAX_CONCURRENT // 2))
+
+
+def batch_cost(plots):
+    """Rate-limit hits a batch or batch report costs: one per plot, like the same number of single checks (a batch is not
+    cheaper), but never more than the whole per-minute limit, so a legal batch can always be sent once the window is empty."""
+    return max(1, min(plots, limiter.effective_limit()))
 
 
 def _rate_message(base, cost):
@@ -73,8 +125,11 @@ def _rate_message(base, cost):
     )
 
 
-def rate_limit(request: Request):
-    wait = limiter.check(client_ip(request))
+async def rate_limit(request: Request):
+    # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
+    ip = client_ip(request)
+    _caller.set(ip)
+    wait = limiter.check(ip)
     if wait:
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
 
@@ -95,7 +150,27 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
     so a timed-out job cannot be used to pile up unbounded background work.
     """
     sem = sem or slots
+    ip = _caller.get()
+    key = (ip, id(sem))
+    if ip is not None:
+        with _inflight_lock:
+            if _inflight[key] >= inflight_cap():
+                raise ApiError(
+                    429, "too_many_concurrent",
+                    f"too many of your checks are running at once (at most {inflight_cap()} per client); wait for one to finish and retry",
+                    headers={"Retry-After": "5"},
+                )
+            _inflight[key] += 1
+
+    def forget():
+        if ip is not None:
+            with _inflight_lock:
+                _inflight[key] -= 1
+                if _inflight[key] <= 0:
+                    del _inflight[key]
+
     if not sem.acquire(blocking=False):
+        forget()
         raise ApiError(503, "server_busy", "server is busy, retry shortly" + (BUSY_PUBLIC_NOTE if config.public_mode() else ""), headers={"Retry-After": "5"})
 
     def work():
@@ -103,6 +178,7 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
             return fn(*args)
         finally:
             sem.release()
+            forget()
 
     loop = asyncio.get_running_loop()
     fut = loop.run_in_executor(None, work)

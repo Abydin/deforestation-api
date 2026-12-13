@@ -150,9 +150,10 @@ def test_report_request_needs_exactly_one_input():
 
 
 def test_batch_report_counts_against_the_rate_limit():
-    limits.limiter.limit = 2
-    fifteen = "\n".join(f"p{i},6.0,7.0" for i in range(15))  # 3 hits, never fits in 2
-    assert post({"csv": fifteen, "recent_activity": False}).status_code == 429
+    limits.limiter.limit = 4
+    three = "a,6.0,7.0\nb,6.1,7.1\nc,6.2,7.2"  # 3 hits, one per plot
+    assert post({"csv": three, "recent_activity": False}).status_code == 200
+    assert post({"csv": three + "\nd,6.3,7.3", "recent_activity": False}).status_code == 429  # needs 4, one left
 
 
 def test_report_is_documented_in_openapi_llms_and_web_page():

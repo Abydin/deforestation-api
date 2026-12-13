@@ -1,5 +1,4 @@
 import asyncio
-import math
 import os
 import time
 from typing import List, Literal, Optional
@@ -437,7 +436,7 @@ class BatchRequest(BaseModel):
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
 BATCH_TIMEOUT_S = float(os.environ.get("BATCH_TIMEOUT_S", "600"))
 BATCH_RETRY_S = 1.5  # pause before the first retry of a plot the server was too busy to take (doubles on the next)
-BATCH_PLOTS_PER_HIT = 5  # a batch of n plots counts as ceil(n / 5) requests against the per-IP rate limit
+# A batch of n plots costs n requests against the per-IP rate limit (capped at the whole limit), see limits.batch_cost.
 _OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "jrc_baseline", "natural_forest_baseline", "forest_typology_baseline", "typology_years", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
 
 
@@ -492,7 +491,7 @@ async def run_batch(req: BatchRequest, plots=None):
                     res.pop("method", None)  # identical for every plot, sent once at the top
                     return {"index": plot["index"], "id": plot["id"], "ok": True, "geometry": plot["geometry"], "input": plot["input"], "result": res}
                 except ApiError as e:
-                    if e.code == "server_busy" and attempt < 2:
+                    if e.code in ("server_busy", "too_many_concurrent") and attempt < 2:
                         await asyncio.sleep(BATCH_RETRY_S * (attempt + 1))
                         continue
                     b = error_block(e)
@@ -521,7 +520,7 @@ async def run_batch(req: BatchRequest, plots=None):
 )
 async def check_batch(req: BatchRequest, request: Request):
     plots = parse_batch(req)
-    limits.charge(request, math.ceil(len(plots) / BATCH_PLOTS_PER_HIT) - 1)  # the dependency already counted one
+    limits.charge(request, limits.batch_cost(len(plots)) - 1)  # the dependency already counted one
     return await run_batch(req, plots)
 
 
@@ -563,7 +562,7 @@ async def _report_document(req: ReportRequest, request: Request):
             doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
         else:
             plots = parse_batch(req)
-            limits.charge(request, math.ceil(len(plots) / BATCH_PLOTS_PER_HIT) - 1)
+            limits.charge(request, limits.batch_cost(len(plots)) - 1)  # the dependency already counted one
             out = await run_batch(req, plots)
             doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
                    "summary_text": out["summary_text"], "method": out["method"]}

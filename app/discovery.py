@@ -90,7 +90,8 @@ comes back on its own row: `ok` true with the full `result`, or `ok` false with 
 fails the rest. `summary` combines the checked plots: plots checked, plots with loss, plots where Hansen and WorldCover disagree, and
 total loss in hectares.
 
-Limits: a batch of n plots counts as ceil(n / 5) requests against the {limits.RATE_LIMIT_PER_MIN} per minute per-IP limit, plots run a
+Limits: a batch of n plots counts as n requests against the {limits.RATE_LIMIT_PER_MIN} per minute per-IP limit (the same as n single checks, capped at the whole
+limit; refused whole with 429 if it does not fit), each client may have only a few analyses running at once (429 too_many_concurrent), plots run a
 few at a time, and a large batch can take minutes (set `recent_activity` to false to make it much faster). Plots not started before the
 batch time limit come back as `timeout`. Same honesty rules as `/v1/check`: tree cover loss, not legal deforestation, not enough alone for EUDR.
 """
