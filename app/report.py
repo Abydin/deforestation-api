@@ -16,7 +16,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import hansen, jrc, natural_forest
+from . import forest_typology, hansen, jrc, natural_forest
 
 REPORT_VERSION = "1.0"
 CACHE_TTL_S = float(os.environ.get("REPORT_CACHE_TTL_S", "600"))
@@ -35,6 +35,7 @@ CAVEATS = (
     "ESA WorldCover 2020 is an optional comparison, not ground truth. When the two datasets disagree, look at the plot before relying on either number.",
     "The EU JRC Global Forest Cover 2020 map (the EUDR reference map) is a risk reference, not legal proof. It overestimates forest in smallholder oil palm, cocoa agroforestry and coffee, can confuse plantations with forest, and may miss recently burned or clear-cut forest. Absence of forest on it does not mean a plot is compliant.",
     "The Natural Forests of the World 2020 map (Google DeepMind and WRI) is a model-based probability map for 2020, not legal proof and not an EUDR forest definition. Accuracy varies by region, shaded tree crops such as cocoa agroforestry and smallholder mosaics can be hard to tell from natural forest, and Hansen forest that it does not call natural forest is a prompt to look at the plot, not a finding of plantation. Its licence terms are unresolved, see DATA-LICENCES.md.",
+    "The Forest Typology (ForTy) v2 beta annual series (Google DeepMind and WRI) is a BETA. No accuracy statement is published for the series, the licence is unverified at source, planted forest was the weakest class in the 2020 validation, and a change of class between two years is not validated change. It is not legal proof and not an EUDR forest definition.",
     "Forest alerts and fires are hints. Alerts exist for the tropics only; 'unavailable' means unknown, not clean. Absence of an alert or a fire is not proof that nothing happened.",
     "No result in this report means a plot is deforestation-free, compliant or safe.",
 )
@@ -57,6 +58,10 @@ _DATASETS = (
      "version": "v1.0, 10 m", "licence": "UNRESOLVED, see DATA-LICENCES.md",
      "attribution": natural_forest.ATTRIBUTION,
      "url": "https://github.com/google-deepmind/forest_typology/blob/main/natural_forests/README.md"},
+    {"id": "forest_typology", "name": "Forest Typology (ForTy) v2 beta, annual series (Google DeepMind and WRI)", "role": "forest type by year and natural forest classed as plantation, tree crops or other land, BETA",
+     "version": "v2 beta, 2017 to 2025, 10 m", "licence": "UNVERIFIED at source, see DATA-LICENCES.md",
+     "attribution": f"This dataset is produced by Google. {forest_typology.CITATION}. Forest Typology (ForTy) v2 beta.",
+     "url": "https://source.coop/epoch/forest-typology-2020"},
     {"id": "gfw_integrated_alerts", "name": "GFW integrated deforestation alerts", "role": "recent forest alerts (first choice)",
      "version": None, "licence": "CC BY 4.0",
      "attribution": 'Source: "Integrated Deforestation Alerts". UMD/GLAD and WUR, accessed through Global Nature Watch.',
@@ -94,6 +99,9 @@ def _used_datasets(plots):
             used["jrc_gfc2020"] = ver["jrc_gfc2020"]
         if (r.get("natural_forest_2020") or {}).get("available"):
             used["natural_forest_2020"] = ver["natural_forest_2020"]
+        ft = r.get("forest_typology") or {}
+        if ft.get("available"):
+            used["forest_typology"] = f"{ver['forest_typology']}, years {', '.join(str(y) for y in ft['years']['years'])}"
         ra = r.get("recent_activity") or {}
         al = ra.get("alerts") or {}
         if al.get("available") and al.get("source") in ("gfw_integrated_alerts", "wur_radd_alerts"):
@@ -251,6 +259,52 @@ def _recent_html(ra):
     return "".join(out)
 
 
+def _forest_typology_html(ft):
+    """The forest_typology block as printable HTML. Every string that comes from the data is escaped."""
+    yrs = sorted(ft["area_ha_by_year"])
+    labels = {"primary_forest": "Primary forest", "naturally_regenerating_forest": "Naturally regenerating forest", "planted_forest": "Planted forest",
+              "plantation_forest": "Plantation forest", "tree_crops_agroforestry": "Tree crops and agroforestry", "other_land": "Other land",
+              "uncertain": "Uncertain (no class reached 0.5)", "no_data": "No data"}
+    head = "<tr><th>Class (ha)</th>" + "".join(f"<th class='n'>{_e(y)}</th>" for y in yrs) + "</tr>"
+    rows = "".join(
+        f"<tr><td>{_e(label)}</td>" + "".join(f"<td class='n'>{_n(ft['area_ha_by_year'][y].get(k))}</td>" for y in yrs) + "</tr>" for k, label in labels.items())
+    out = [
+        "<h3>Forest Typology (ForTy) v2 beta: forest type by year (BETA, change not validated)</h3>",
+        f"<table>{head}{rows}</table>",
+    ]
+    tr = ft.get("transition")
+    yy = ft.get("years") or {}
+    if tr:
+        to, back = tr["natural_forest_to_ha"], tr["regrowth_to_natural_forest_from_ha"]
+        out.append(_rows([
+            (f"Natural forest in {yy.get('from_year_used')} (ha)", _n(tr["natural_forest_ha_at_from_year"])),
+            (f"of which still natural forest in {yy.get('to_year_used')} (ha)", _n(tr["natural_forest_stayed_ha"])),
+            ("now planted forest (ha)", _n(to["planted_forest"])), ("now plantation forest (ha)", _n(to["plantation_forest"])),
+            ("now tree crops and agroforestry (ha)", _n(to["tree_crops_agroforestry"])), ("now other land (ha)", _n(to["other_land"])),
+            ("now uncertain (ha)", _n(to["uncertain"])), ("now no data (ha)", _n(to["no_data"])),
+            ("Natural forest classed as planted, plantation or tree crops (ha)", _n(tr["natural_forest_to_planted_plantation_or_tree_crops_ha"])),
+            (f"Regrowth: not natural forest in {yy.get('from_year_used')}, natural forest in {yy.get('to_year_used')} (ha)", _n(tr["regrowth_to_natural_forest_ha"])),
+        ]))
+    else:
+        out.append(f"<p class='note'>{_e(ft.get('transition_note') or 'No transition was computed.')}</p>")
+    ov = ft.get("hansen_overlap")
+    if ov:
+        out.append("<p class='note'>Against Hansen at the baseline year:</p>" + _rows([
+            ("Typology natural forest (ha)", _n(ov["natural_forest_ha"])), ("Hansen forest (ha)", _n(ov["hansen_forest_ha"])),
+            ("Hansen forest that is natural forest (ha)", _n(ov["both_forest_ha"])),
+            ("Hansen forest not natural forest (ha)", _n(ov["hansen_forest_not_natural_ha"])),
+            ("Hansen forest where the map has no data (ha)", _n(ov["hansen_forest_no_data_ha"])),
+            ("Hansen loss after the baseline year on natural forest (ha)", _n(ov["loss_ha_after_year_on_natural_forest"])),
+            ("Hansen loss after the baseline year outside natural forest (ha)", _n(ov["loss_ha_after_year_outside_natural_forest"])),
+        ]))
+    n = ft.get("note") or {}
+    out.append(f"<div class='box warn'><b>Beta, change not validated.</b> {_e(n.get('known_issues'))} {_e(n.get('not_legal_proof'))}</div>")
+    out.append(f"<p class='note'>{_e(ft.get('years_note') or '')} {_e(ft.get('attribution'))}</p>")
+    if ft.get("decimated_read"):
+        out.append("<p class='note'>This plot was large, so the map was read from overviews and the class edges and the split are approximate.</p>")
+    return "".join(out)
+
+
 def _plot_html(p, request):
     head = f"<div class='plot'><h3>Plot: {_e(p['id'])}</h3>"
     facts = p.get("geometry_facts")
@@ -337,6 +391,11 @@ def _plot_html(p, request):
             body.append("<p class='note'>This plot was large, so the Natural Forests map was read with area averaging and the pixel-level split is approximate.</p>")
     elif nf:
         body.append(f"<h3>Natural Forests of the World 2020 check</h3><p class='note'>Not available: {_e(nf.get('reason'))}. There is no plantation versus natural forest result for this plot.</p>")
+    ft = r.get("forest_typology")
+    if ft and ft.get("available"):
+        body.append(_forest_typology_html(ft))
+    elif ft:
+        body.append(f"<h3>Forest Typology (ForTy) v2 beta</h3><p class='note'>Not available: {_e(ft.get('reason'))}. There is no forest type by year result for this plot.</p>")
     body.append("<h3>Recent activity (near real time)</h3>" + _recent_html(r.get("recent_activity")))
     return head + geo + "".join(body) + "</div>"
 
@@ -357,7 +416,8 @@ def render_html(rep):
             ("Years", f"loss after {req['from_year']} up to {req['to_year']}"), ("Canopy threshold (percent in 2000)", req["min_canopy"]),
             ("WorldCover baseline", req.get("baseline") or "worldcover2020 (default)"),
             ("EU JRC GFC2020 baseline", "on" if req.get("jrc_baseline", True) else "off"),
-            ("Natural Forests of the World 2020 check", "on" if req.get("natural_forest_baseline", True) else "off"), ("Recent alerts and fires", "requested" if req.get("recent_activity") else "not requested"),
+            ("Natural Forests of the World 2020 check", "on" if req.get("natural_forest_baseline", True) else "off"),
+            ("Forest Typology v2 beta check", "on" if req.get("forest_typology_baseline", True) else "off"), ("Recent alerts and fires", "requested" if req.get("recent_activity") else "not requested"),
         ]),
     ]
     if rep.get("summary"):
@@ -379,7 +439,7 @@ def render_html(rep):
     parts.append("<h2>Method</h2>" + _rows([("Tree cover loss dataset", m["dataset"]), ("Measures", m["measures"]), ("Forest definition", m["forest_definition"]),
                                             ("Not for", m["not_for"]), ("Disagreement rule", m["disagreement_rule"]),
                                             ("JRC disagreement rule", m.get("jrc_disagreement_rule") or ""),
-                                            ("Natural forest check", m.get("natural_forest") or "")], text=True))
+                                            ("Natural forest check", m.get("natural_forest") or ""), ("Forest typology check", m.get("forest_typology") or "")], text=True))
     parts.append("<h2>Caveats</h2><ul>" + "".join(f"<li>{_e(c)}</li>" for c in rep["caveats"]) + "</ul>")
     parts.append("<p class='note'>Generated by deforestation-api (MIT licence). Hansen is tree cover loss, not legal deforestation; alerts are hints.</p></main></body></html>")
     return "".join(parts)

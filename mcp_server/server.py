@@ -46,9 +46,11 @@ async def check_deforestation(
     include_recent: Annotated[bool, Field(description="Also fetch recent alerts and fires (slower, needs network). false skips them.")] = True,
     include_jrc: Annotated[bool, Field(description="Also compare with the EU JRC 2020 forest map (the EUDR reference map). false skips it.")] = True,
     include_natural_forest: Annotated[bool, Field(description="Also run the Natural Forests of the World 2020 check (natural forest versus plantation and tree crops, Google DeepMind and WRI). A model estimate; licence terms unresolved, see DATA-LICENCES.md. false skips it.")] = True,
+    include_forest_typology: Annotated[bool, Field(description="Also run the Forest Typology (ForTy) v2 beta annual check (Google DeepMind and WRI): forest type in from_year and to_year (clamped into 2017 to 2025) and natural forest classed as plantation, tree crops or other land by to_year. A BETA with no published accuracy for the series; class changes are not validated change; licence unverified at source, see DATA-LICENCES.md. false skips it.")] = True,
+    typology_years: Annotated[Optional[List[int]], Field(description="Opt in to a year-by-year table of forest type areas: years from 2017 to 2025, at most 9, slower (one more tile set per year). Default reads only from_year and to_year.", max_length=9)] = None,
 ) -> Dict[str, Any]:
     try:
-        return await tools.check_deforestation(bbox, geometry, from_year, to_year, min_canopy, include_recent, include_jrc, include_natural_forest)
+        return await tools.check_deforestation(bbox, geometry, from_year, to_year, min_canopy, include_recent, include_jrc, include_natural_forest, include_forest_typology, typology_years)
     except tools.ToolError as e:
         raise _wrap(e)
 
@@ -63,9 +65,10 @@ async def check_many(
     include_recent: Annotated[bool, Field(description="Also fetch recent alerts and fires for every plot (much slower for a big batch).")] = False,
     shape: Annotated[Literal["circle", "square"], Field(description="Shape made around a point.")] = "circle",
     default_radius_m: Annotated[float, Field(description="Radius in metres for points that carry none.", ge=1, le=25000)] = 100.0,
+    include_forest_typology: Annotated[bool, Field(description="Also run the Forest Typology v2 beta check for every plot (a beta, licence unverified at source). false skips it.")] = True,
 ) -> Dict[str, Any]:
     try:
-        return await tools.check_many(geojson, csv, from_year, to_year, min_canopy, include_recent, shape, default_radius_m)
+        return await tools.check_many(geojson, csv, from_year, to_year, min_canopy, include_recent, shape, default_radius_m, include_forest_typology)
     except tools.ToolError as e:
         raise _wrap(e)
 

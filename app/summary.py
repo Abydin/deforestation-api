@@ -92,6 +92,33 @@ def _natural_forest_sentence(out):
     return s + " (accuracy varies by region, and it is not legal proof or an EUDR forest definition)."
 
 
+def _forest_typology_sentence(out):
+    ft = out.get("forest_typology")
+    if ft is None:
+        return None
+    if not ft.get("available"):
+        return f"The Forest Typology v2 beta check was not available ({ft.get('reason', 'no reason given')})."
+    y0, y1 = ft["years"]["from_year_used"], ft["years"]["to_year_used"]
+    areas = ft["area_ha_by_year"]
+
+    def natural(y):
+        a = areas[str(y)]
+        return a["primary_forest"] + a["naturally_regenerating_forest"]
+
+    s = (
+        "The Forest Typology (ForTy) v2 beta, an early-release model estimate with no published accuracy for its annual series, "
+        f"classes {_ha(natural(y0))} ha of this area as natural forest in {y0}"
+    )
+    tr = ft.get("transition")
+    if tr:
+        to = tr["natural_forest_to_ha"]
+        s += (
+            f" and {_ha(natural(y1))} ha in {y1}; {_ha(tr['natural_forest_to_planted_plantation_or_tree_crops_ha'])} ha classed as natural forest in {y0} is classed as "
+            f"planted forest, plantation or tree crops in {y1} and {_ha(to['other_land'])} ha as other land"
+        )
+    return s + " (a change of class between years is not validated change, and this is not legal proof or an EUDR forest definition)."
+
+
 def _recent_sentences(out):
     ra = out.get("recent_activity") or {}
     if not ra.get("requested", False):
@@ -126,5 +153,5 @@ def _recent_sentences(out):
 
 def summarize_check(out):
     """One paragraph. `out` is the /v1/check response dict (before or after the summary key is added)."""
-    sentences = [_loss_sentence(out), _baseline_sentence(out), _jrc_sentence(out), _natural_forest_sentence(out), *_recent_sentences(out), CAVEAT]
+    sentences = [_loss_sentence(out), _baseline_sentence(out), _jrc_sentence(out), _natural_forest_sentence(out), _forest_typology_sentence(out), *_recent_sentences(out), CAVEAT]
     return " ".join(s for s in sentences if s)

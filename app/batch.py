@@ -146,6 +146,12 @@ def disambiguate_ids(plots):
     return plots
 
 
+def _typology_managed(result):
+    """Hectares of natural forest the typology classes as planted, plantation or tree crops by the end year (0 when the block or transition is missing)."""
+    tr = (result.get("forest_typology") or {}).get("transition") or {}
+    return tr.get("natural_forest_to_planted_plantation_or_tree_crops_ha", 0)
+
+
 def summarize(items):
     """The combined numbers. A failed plot is counted in plots_failed and in no other total."""
     ok = [i for i in items if i["ok"]]
@@ -161,6 +167,8 @@ def summarize(items):
         "plots_natural_forest_available": sum(1 for i in ok if (i["result"].get("natural_forest_2020") or {}).get("available") is True),
         "plots_loss_on_natural_forest": sum(1 for i in ok if (i["result"].get("natural_forest_2020") or {}).get("loss_ha_after_2020_on_natural_forest", 0) > 0),
         "plots_hansen_forest_not_natural": sum(1 for i in ok if (i["result"].get("natural_forest_2020") or {}).get("hansen_forest_not_natural_ha_2020", 0) > 0),
+        "plots_forest_typology_available": sum(1 for i in ok if (i["result"].get("forest_typology") or {}).get("available") is True),
+        "plots_natural_forest_to_managed": sum(1 for i in ok if _typology_managed(i["result"]) > 0),
         "plots_datasets_comparison_unavailable": sum(1 for i in ok if i["result"].get("datasets_disagree") is None),
         "total_area_ha": round(sum(i["result"]["area_ha"] for i in ok), 3),
         "total_loss_ha": round(sum(i["result"]["loss_ha_between"] for i in ok), 3),
@@ -194,6 +202,13 @@ def summary_text(totals, from_year, to_year):
             parts.append(
                 f"The Natural Forests of the World 2020 map (a model estimate) was available for {n_nf} plot{'s' if n_nf != 1 else ''}: it shows Hansen forest it does not call natural forest in {n_not}, "
                 f"and Hansen loss after 2020 on natural forest in {nf_loss}. That is a prompt to inspect those plots, not a finding of plantation, and it is not legal proof."
+            )
+        if totals.get("plots_forest_typology_available"):
+            n_ft, n_to = totals["plots_forest_typology_available"], totals["plots_natural_forest_to_managed"]
+            parts.append(
+                f"The Forest Typology v2 beta (an early-release model estimate with no published accuracy for its annual series) was available for {n_ft} plot{'s' if n_ft != 1 else ''}: "
+                f"it classes some natural forest as planted forest, plantation or tree crops by the end year in {n_to}. A change of class between years is not validated change, "
+                "and that is a prompt to inspect those plots, not a finding and not legal proof."
             )
     parts.append(CAVEAT)
     return " ".join(parts)

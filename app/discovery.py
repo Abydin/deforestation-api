@@ -6,7 +6,7 @@ so the documents cannot drift from the code.
 """
 from pydantic import BaseModel, Field
 
-from . import batch, hansen, jrc, limits, nasa, natural_forest, worldcover
+from . import batch, forest_typology, hansen, jrc, limits, nasa, natural_forest, worldcover
 from .errors import ERROR_CODES
 
 REPO_NOTE = "Open source, MIT licence."
@@ -38,7 +38,7 @@ TESTED_ALERT_REGIONS = {
 OPENAPI_DESCRIPTION = f"""
 Check a plot polygon (worldwide, 60S to 80N) for **tree cover loss** between two years, with an ESA WorldCover 2020
 baseline, the EU JRC 2020 forest map (the EUDR reference map) with Hansen loss after 2020 split by it, a Natural Forests of the World 2020
-plantation-versus-natural-forest check, flags when datasets disagree, and recent forest alerts and active fires. Built for people and for
+plantation-versus-natural-forest check, a Forest Typology v2 beta annual check (forest type 2017 to 2025), flags when datasets disagree, and recent forest alerts and active fires. Built for people and for
 AI agents: see `/llms.txt` for a plain-text brief and the MCP server in the repository.
 
 **What this does not prove.** It measures satellite-detected tree cover loss (UMD/Hansen), not legal deforestation.
@@ -57,7 +57,7 @@ OPENAPI_TAGS = [
 ]
 
 CHECK_DESCRIPTION = f"""
-One call, six things: (1) Hansen tree cover loss (`loss_ha_between`, `loss_ha_by_year`), (2) an ESA WorldCover 2020
+One call, seven things: (1) Hansen tree cover loss (`loss_ha_between`, `loss_ha_by_year`), (2) an ESA WorldCover 2020
 baseline (`worldcover2020`), (3) `datasets_disagree` with a plain-language `disagreement_note`, (4) the EU JRC Global Forest Cover 2020
 map, the EUDR reference map, in `jrc_gfc2020` (on by default, `jrc_baseline: false` skips it): JRC forest area, how it overlaps Hansen,
 and Hansen loss after 2020 on and outside JRC forest, with its own disagreement flag, attribution and known issues (it is a risk
@@ -65,7 +65,11 @@ reference, not legal proof), (5) the Natural Forests of the World 2020 map (Goog
 skips it): a model-based probability map that separates natural forest from plantations and tree crops, with natural forest area at its 0.52
 probability threshold, how much Hansen forest at 2020 it does not call natural forest (possible plantation, tree crop or other use), and Hansen
 loss after 2020 on and outside natural forest. A model estimate for 2020, accuracy varies by region, not legal proof and not an EUDR forest
-definition. Its licence terms are unresolved, see DATA-LICENCES.md. (6) `recent_activity` (forest alerts and FIRMS fires). `summary` is a short paragraph that is safe to quote: it states only what the data
+definition. Its licence terms are unresolved, see DATA-LICENCES.md. (6) the Forest Typology (ForTy) v2 beta annual series in `forest_typology` (on by default,
+`forest_typology_baseline: false` skips it, `typology_years` opts in to a year-by-year table of up to 9 years): area by forest type (primary, naturally regenerating,
+planted, plantation, tree crops and agroforestry, other land) in `from_year` and `to_year` (clamped into 2017 to 2025), natural forest classed as plantation, tree crops or
+other land by `to_year` and the regrowth the other way, and Hansen loss on natural forest. It is a BETA (`beta: true`): no accuracy statement is published for the annual series, class
+changes between years are not validated change (`change_validated: false`), and its licence is UNVERIFIED at source, see DATA-LICENCES.md. (7) `recent_activity` (forest alerts and FIRMS fires). `summary` is a short paragraph that is safe to quote: it states only what the data
 measured.
 
 It measures **tree cover loss, not legal deforestation**, and is **not enough alone for EUDR** or similar due diligence.
@@ -142,6 +146,7 @@ _EXAMPLE_200 = {
     "datasets_disagree": False, "disagreement_note": None,
     "worldcover2020": {"available": True, "worldcover_forest_ha_2020": 1.1, "hansen_forest_ha_2020": 1.2},
     "natural_forest_2020": {"available": True, "natural_forest_ha_2020": 0.7, "hansen_forest_ha_2020": 1.2, "hansen_forest_not_natural_ha_2020": 0.4, "loss_ha_after_2020_on_natural_forest": 0.8, "loss_ha_after_2020_outside_natural_forest": 0.4, "threshold": 0.52, "licence_status": "unresolved"},
+    "forest_typology": {"available": True, "beta": True, "change_validated": False, "licence_status": forest_typology.LICENCE_STATUS, "years": {"from_year_used": 2020, "to_year_used": hansen.LATEST_YEAR}, "transition": {"natural_forest_ha_at_from_year": 1.0, "natural_forest_to_planted_plantation_or_tree_crops_ha": 0.3}},
     "jrc_gfc2020": {"available": True, "jrc_forest_ha_2020": 1.0, "hansen_forest_ha_2020": 1.2, "loss_ha_after_2020_on_jrc_forest": 1.0, "loss_ha_after_2020_outside_jrc_forest": 0.2, "datasets_disagree": False},
     "recent_activity": {"requested": True, "available": True, "alert_source": "gfw_integrated_alerts", "alert_freshest_date": "2026-12-02"},
     "method": {"measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss."},
@@ -158,7 +163,7 @@ def render_llms_txt(base_url):
     latest = hansen.LATEST_YEAR
     return f"""# Global deforestation check API
 
-> Check a plot polygon anywhere between 60S and 80N for satellite-detected tree cover loss between two years, with an ESA WorldCover 2020 baseline, the EU JRC 2020 forest map (the EUDR reference map), a Natural Forests of the World 2020 plantation check, dataset-disagreement flags, and recent forest alerts and active fires. It measures tree cover loss, NOT legal deforestation, and is NOT enough on its own for EUDR or other due diligence. {REPO_NOTE}
+> Check a plot polygon anywhere between 60S and 80N for satellite-detected tree cover loss between two years, with an ESA WorldCover 2020 baseline, the EU JRC 2020 forest map (the EUDR reference map), a Natural Forests of the World 2020 plantation check, a Forest Typology v2 beta annual check (BETA), dataset-disagreement flags, and recent forest alerts and active fires. It measures tree cover loss, NOT legal deforestation, and is NOT enough on its own for EUDR or other due diligence. {REPO_NOTE}
 
 ## What the data does and does not prove
 
@@ -166,6 +171,7 @@ def render_llms_txt(base_url):
 - NOT legal deforestation. NOT enough alone for EUDR: EUDR uses the FAO forest definition and the EU JRC 2020 forest map. This API shows the JRC map (`jrc_gfc2020`) as a risk reference next to Hansen, but does not apply the FAO definition and is not legal proof.
 - `jrc_gfc2020`: EU JRC Global Forest Cover 2020 v4 (about 9.3 m, the EUDR reference map). Gives JRC forest area, overlap with Hansen forest at 2020, and Hansen loss after 2020 on and outside JRC forest. Known issues: it overestimates forest in smallholder oil palm, cocoa agroforestry and coffee, can confuse plantations with forest, may miss recently burned or clear-cut forest, and is weaker in dry forest and on steep slopes. Absence of forest on it does not mean compliant. On by default; send `"jrc_baseline": false` to skip it.
 - `natural_forest_2020`: Natural Forests of the World 2020 v1.0 (Google DeepMind and WRI, 10 m), a model-based probability map that separates natural forest from plantations and tree crops. Natural forest means probability {natural_forest.THRESHOLD} or more (the authors' most accurate threshold overall, 92 percent in their global validation); the threshold is fixed and reported. Gives natural forest area, Hansen forest at 2020 that is natural and that is not (`hansen_forest_not_natural_ha_2020`, possibly plantation, tree crop or other use, or a model miss), and Hansen loss after 2020 on and outside natural forest. A 2020 model estimate, accuracy varies by region, shaded tree crops and smallholder mosaics are hard cases, not legal proof and not an EUDR forest definition. On by default; send `"natural_forest_baseline": false` to skip it. Licence terms unresolved, see DATA-LICENCES.md; a server operator can switch it off with NATURAL_FOREST_ENABLED=false, and then the block says so.
+- `forest_typology`: Forest Typology (ForTy) v2 beta annual series 2017 to 2025 (Nature Trace, Google DeepMind and WRI, 10 m). On by default; `forest_typology_baseline: false` skips it; `typology_years` (list, max 9, 2017 to 2025) opts in to a year-by-year class table (default reads only `from_year` and `to_year`, clamped into 2017 to 2025, and says so); `FOREST_TYPOLOGY_ENABLED=false` on the server switches it off. Gives area by class (primary forest, naturally regenerating forest, planted forest, plantation forest, tree crops and agroforestry, other land, plus uncertain and no data), natural forest in the first year that is classed as planted, plantation, tree crops or other land in the second year, regrowth the other way, and Hansen loss on natural forest. A pixel gets a class only at probability 0.5 or more. It is a BETA (`beta: true`): no accuracy statement is published for the annual series (the 90.2 and 94.8 percent figures are for the 2020 map), planted forest was the weakest class (F1 58.2 percent in that validation), and a class change between two years is NOT validated change (`change_validated: false`). Not legal proof, not an EUDR forest definition. Licence {forest_typology.LICENCE_STATUS}, see DATA-LICENCES.md.
 - Forest = canopy of at least `min_canopy` percent (default 30) in 2000. Results swing with that threshold, and Hansen is weak in dry savanna, tree crops and agroforestry.
 - `datasets_disagree` is a warning to look at the plot, not a verdict on which dataset is right.
 - Alerts (GFW integrated alerts, RADD) cover the tropics only. When no source has data the response says "unavailable"; that is not "checked and clean". An alert or a fire is a hint, and absence of either is not proof that nothing happened.
@@ -173,7 +179,7 @@ def render_llms_txt(base_url):
 
 ## Endpoints
 
-- [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `natural_forest_2020`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
+- [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `natural_forest_2020`, `forest_typology`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
 - [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as ceil(plots / 5) requests toward the rate limit.
 - [POST {base_url}/v1/report]({base_url}/v1/report): a downloadable report. Same body as /v1/check (`geometry`) or /v1/check-batch (`geojson` or `csv`), plus `format`: "json" (default, a versioned document with plot geometry, years, results, the dataset-disagreement warning, recent activity with sources and freshest dates, data versions, licences and attributions, method, caveats, generated timestamp and an EUDR note) or "html" (a printable page, no external resources; Print then Save as PDF). The server computes the numbers itself.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.
@@ -199,7 +205,7 @@ Every error body is {{"detail": "...", "error": {{"code": "...", "message": "...
 
 ## Attribution
 
-Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). {jrc.ATTRIBUTION}. {natural_forest.ATTRIBUTION} GFW integrated alerts (UMD/GLAD and WUR) and RADD (WUR), CC BY 4.0. NASA FIRMS. Web map satellite imagery: NASA GIBS, part of NASA ESDIS. Contains modified Copernicus Sentinel data. Full text and licence notes: README.md and DATA-LICENCES.md in the repository. If you show results to people, show the attribution.
+Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). {jrc.ATTRIBUTION}. {natural_forest.ATTRIBUTION} For the `forest_typology` block: This dataset is produced by Google. {forest_typology.CITATION}. Forest Typology (ForTy) v2 beta, with the year or years used. {forest_typology.LICENCE_NOTE} GFW integrated alerts (UMD/GLAD and WUR) and RADD (WUR), CC BY 4.0. NASA FIRMS. Web map satellite imagery: NASA GIBS, part of NASA ESDIS. Contains modified Copernicus Sentinel data. Full text and licence notes: README.md and DATA-LICENCES.md in the repository. If you show results to people, show the attribution.
 """
 
 

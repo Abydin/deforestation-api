@@ -9,7 +9,7 @@ import math
 
 from pydantic import ValidationError
 
-from . import batch, discovery, hansen, jrc, limits, main, nasa, natural_forest, recent, worldcover
+from . import batch, discovery, forest_typology, hansen, jrc, limits, main, nasa, natural_forest, recent, worldcover
 from .errors import ERROR_CODES, ApiError, error_block
 from .summary import CAVEAT
 
@@ -20,7 +20,7 @@ MAX_LOSS_YEARS = 26
 HONESTY = (
     "Measures satellite-detected TREE COVER LOSS (UMD/Hansen), not legal deforestation: plantation harvest, fire and "
     "natural disturbance count as loss. NOT enough on its own for EUDR or other due diligence (EUDR uses the FAO forest "
-    "definition and the EU JRC 2020 forest map; the JRC map is shown here as a risk reference, not legal proof; the Natural Forests of the World 2020 map is a model estimate, not legal proof, with unresolved licence terms, see DATA-LICENCES.md). Alerts and fires are hints; absence of either is not proof of none. "
+    "definition and the EU JRC 2020 forest map; the JRC map is shown here as a risk reference, not legal proof; the Natural Forests of the World 2020 map is a model estimate, not legal proof, with unresolved licence terms, see DATA-LICENCES.md; the Forest Typology v2 beta series is a BETA with no published accuracy for the series, its class changes between years are not validated change, and its licence is unverified at source). Alerts and fires are hints; absence of either is not proof of none. "
     "Never describe a result as deforestation-free or compliant."
 )
 
@@ -32,7 +32,7 @@ AREA_DOC = (
 
 CHECK_TOOL_DESCRIPTION = (
     "Check an area for tree cover loss between two years using UMD/Hansen satellite data (30 m), with an ESA WorldCover "
-    "2020 baseline, the EU JRC 2020 forest map (EUDR reference) with Hansen loss after 2020 split by it, a Natural Forests of the World 2020 check (Google DeepMind and WRI) that separates natural forest from plantations and tree crops, a flag when datasets disagree, and recent forest alerts and fires. Returns compact JSON plus "
+    "2020 baseline, the EU JRC 2020 forest map (EUDR reference) with Hansen loss after 2020 split by it, a Natural Forests of the World 2020 check (Google DeepMind and WRI) that separates natural forest from plantations and tree crops, a Forest Typology v2 beta check (forest type by year, 2017 to 2025, and natural forest classed as plantation, tree crops or other land by the end year; a beta, not validated change), a flag when datasets disagree, and recent forest alerts and fires. Returns compact JSON plus "
     "a `summary` sentence block that is safe to quote. " + AREA_DOC + " Loss is counted after from_year up to to_year "
     f"(default 2020 to {hansen.LATEST_YEAR}). " + HONESTY
 )
@@ -171,6 +171,12 @@ def compact_check(res):
         nf_block = {**{k: v for k, v in nf_block.items() if k not in ("note", "attribution")}, "known_issues": n["known_issues"], "not_legal_proof": n["not_legal_proof"]}
     elif nf_block:
         nf_block = {"available": False, "reason": nf_block.get("reason"), "licence_status": nf_block.get("licence_status")}
+    ft_block = res.get("forest_typology")
+    if ft_block and ft_block.get("available"):
+        n = ft_block["note"]
+        ft_block = {**{k: v for k, v in ft_block.items() if k not in ("note", "attribution")}, "known_issues": n["known_issues"], "not_legal_proof": n["not_legal_proof"]}
+    elif ft_block:
+        ft_block = {k: ft_block.get(k) for k in ("available", "reason", "beta", "change_validated", "licence_status")}
     out = {
         "ok": True,
         "summary": res["summary"],
@@ -184,17 +190,20 @@ def compact_check(res):
         "worldcover2020": wc,
         "jrc_gfc2020": jrc_block,
         "natural_forest_2020": nf_block,
+        "forest_typology": ft_block,
         "datasets_disagree": res["datasets_disagree"],
         "disagreement_note": res["disagreement_note"],
         "recent_activity": compact_recent(res.get("recent_activity")) if res.get("recent_activity", {}).get("requested") else {"requested": False},
         "measures": res["method"]["measures"],
         "not_for": res["method"]["not_for"],
-        "attribution": "Hansen/UMD/Google/USGS/NASA (CC BY 4.0); ESA WorldCover 2020 (CC BY 4.0); " + jrc.ATTRIBUTION + ("; " + natural_forest.ATTRIBUTION if nf_block and nf_block.get("available") else "") + "; GFW/WUR alerts (CC BY 4.0); NASA FIRMS.",
+        "attribution": "Hansen/UMD/Google/USGS/NASA (CC BY 4.0); ESA WorldCover 2020 (CC BY 4.0); " + jrc.ATTRIBUTION + ("; " + natural_forest.ATTRIBUTION if nf_block and nf_block.get("available") else "") + ("; " + res["forest_typology"]["attribution"] if ft_block and ft_block.get("available") else "") + "; GFW/WUR alerts (CC BY 4.0); NASA FIRMS.",
     }
     if jrc_block is None:
         del out["jrc_gfc2020"]
     if nf_block is None:
         del out["natural_forest_2020"]
+    if ft_block is None:
+        del out["forest_typology"]
     return out
 
 
@@ -202,7 +211,7 @@ def cap_output(obj, limit=MAX_OUTPUT_CHARS):
     """Shrink obj until its indent=2 JSON fits `limit` characters; flag it with `truncated` and say what was dropped.
 
     The summary and the honesty fields are never dropped. Drop order: fire detections, alert detail,
-    WorldCover detail, JRC detail, natural forest detail, loss-by-year detail.
+    WorldCover detail, JRC detail, natural forest detail, forest typology detail, loss-by-year detail.
     """
 
     def size():
@@ -230,6 +239,8 @@ def cap_output(obj, limit=MAX_OUTPUT_CHARS):
     drop("natural forest detail", lambda: obj.__setitem__("natural_forest_2020", {k: v for k, v in obj["natural_forest_2020"].items() if k in (
         "available", "reason", "threshold", "licence_status", "natural_forest_ha_2020", "hansen_forest_ha_2020", "hansen_forest_not_natural_ha_2020",
         "loss_ha_after_2020_on_natural_forest", "loss_ha_after_2020_outside_natural_forest", "known_issues", "not_legal_proof")}))
+    drop("forest typology detail", lambda: obj.__setitem__("forest_typology", {k: v for k, v in obj["forest_typology"].items() if k in (
+        "available", "reason", "beta", "change_validated", "licence_status", "years", "transition", "known_issues", "not_legal_proof")}))
     drop("loss by year", lambda: obj.__setitem__("loss_ha_by_year", dict(sorted(obj["loss_ha_by_year"].items(), key=lambda kv: -kv[1])[:5])))
     obj["truncated"] = True
     obj["truncated_note"] = "Output was cut to fit the size cap; dropped: " + (", ".join(dropped) or "nothing recoverable") + ". Call recent_alerts for alert and fire detail."
@@ -238,11 +249,11 @@ def cap_output(obj, limit=MAX_OUTPUT_CHARS):
 
 # ---- the three tools ----
 
-async def check_deforestation(bbox=None, geometry=None, from_year=2020, to_year=None, min_canopy=30, include_recent=True, include_jrc=True, include_natural_forest=True):
+async def check_deforestation(bbox=None, geometry=None, from_year=2020, to_year=None, min_canopy=30, include_recent=True, include_jrc=True, include_natural_forest=True, include_forest_typology=True, typology_years=None):
     geom, gj = area_to_geometry(bbox, geometry)
     from_year, to_year = _years(from_year, to_year)
     async def go():
-        req = main.CheckRequest(geometry=gj, from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent), jrc_baseline=bool(include_jrc), natural_forest_baseline=bool(include_natural_forest))
+        req = main.CheckRequest(geometry=gj, from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent), jrc_baseline=bool(include_jrc), natural_forest_baseline=bool(include_natural_forest), forest_typology_baseline=bool(include_forest_typology), typology_years=typology_years)
         return await main.run_check(req)
     return cap_output(compact_check(await _guard(go())))
 
@@ -266,12 +277,15 @@ def _many_row(item):
     if nb and nb.get("available"):
         row["natural_forest_loss_ha_after_2020_on_forest"] = nb["loss_ha_after_2020_on_natural_forest"]
         row["hansen_forest_not_natural_ha_2020"] = nb["hansen_forest_not_natural_ha_2020"]
+    fb = r.get("forest_typology")
+    if fb and fb.get("available") and fb.get("transition"):
+        row["forest_typology_natural_to_planted_plantation_or_tree_crops_ha"] = fb["transition"]["natural_forest_to_planted_plantation_or_tree_crops_ha"]
     if ra.get("requested"):
         row["alert_source"], row["alert_freshest_date"] = ra.get("alert_source"), ra.get("alert_freshest_date")
     return row
 
 
-async def check_many(geojson=None, csv=None, from_year=2020, to_year=None, min_canopy=30, include_recent=False, shape="circle", default_radius_m=batch.DEFAULT_RADIUS_M):
+async def check_many(geojson=None, csv=None, from_year=2020, to_year=None, min_canopy=30, include_recent=False, shape="circle", default_radius_m=batch.DEFAULT_RADIUS_M, include_forest_typology=True):
     if isinstance(geojson, str):
         try:
             geojson = json.loads(geojson)
@@ -283,6 +297,7 @@ async def check_many(geojson=None, csv=None, from_year=2020, to_year=None, min_c
         req = main.BatchRequest(
             geojson=geojson, csv=csv, shape=shape, default_radius_m=default_radius_m,
             from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent),
+            forest_typology_baseline=bool(include_forest_typology),
         )
         return await main.run_batch(req)
 
@@ -343,6 +358,7 @@ def coverage_info():
             "baseline": "ESA WorldCover 2020 v100, 10 m, a single 2020 snapshot",
             "jrc_baseline": "EU JRC Global Forest Cover 2020 v4 (GFC2020), about 9.3 m, the EUDR reference map; " + jrc.KNOWN_ISSUES + " " + jrc.NOT_LEGAL_PROOF,
             "natural_forest_baseline": "Natural Forests of the World 2020 v1.0 (Google DeepMind and WRI), 10 m model-based probability map for 2020, natural forest at probability 0.52 or more; separates natural forest from plantations and tree crops. " + natural_forest.NOT_LEGAL_PROOF + " " + natural_forest.LICENCE_NOTE,
+            "forest_typology_baseline": "Forest Typology (ForTy) v2 beta annual series 2017 to 2025 (Nature Trace, Google DeepMind and WRI), 10 m: forest type by year and natural forest classed as plantation, tree crops or other land by the end year. " + forest_typology.KNOWN_ISSUES + " " + forest_typology.NOT_LEGAL_PROOF + " " + forest_typology.LICENCE_NOTE,
             "alerts": "GFW integrated alerts (daily, 30N to 30S), then RADD (about weekly, humid tropics), then NASA DIST-ALERT (last resort, unverified, needs server login)",
             "fires": f"NASA FIRMS VIIRS 375 m, hours behind present, default source {nasa.FIRMS_SOURCE}",
         },
@@ -363,6 +379,7 @@ def coverage_info():
             "EUDR compliance or non-compliance (needs FAO forest definition, EU JRC 2020 forest map, and supply-chain evidence)",
             "that an area is clean when nothing is reported (alerts are tropical only; unavailable is not zero)",
             "which of Hansen, WorldCover, the EU JRC map and the Natural Forests map is right when they disagree",
+            "that a class change in the Forest Typology v2 beta series is real change (it is a beta and change is not validated), or that natural forest classed as plantation or tree crops was cleared or replaced",
             "that Hansen forest the Natural Forests map does not call natural forest is a plantation or tree crop (it is a model estimate with regional error)",
         ],
         "error_codes": sorted(ERROR_CODES),
