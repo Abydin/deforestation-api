@@ -101,6 +101,8 @@ No key, no login: `GET https://data-api.globalforestwatch.org/dataset/<name>/lat
 
 `scripts/alert_coverage.py` reads one coarse tile around each site and prints what each source returns. Alert pixel counts are for that one tile; the date is the newest alert in it.
 
+This table lists the sites I happened to test, one coarse tile each. It is a test log, not a coverage map: the checks are global (60°S to 80°N), so every part of Nigeria works the same as Cross River. Cross River is simply the Nigerian site I probed.
+
 | Region | Site | gfw_integrated_alerts | wur_radd_alerts |
 |---|---|---|---|
 | Amazon | Brazil, Rondonia | data, to 2026-12-10 | data, to 2026-12-02 |
@@ -179,7 +181,7 @@ The repo has a `Dockerfile` for any container host. It uses a slim Python base p
     # optional server-side keys, passed at run time and never echoed by the API:
     docker run --rm -p 7860:7860 -e FIRMS_MAP_KEY=... -e EARTHDATA_TOKEN=... deforestation-api
 
-The image sets `PUBLIC_MODE=true` so a container starts with the switches below (it is not a security guarantee: read what it leaves on). Pass `-e PUBLIC_MODE=false` for a private copy that behaves like a local run. The Dockerfile has not been built by me yet (no Docker daemon was running when it was written); the same requirements were checked in a clean virtualenv by running the app from a copy holding only `app/` and `web/`.
+The image sets `PUBLIC_MODE=true` so a container starts with the switches below (it is not a security guarantee: read what it leaves on). Pass `-e PUBLIC_MODE=false` for a private copy that behaves like a local run. The image was built and smoke-tested on 2026-12-13 for `linux/amd64` (`docker build --platform linux/amd64 .`; the hash lock targets x86_64, so a plain build on an ARM machine fails because there is no matching rasterio wheel in the lock). In that container the page loads, `X-Public-Mode: 1` is set, `/docs` is 404 and a bad request returns the structured error. A check on a real plot inside the container was not done.
 
 **Public mode.** `PUBLIC_MODE=true` (default off outside the image). Exactly what it does:
 
