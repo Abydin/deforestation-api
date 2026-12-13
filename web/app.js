@@ -1,0 +1,399 @@
+/* The drawing page's own script. Kept out of index.html so the page's Content-Security-Policy can say script-src 'self'. */
+const API = location.protocol === 'file:' ? 'http://127.0.0.1:8099' : '';
+const $ = (id) => document.getElementById(id);
+if (API) document.querySelectorAll('.note a[href^="/"]').forEach((a) => { a.href = API + a.getAttribute('href'); });
+const map = L.map('map').setView([5.0, 20.0], 3);
+
+/* The street basemap is chosen by the server (/v1/web-config): OpenStreetMap on a local run, the operator's BASEMAP_URL if set, and
+   nothing at all in public mode without one. No tile request is made before that answer arrives, and none if it fails or says null. */
+const layersControl = L.control.layers({}, {}, { collapsed: true }).addTo(map);
+function applyWebConfig(cfg) {
+  if (cfg.basemap && cfg.basemap.url) {
+    const street = L.tileLayer(cfg.basemap.url, {
+      maxZoom: 19, attribution: cfg.basemap.attribution || '',
+      referrerPolicy: 'strict-origin-when-cross-origin' /* OSM's tile policy asks for a Referer; this keeps it even if the page or server sets a stricter policy */
+    });
+    street.addTo(map);
+    layersControl.addBaseLayer(street, 'Street map');
+  } else {
+    $('map').style.background = '#e8ece6';
+    $('layernote').textContent = 'No street basemap is configured on this server, so the map shows a plain background; your polygon and the overlays are still drawn.';
+  }
+  if (cfg.docs === false) $('docsitem').hidden = true; /* the interactive docs load a CDN script, so public mode does not serve them */
+  if (!cfg.layers.gfw) { $('alertdaysrow').hidden = true; } /* no GFW alert or loss tiles on this server */
+  if (!cfg.layers.recent_activity) { $('norecentrow').hidden = true; $('norecent').checked = true; $('gfwnote').hidden = false; } /* skip, so the request asks for no recent block */
+  if (!cfg.layers.natural_forest) { $('nonfrow').hidden = true; $('nonf').checked = true; /* skip, so the request asks for no block */ }
+  if (!cfg.layers.forest_typology) { $('noftyrow').hidden = true; $('nofty').checked = true; }
+  if (cfg.public_mode) $('osmcredit').textContent = cfg.basemap && cfg.basemap.attribution ? 'Basemap: ' + cfg.basemap.attribution.replace(/<[^>]*>/g, '') + '.' : '';
+}
+fetch(API + '/v1/web-config').then((r) => r.json()).then(applyWebConfig).catch(() => {});
+const imageryLayers = [];
+let lossLayer = null;
+const alertLayers = [];
+const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+$('imgdate').value = yesterday; $('imgdate').max = new Date().toISOString().slice(0, 10);
+const drawn = new L.FeatureGroup().addTo(map);
+map.addControl(new L.Control.Draw({
+  edit: { featureGroup: drawn },
+  draw: { polygon: { allowIntersection: false, showArea: false }, rectangle: {}, polyline: false, circle: false, marker: false, circlemarker: false }
+}));
+
+
+/* Satellite imagery, tree cover loss and alert layers. Tile URLs, versions and credit text come from /v1/overlays. */
+function currentDate() { return $('imgdate').value || yesterday; }
+function lossOpts() { return { fromYear: +$('from').value, toYear: +$('to').value }; }
+function alertOpts(cfg) {
+  const maxDay = Overlays.dayNumber(cfg.content_date || new Date().toISOString().slice(0, 10));
+  return { minDay: maxDay - (+$('alertdays').value || 30), maxDay: maxDay, highOnly: false };
+}
+function addLayers(cfg) {
+  cfg.imagery.forEach((i) => {
+    const l = L.tileLayer(i.url, { date: currentDate(), maxNativeZoom: i.max_native_zoom, maxZoom: 19, attribution: i.attribution, crossOrigin: true });
+    imageryLayers.push(l);
+    layersControl.addBaseLayer(l, i.name);
+  });
+  const lc = cfg.loss; /* null when the server does not offer GFW tiles (public mode) */
+  if (lc) {
+    lossLayer = Overlays.dataLayer(L, lc.url, (px) => Overlays.decodeLoss(px, lossOpts()), { maxNativeZoom: lc.max_native_zoom, maxZoom: 19, attribution: lc.attribution });
+    layersControl.addOverlay(lossLayer, lc.name);
+  }
+  cfg.alerts.forEach((a) => {
+    const l = Overlays.dataLayer(L, a.url, (px) => Overlays.decodeAlerts(px, alertOpts(a)), { maxNativeZoom: a.max_native_zoom, maxZoom: 19, attribution: a.attribution });
+    alertLayers.push(l);
+    layersControl.addOverlay(l, a.name + (a.content_date ? ` (to ${a.content_date})` : ''));
+  });
+  $('layernote').textContent += ' ' + cfg.acknowledgement;
+}
+fetch(API + '/v1/overlays').then((r) => r.json()).then(addLayers).catch(() => {
+  $('layernote').textContent = 'Satellite and overlay layers could not be loaded (the layer list is unavailable). The base map still works.';
+});
+$('imgdate').addEventListener('change', () => imageryLayers.forEach((l) => { l.options.date = currentDate(); l.redraw(); }));
+['from', 'to'].forEach((id) => $(id).addEventListener('change', () => { if (lossLayer && map.hasLayer(lossLayer)) lossLayer.redraw(); }));
+$('alertdays').addEventListener('change', () => alertLayers.forEach((l) => { if (map.hasLayer(l)) l.redraw(); }));
+
+function setGeom(layer) {
+  drawn.clearLayers();
+  drawn.addLayer(layer);
+  $('gj').value = JSON.stringify(layer.toGeoJSON().geometry);
+}
+map.on(L.Draw.Event.CREATED, (e) => setGeom(e.layer));
+map.on(L.Draw.Event.EDITED, () => { drawn.eachLayer((l) => { $('gj').value = JSON.stringify(l.toGeoJSON().geometry); }); });
+$('gj').addEventListener('change', () => {
+  try {
+    let g = JSON.parse($('gj').value);
+    if (g.type === 'Feature') g = g.geometry;
+    drawn.clearLayers();
+    const layer = L.geoJSON(g).getLayers()[0];
+    drawn.addLayer(layer);
+    map.fitBounds(layer.getBounds());
+    $('gj').value = JSON.stringify(g);
+    status('');
+  } catch (err) { status('That is not valid GeoJSON.', true); }
+});
+$('clear').onclick = () => { drawn.clearLayers(); batchLayer.clearLayers(); $('batchresult').replaceChildren(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
+
+function status(msg, isErr) { const s = $('status'); s.textContent = msg; s.className = isErr ? 'err' : ''; }
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+const fmt = (v) => Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+function table(rows) {
+  const t = el('table');
+  rows.forEach(([k, v]) => { const tr = el('tr'); tr.append(el('td', k), el('td', v, 'n')); t.append(tr); });
+  return t;
+}
+
+function chart(byYear) {
+  const years = Object.keys(byYear).map(Number).sort((a, b) => a - b);
+  if (!years.length) return el('p', 'No tree cover loss recorded in this plot.', 'note');
+  const max = Math.max(...years.map((y) => byYear[y]));
+  const W = 360, H = 130, pad = 22, bw = (W - pad) / years.length;
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('width', '100%');
+  svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Tree cover loss by year, hectares');
+  years.forEach((y, i) => {
+    const h = Math.max(1, (byYear[y] / max) * (H - 36));
+    const r = document.createElementNS(NS, 'rect');
+    r.setAttribute('x', pad + i * bw + 1); r.setAttribute('y', H - 16 - h);
+    r.setAttribute('width', Math.max(1, bw - 2)); r.setAttribute('height', h); r.setAttribute('fill', '#1f6b45');
+    const tt = document.createElementNS(NS, 'title'); tt.textContent = `${y}: ${fmt(byYear[y])} ha`; r.append(tt);
+    svg.append(r);
+    if (years.length <= 12 || i % Math.ceil(years.length / 10) === 0) {
+      const t = document.createElementNS(NS, 'text');
+      t.setAttribute('x', pad + i * bw + bw / 2); t.setAttribute('y', H - 3); t.setAttribute('text-anchor', 'middle');
+      t.textContent = String(y).slice(2); svg.append(t);
+    }
+  });
+  const top = document.createElementNS(NS, 'text'); top.setAttribute('x', 0); top.setAttribute('y', 10);
+  top.textContent = fmt(max) + ' ha'; svg.append(top);
+  return svg;
+}
+
+function alertsSection(c, r) {
+  const a = r.alerts, d = r.dist_alert;
+  c.append(el('h2', 'Forest alerts'));
+  c.append(table([
+    ['Alert source used', r.alert_source || 'none returned data'],
+    ['Freshest alert date in plot', r.alert_freshest_date || 'none seen'],
+  ]));
+  if (a && a.available && a.source !== 'opera_dist_alert') {
+    c.append(table([
+      ['Dataset version (content date)', `${a.dataset_version} (${a.dataset_content_date})`],
+      ['Window', `${a.window_start} to ${a.window_end}`],
+      ['Alert area in window (ha)', fmt(a.alert_ha_in_window)],
+      ['of which high confidence (ha)', fmt(a.alert_ha_high_confidence_in_window)],
+      ['Alert area, all dates since archive start (ha)', fmt(a.alert_ha_any_date)],
+      ['Newest alert anywhere around the plot (about 150 km)', a.area_freshest_alert_date || 'none'],
+      ['Tile pixel size (m)', fmt(a.pixel_size_m)],
+    ]));
+    c.append(el('p', a.note, 'note'));
+  } else if (a && !a.available) {
+    c.append(el('p', `No alert source returned data for this area. ${a.reason}`, 'note'));
+    c.append(el('p', 'Alerts exist for the tropics only (integrated 30N to 30S, RADD humid tropical forest). No data here is not evidence that nothing was cleared.', 'note'));
+  }
+  if (d && d.available) {
+    c.append(el('h2', 'Vegetation disturbance alerts (DIST-ALERT, last resort)'));
+    c.append(table([
+      ['Window', `${d.window_start} to ${d.window_end}`],
+      ['Alert area in window (ha)', fmt(d.alert_ha_in_window)],
+      ['Freshest alert date', d.latest_alert_date || 'none seen'],
+      ['Freshest satellite pass', d.latest_granule_date || 'unknown'],
+    ]));
+    c.append(el('p', d.note, 'note'));
+  }
+}
+
+function recentBox(r) {
+  const c = el('div', undefined, 'box'); c.append(el('h2', 'Recent activity (near real time)'));
+  if (r.requested === false) { c.append(el('p', 'Skipped at your request.', 'note')); return c; }
+  if (!r.alerts && !r.fires) { c.append(el('p', `Not available: ${r.reason}`, 'note')); }
+  else if (!r.available) c.append(el('p', `Not available: ${r.reason}`, 'note'));
+  const f = r.fires;
+  if (r.alerts) alertsSection(c, r);
+  if (f) {
+    c.append(el('h2', `Active fires (${f.source})`));
+    if (f.available) {
+      c.append(table([
+        ['Window', `${f.window_start} to ${f.window_end}`],
+        ['Fire detections in plot', fmt(f.count)],
+        ['Freshest detection date', f.latest_detection_date || 'none in this window'],
+      ]));
+    } else c.append(el('p', `Not available: ${f.reason}`, 'note'));
+    c.append(el('p', f.note, 'note'));
+  }
+  c.append(el('p', `${r.note} Checked ${r.as_of || 'just now'} (UTC).`, 'note'));
+  return c;
+}
+
+function render(j) {
+  const out = $('result'); out.replaceChildren();
+  const a = el('div', undefined, 'box'); a.append(el('h2', `Result, ${j.from_year} to ${j.to_year}`));
+  a.append(table([
+    ['Plot area (ha)', fmt(j.area_ha)],
+    ['Forest in 2000 (ha)', fmt(j.forest_ha_2000)],
+    [`Forest at ${j.from_year} (ha)`, fmt(j.forest_ha_at_from_year)],
+    [`Tree cover loss ${j.from_year + 1} to ${j.to_year} (ha)`, fmt(j.loss_ha_between)],
+  ]));
+  out.append(a);
+  const b = el('div', undefined, 'box'); b.append(el('h2', 'Loss by year (ha)')); b.append(chart(j.loss_ha_by_year));
+  const t = el('table'); Object.keys(j.loss_ha_by_year).sort().forEach((y) => { const tr = el('tr'); tr.append(el('td', y), el('td', fmt(j.loss_ha_by_year[y]), 'n')); t.append(tr); });
+  if (t.children.length) b.append(t);
+  out.append(b);
+  if (j.datasets_disagree) {
+    const d = el('div', undefined, 'box warn'); d.append(el('h2', 'Datasets disagree'));
+    d.append(el('p', j.disagreement_note, 'note')); out.insertBefore(d, out.firstChild);
+  }
+  if (j.worldcover2020 && j.worldcover2020.available) {
+    const w = j.worldcover2020, c = el('div', undefined, 'box'); c.append(el('h2', 'ESA WorldCover 2020 baseline'));
+    c.append(table([
+      ['WorldCover forest 2020 (ha)', fmt(w.worldcover_forest_ha_2020)],
+      ['Hansen forest 2020 (ha)', fmt(w.hansen_forest_ha_2020)],
+      ['Both agree forest (ha)', fmt(w.both_forest_ha_2020)],
+      ['Hansen only (ha)', fmt(w.hansen_only_forest_ha_2020)],
+      ['WorldCover only (ha)', fmt(w.worldcover_only_forest_ha_2020)],
+      ['Hansen loss after 2020 inside WorldCover forest (ha)', fmt(w.loss_ha_after_2020_in_worldcover_forest)],
+      ['Hansen loss after 2020 outside WorldCover forest (ha)', fmt(w.loss_ha_after_2020_outside_worldcover_forest)],
+    ]));
+    c.append(el('p', w.note.loss_after_2020, 'note')); out.append(c);
+  } else if (j.worldcover2020) {
+    const c = el('div', undefined, 'box'); c.append(el('h2', 'ESA WorldCover 2020 baseline'));
+    c.append(el('p', `Not available: ${j.worldcover2020.reason}. The Hansen numbers above are unaffected, but there is no second dataset to compare with.`, 'note')); out.append(c);
+  }
+  if (j.jrc_gfc2020 && j.jrc_gfc2020.available) {
+    const q = j.jrc_gfc2020, c = el('div', undefined, 'box'); c.append(el('h2', 'EU JRC 2020 forest map (EUDR reference map)'));
+    c.append(table([
+      ['JRC forest 2020 (ha)', fmt(q.jrc_forest_ha_2020)],
+      ['Hansen forest 2020 (ha)', fmt(q.hansen_forest_ha_2020)],
+      ['Both agree forest (ha)', fmt(q.both_forest_ha_2020)],
+      ['Hansen loss after 2020 on JRC forest (ha)', fmt(q.loss_ha_after_2020_on_jrc_forest)],
+      ['Hansen loss after 2020 outside JRC forest (ha)', fmt(q.loss_ha_after_2020_outside_jrc_forest)],
+    ]));
+    if (q.datasets_disagree) c.append(el('p', q.disagreement_note, 'note'));
+    c.append(el('p', `${q.note.known_issues} ${q.note.not_legal_proof}`, 'note')); c.append(el('p', q.attribution, 'note')); out.append(c);
+  } else if (j.jrc_gfc2020) {
+    const c = el('div', undefined, 'box'); c.append(el('h2', 'EU JRC 2020 forest map (EUDR reference map)'));
+    c.append(el('p', `Not available: ${j.jrc_gfc2020.reason}. The Hansen numbers above are unaffected.`, 'note')); out.append(c);
+  }
+  if (j.natural_forest_2020 && j.natural_forest_2020.available) {
+    const q = j.natural_forest_2020, c = el('div', undefined, 'box'); c.append(el('h2', 'Natural Forests of the World 2020 (natural forest versus plantation)'));
+    c.append(table([
+      ['Natural forest 2020 (ha)', fmt(q.natural_forest_ha_2020)],
+      ['Hansen forest 2020 (ha)', fmt(q.hansen_forest_ha_2020)],
+      ['Hansen forest that is natural forest (ha)', fmt(q.both_forest_ha_2020)],
+      ['Hansen forest not natural forest, possible plantation or tree crop (ha)', fmt(q.hansen_forest_not_natural_ha_2020)],
+      ['Hansen loss after 2020 on natural forest (ha)', fmt(q.loss_ha_after_2020_on_natural_forest)],
+      ['Hansen loss after 2020 outside natural forest (ha)', fmt(q.loss_ha_after_2020_outside_natural_forest)],
+    ]));
+    c.append(el('p', `Natural forest means probability ${q.threshold} or more. ${q.note.known_issues} ${q.note.not_legal_proof}`, 'note')); c.append(el('p', q.attribution, 'note')); out.append(c);
+  } else if (j.natural_forest_2020) {
+    const c = el('div', undefined, 'box'); c.append(el('h2', 'Natural Forests of the World 2020 (natural forest versus plantation)'));
+    c.append(el('p', `Not available: ${j.natural_forest_2020.reason}. The Hansen numbers above are unaffected.`, 'note')); out.append(c);
+  }
+  if (j.forest_typology && j.forest_typology.available) {
+    const q = j.forest_typology, c = el('div', undefined, 'box warn'); c.append(el('h2', 'Forest Typology v2 beta: forest type by year (BETA, change not validated)'));
+    const yrs = Object.keys(q.area_ha_by_year).sort(), t = el('table'), head = el('tr');
+    head.append(el('th', 'Class (ha)')); yrs.forEach((y) => head.append(el('th', y, 'n'))); t.append(head);
+    [['primary_forest', 'Primary forest'], ['naturally_regenerating_forest', 'Naturally regenerating forest'], ['planted_forest', 'Planted forest'], ['plantation_forest', 'Plantation forest'],
+     ['tree_crops_agroforestry', 'Tree crops and agroforestry'], ['other_land', 'Other land'], ['uncertain', 'Uncertain'], ['no_data', 'No data']].forEach(([k, label]) => {
+      const tr = el('tr'); tr.append(el('td', label)); yrs.forEach((y) => tr.append(el('td', fmt(q.area_ha_by_year[y][k]), 'n'))); t.append(tr);
+    });
+    c.append(t);
+    const tr = q.transition;
+    if (tr) {
+      c.append(table([
+        [`Natural forest in ${q.years.from_year_used} (ha)`, fmt(tr.natural_forest_ha_at_from_year)],
+        [`classed planted, plantation or tree crops in ${q.years.to_year_used} (ha)`, fmt(tr.natural_forest_to_planted_plantation_or_tree_crops_ha)],
+        [`classed other land in ${q.years.to_year_used} (ha)`, fmt(tr.natural_forest_to_ha.other_land)],
+        ['Regrowth the other way (ha)', fmt(tr.regrowth_to_natural_forest_ha)],
+      ]));
+    } else if (q.transition_note) c.append(el('p', q.transition_note, 'note'));
+    if (q.years_note) c.append(el('p', q.years_note, 'note'));
+    c.append(el('p', `${q.note.known_issues} ${q.note.not_legal_proof}`, 'note')); c.append(el('p', q.attribution, 'note')); out.append(c);
+  } else if (j.forest_typology) {
+    const c = el('div', undefined, 'box'); c.append(el('h2', 'Forest Typology v2 beta (BETA, change not validated)'));
+    c.append(el('p', `Not available: ${j.forest_typology.reason}. The Hansen numbers above are unaffected.`, 'note')); out.append(c);
+  }
+  if (j.recent_activity) out.append(recentBox(j.recent_activity));
+  const rb = el('div', undefined, 'box'); rb.append(el('h2', 'Report'));
+  rb.append(reportButtons(lastBody, status)); out.append(rb);
+  const m = el('div', undefined, 'box'); m.append(el('h2', 'Method note'));
+  m.append(el('p', `${j.method.dataset}. ${j.method.measures}`, 'note'));
+  m.append(el('p', `Forest definition: ${j.method.forest_definition}.`, 'note'));
+  m.append(el('p', `Not for: ${j.method.not_for}`, 'note'));
+  out.append(m);
+}
+
+
+
+/* Report buttons: the server re-runs (or reuses, within a few minutes) the same request and returns the report. */
+function reportButtons(body, say) {
+  const wrap = el('div'); 
+  const go = async (format) => {
+    const w = format === 'html' ? window.open('', '_blank') : null; /* open now, inside the click, so it is not blocked */
+    say('Building the report...');
+    try {
+      const r = await fetch(API + '/v1/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, format }) });
+      if (!r.ok) { const j = await r.json(); throw new Error(typeof j.detail === 'string' ? j.detail : 'The report could not be built.'); }
+      const text = await r.text();
+      if (format === 'html' && w) w.location = URL.createObjectURL(new Blob([text], { type: 'text/html' }));
+      else if (format === 'html') download('tree-cover-loss-report.html', text, 'text/html'); /* pop-up blocked: save the file instead */
+      else download('tree-cover-loss-report.json', text, 'application/json');
+      say('');
+    } catch (e) { if (w) w.close(); say(e.message, true); }
+  };
+  const a = el('button', 'Download report (printable)'); a.type = 'button'; a.onclick = () => go('html');
+  const b = el('button', 'Report as JSON', 'secondary'); b.type = 'button'; b.onclick = () => go('json');
+  wrap.append(a, b);
+  wrap.append(el('p', 'The report opens in a new tab. Use your browser\'s Print command and choose Save as PDF.', 'note'));
+  return wrap;
+}
+
+/* Many plots: upload, results table, CSV download. */
+const batchLayer = new L.FeatureGroup().addTo(map);
+let lastBatch = null, lastBatchBody = null, lastBody = null;
+function batchStatus(msg, isErr) { const s = $('batchstatus'); s.textContent = msg; s.className = 'note' + (isErr ? ' bad' : ''); }
+function download(name, text, type) {
+  const a = el('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function renderBatch(j) {
+  lastBatch = j;
+  const out = $('batchresult'); out.replaceChildren();
+  const s = j.summary, box = el('div', undefined, 'box'); box.append(el('h2', 'Combined result'));
+  box.append(table([
+    ['Plots submitted', fmt(s.plots_submitted)], ['Plots checked', fmt(s.plots_checked)], ['Plots that failed', fmt(s.plots_failed)],
+    ['Plots with tree cover loss', fmt(s.plots_with_loss)], ['Plots where the datasets disagree', fmt(s.plots_datasets_disagree)],
+    ['Total tree cover loss (ha)', fmt(s.total_loss_ha)], ['Area checked (ha)', fmt(s.total_area_ha)],
+  ]));
+  box.append(el('p', j.summary_text, 'note')); out.append(box);
+  const wrap = el('div', undefined, 'scroll'), t = el('table', undefined, 'batch');
+  const head = el('tr'); ['Plot', 'Loss (ha)', 'of forest', 'Datasets', 'Alerts up to'].forEach((h, i) => head.append(el('th', h, i ? 'n' : '')));
+  t.append(head);
+  batchLayer.clearLayers();
+  j.plots.forEach((p) => {
+    const tr = el('tr'), r = p.result;
+    if (p.ok) {
+      const pct = r.forest_ha_at_from_year > 0 ? `${(100 * r.loss_ha_between / r.forest_ha_at_from_year).toFixed(1)}%` : 'no forest';
+      const dis = r.datasets_disagree === true ? 'disagree' : r.datasets_disagree === false ? 'agree' : 'unknown';
+      const ra = r.recent_activity || {};
+      tr.append(el('td', p.id), el('td', fmt(r.loss_ha_between), 'n'), el('td', pct, 'n'), el('td', dis, dis === 'disagree' ? 'n bad' : 'n'), el('td', ra.alert_freshest_date || '-', 'n'));
+    } else {
+      const c = el('td', `${p.error.code}: ${p.error.message}`, 'bad'); c.colSpan = 4; tr.append(el('td', p.id), c);
+    }
+    t.append(tr);
+    if (p.geometry) {
+      const color = !p.ok ? '#8a3b12' : r.loss_ha_between > 0 ? '#c0392b' : '#1f6b45';
+      const layer = L.geoJSON(p.geometry, { style: { color, weight: 2, fillOpacity: 0.25 } });
+      layer.bindTooltip(BatchTools.tooltipNode(document, p.id)); batchLayer.addLayer(layer);
+    }
+  });
+  wrap.append(t); out.append(wrap);
+  const dl = el('button', 'Download results (CSV)'); dl.type = 'button';
+  dl.onclick = () => download('deforestation-check-results.csv', BatchTools.resultsToCsv(j.plots), 'text/csv');
+  out.append(dl);
+  out.append(reportButtons(lastBatchBody, batchStatus));
+  if (batchLayer.getLayers().length) map.fitBounds(batchLayer.getBounds(), { maxZoom: 14 });
+}
+$('gobatch').onclick = async () => {
+  const f = $('file').files[0];
+  if (!f) return batchStatus('Choose a GeoJSON or CSV file first.', true);
+  let upload;
+  try { upload = BatchTools.parseUpload(f.name, await f.text()); } catch (e) { return batchStatus(e.message, true); }
+  const body = { ...upload, shape: $('shape').value, default_radius_m: +$('radius').value || 100, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
+  if ($('nowc').checked) body.baseline = 'none';
+  if ($('nojrc').checked) body.jrc_baseline = false;
+  if ($('nonf').checked) body.natural_forest_baseline = false;
+  if ($('nofty').checked) body.forest_typology_baseline = false;
+  if ($('norecent').checked) body.recent_activity = false;
+  lastBatchBody = body;
+  $('gobatch').disabled = true; $('batchresult').replaceChildren();
+  batchStatus('Checking every plot. A big file can take minutes; skipping recent activity makes it much faster.');
+  try {
+    const r = await fetch(API + '/v1/check-batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : (j.error && j.error.message) || 'The request was rejected, check the file and years.');
+    batchStatus(''); renderBatch(j);
+  } catch (e) { batchStatus(e.message, true); }
+  finally { $('gobatch').disabled = false; }
+};
+
+$('go').onclick = async () => {
+  let geometry;
+  try { geometry = JSON.parse($('gj').value); if (geometry.type === 'Feature') geometry = geometry.geometry; }
+  catch (e) { return status('Draw a polygon or paste valid GeoJSON first.', true); }
+  const body = { geometry, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
+  if ($('nowc').checked) body.baseline = 'none';
+  if ($('nojrc').checked) body.jrc_baseline = false;
+  if ($('nonf').checked) body.natural_forest_baseline = false;
+  if ($('nofty').checked) body.forest_typology_baseline = false;
+  if ($('norecent').checked) body.recent_activity = false;
+  lastBody = body;
+  $('go').disabled = true; status('Reading satellite tiles, this can take a while on a cold start...'); $('result').replaceChildren();
+  try {
+    const r = await fetch(API + '/v1/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'The request was rejected, check the years and polygon.');
+    status(''); render(j);
+  } catch (e) { status(e.message, true); }
+  finally { $('go').disabled = false; }
+};

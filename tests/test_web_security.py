@@ -9,9 +9,11 @@ import pytest
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 NODE = shutil.which("node")
-INDEX = open(os.path.join(WEB, "index.html")).read()
+from webpage import page_source  # noqa: E402
+
+INDEX = page_source()  # index.html and app.js together: the page
 OWN_JS = {name: open(os.path.join(WEB, name)).read() for name in sorted(os.listdir(WEB)) if name.endswith(".js")}
-SOURCES = {"index.html": INDEX, **OWN_JS}
+SOURCES = {"index.html": open(os.path.join(WEB, "index.html")).read(), **OWN_JS}
 
 # Anything that parses a string as HTML. None of these may appear in the page or its scripts.
 HTML_SINKS = re.compile(r"\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write|\.srcdoc|createContextualFragment|DOMParser|\$\([^)]*\)\.html\(")
@@ -89,7 +91,7 @@ def test_every_local_script_and_stylesheet_the_page_names_is_served():
     page = client.get("/").text
     refs = re.findall(r"""<script[^>]*\bsrc="([^"]+)"|<link[^>]*\bhref="([^"]+\.css)"[^>]*>""", page)
     paths = [a or b for a, b in refs]
-    assert "vendor/leaflet/leaflet.js" in paths and "vendor/leaflet-draw/leaflet.draw.js" in paths and len(paths) == 6
+    assert "vendor/leaflet/leaflet.js" in paths and "vendor/leaflet-draw/leaflet.draw.js" in paths and len(paths) == 7
     for path in paths:
         r = client.get("/" + path)
         assert r.status_code == 200 and len(r.content) > 100, path

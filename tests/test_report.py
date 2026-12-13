@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import batch, hansen, limits, main, recent, report
 from app.main import app
+from webpage import page_source
 from test_api import SQUARE, fake_read
 
 client = TestClient(app)
@@ -162,5 +163,5 @@ def test_report_is_documented_in_openapi_llms_and_web_page():
     assert "EUDR" in op["description"] and "computed by this server" in op["description"]
     t = client.get("/llms.txt").text
     assert "/v1/report" in t and "printable" in t
-    page = client.get("/").text
+    page = page_source()
     assert "Download report" in page and "/v1/report" in page

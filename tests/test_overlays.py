@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import gfwalerts, nasa, overlays
 from app.main import app
+from webpage import page_source
 
 client = TestClient(app)
 HERE = os.path.dirname(__file__)
@@ -57,7 +58,7 @@ def test_overlays_config_fails_soft_when_gfw_is_down(monkeypatch):
 
 
 def test_web_page_has_basemap_switcher_overlays_and_attribution():
-    t = client.get("/").text
+    t = page_source()
     for needle in ("NASA", "GIBS", "Earth Science Data and Information System", "Hansen", "overlays.js", "/v1/overlays", "Satellite"):
         assert needle in t, needle
     assert "OpenStreetMap" in t

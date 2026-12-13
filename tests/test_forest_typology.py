@@ -19,6 +19,7 @@ from app import agent_tools as tools
 from app import batch, hansen, main, report
 from app import forest_typology as ft
 from app.main import app
+from webpage import page_source
 from app.summary import CAVEAT, summarize_check
 from test_api import SQUARE, fake_read
 from test_natural_forest import BAND, LAT, LON, ZONE, expected_value, square, window
@@ -845,6 +846,6 @@ def test_readme_and_web_page_carry_the_beta_warning_and_the_opt_out():
     readme = (ROOT / "README.md").read_text()
     assert "FOREST_TYPOLOGY_ENABLED" in readme and "forest_typology_baseline" in readme and "typology_years" in readme and "include_forest_typology" in readme
     assert "BETA" in readme and "not validated change" in readme and "UNVERIFIED at source" in readme
-    html = (ROOT / "web" / "index.html").read_text()
+    html = page_source()
     assert 'id="nofty"' in html and html.count("forest_typology_baseline = false") == 2 and "forest_typology" in html
     assert "BETA" in html and "not validated" in html

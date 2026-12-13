@@ -8,6 +8,7 @@ from shapely.geometry import shape
 from app import batch, hansen, limits, main
 from app.errors import ApiError
 from app.main import app
+from webpage import page_source
 from test_api import SQUARE, fake_read
 
 client = TestClient(app)
@@ -198,7 +199,7 @@ def test_openapi_and_llms_document_the_batch_endpoint():
 
 
 def test_web_page_has_the_upload_box_and_helpers():
-    t = client.get("/").text
+    t = page_source()
     for needle in ("batch.js", 'id="file"', "/v1/check-batch", "Download results (CSV)"):
         assert needle in t, needle
     assert client.get("/batch.js").status_code == 200

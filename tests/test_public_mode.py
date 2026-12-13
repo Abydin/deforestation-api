@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app import config, forest_typology, gfwalerts, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report
 from app.main import app
+from webpage import page_source
 from test_api import fake_read
 
 client = TestClient(app)
@@ -98,7 +99,7 @@ def test_basemap_url_also_overrides_the_local_default(monkeypatch):
 
 
 def test_page_never_hardcodes_osm_and_waits_for_the_server_config():
-    html = open(os.path.join(WEB, "index.html")).read()
+    html = page_source()
     assert "tile.openstreetmap.org" not in html  # the only OSM URL lives server side, in config.basemap()
     assert "/v1/web-config" in html and "cfg.basemap && cfg.basemap.url" in html
     assert html.index("cfg.basemap && cfg.basemap.url") < html.index("L.tileLayer(cfg.basemap.url")
@@ -321,7 +322,7 @@ def test_overlays_with_gfw_opt_in_or_locally_still_list_the_gfw_layers(monkeypat
 
 
 def test_page_hides_the_controls_of_disabled_features():
-    html = open(os.path.join(WEB, "index.html")).read()
+    html = page_source()
     for needle in ("cfg.layers.gfw", "alertdaysrow", "cfg.layers.recent_activity", "norecentrow", "gfwnote", "if (lc) {"):
         assert needle in html, needle
     assert "$('norecent').checked = true" in html and "$('alertdaysrow').hidden = true" in html

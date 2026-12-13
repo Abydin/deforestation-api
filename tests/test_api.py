@@ -4,6 +4,7 @@ from rasterio.transform import from_origin
 
 from app import hansen
 from app.main import app
+from webpage import page_source
 
 client = TestClient(app)
 SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.01], [7.0, 6.01], [7.0, 6.0]]]}
@@ -54,5 +55,5 @@ def test_cors_allows_browser_preflight():
 def test_web_page_is_served_with_attribution():
     r = client.get("/")
     assert r.status_code == 200
-    assert "OpenStreetMap" in r.text and "/v1/check" in r.text
+    assert "OpenStreetMap" in r.text and "/v1/check" in page_source()
     assert client.get("/health").json() == {"ok": True}
