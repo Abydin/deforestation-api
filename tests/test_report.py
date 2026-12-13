@@ -165,3 +165,77 @@ def test_report_is_documented_in_openapi_llms_and_web_page():
     assert "/v1/report" in t and "printable" in t
     page = page_source()
     assert "Download report" in page and "/v1/report" in page
+
+
+# ---- the cache must never hand one caller another caller's report ----
+
+SQUARE_B = {"type": "Polygon", "coordinates": [[[8.0, 5.0], [8.01, 5.0], [8.01, 5.01], [8.0, 5.01], [8.0, 5.0]]]}
+
+
+def _key(**body):
+    return main.report_cache_key(main.ReportRequest(**body))
+
+
+def test_cache_key_changes_with_every_input_that_changes_the_report():
+    base = _key(geometry=SQUARE)
+    same = [_key(geometry=SQUARE, format="html"), _key(geometry=dict(SQUARE))]
+    assert same == [base, base]  # only the output format is left out: it does not change the analysis
+    different = [
+        _key(geometry=SQUARE_B), _key(geometry=SQUARE, from_year=2019), _key(geometry=SQUARE, to_year=2024), _key(geometry=SQUARE, min_canopy=50),
+        _key(geometry=SQUARE, baseline="none"), _key(geometry=SQUARE, jrc_baseline=False), _key(geometry=SQUARE, natural_forest_baseline=False),
+        _key(geometry=SQUARE, forest_typology_baseline=False), _key(geometry=SQUARE, typology_years=[2020]), _key(geometry=SQUARE, recent_activity=False),
+        _key(geometry=SQUARE, alert_days=7), _key(geometry=SQUARE, alert_source="wur_radd_alerts"), _key(geometry=SQUARE, dist_days=7), _key(geometry=SQUARE, fires_days=3),
+        _key(csv="a,6,7"), _key(csv="a,6,7", shape="square"), _key(csv="a,6,7", default_radius_m=50), _key(csv="a,6,8"),
+        _key(geojson={"type": "FeatureCollection", "features": []}),
+    ]
+    assert len({base, *different}) == len(different) + 1
+
+
+def test_cache_key_changes_when_the_server_configuration_that_shapes_the_output_changes(monkeypatch):
+    before = _key(geometry=SQUARE)
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    assert _key(geometry=SQUARE) != before  # a report computed under other layer switches is not reused
+
+
+def test_two_callers_with_different_plots_each_get_their_own_report():
+    ra = client.post("/v1/report", json={"geometry": SQUARE, "baseline": "none"}, headers={"X-Forwarded-For": "198.51.100.1"}).json()
+    rb = client.post("/v1/report", json={"geometry": SQUARE_B, "baseline": "none", "min_canopy": 60}, headers={"X-Forwarded-For": "198.51.100.2"}).json()
+    ra2 = client.post("/v1/report", json={"geometry": SQUARE, "baseline": "none"}).json()
+    assert ra["plots"][0]["geometry"] == SQUARE and rb["plots"][0]["geometry"] == SQUARE_B and rb["request"]["min_canopy"] == 60
+    assert ra2["plots"][0]["geometry"] == SQUARE and ra2["request"]["min_canopy"] == 30
+
+
+def test_a_report_with_a_transient_failure_is_not_cached_for_the_next_caller(monkeypatch):
+    real = main.run_check
+    state = {"busy": True, "calls": 0}
+
+    async def flaky(req):
+        state["calls"] += 1
+        if state["busy"]:
+            raise main.ApiError(503, "server_busy", "server is busy, retry shortly")
+        return await real(req)
+
+    monkeypatch.setattr(main, "run_check", flaky)
+    body = {"csv": "a,6.0,7.0", "recent_activity": False}
+    first = post(body).json()
+    assert first["summary"]["plots_failed"] == 1 and first["plots"][0]["error"]["code"] == "server_busy"
+    state["busy"] = False
+    second = post(body).json()  # the busy moment of the first caller must not be served to this one
+    assert second["summary"]["plots_checked"] == 1
+    calls = state["calls"]
+    assert post(body).json()["analysis_computed_at"] == second["analysis_computed_at"] and state["calls"] == calls  # a clean report is cached
+
+
+def test_a_report_with_only_a_permanent_plot_error_is_still_cached(monkeypatch):
+    calls = []
+    real = main.run_check
+
+    async def counting(req):
+        calls.append(1)
+        return await real(req)
+
+    monkeypatch.setattr(main, "run_check", counting)
+    body = {"csv": "good,6.0,7.0\nbad,nope,1", "recent_activity": False}
+    post(body)
+    post(body)
+    assert len(calls) == 1

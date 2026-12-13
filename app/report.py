@@ -175,6 +175,14 @@ def cache_key(payload):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
+TRANSIENT_ERROR_CODES = ("server_busy", "too_many_concurrent", "timeout", "http_error")
+
+
+def has_transient_failure(plots):
+    """True when a plot failed for a reason that says nothing about the plot (busy server, timeout, unexpected error)."""
+    return any(not p.get("ok") and (p.get("error") or {}).get("code") in TRANSIENT_ERROR_CODES for p in plots)
+
+
 def cache_get(key, now=None):
     now = time.monotonic() if now is None else now
     with _cache_lock:

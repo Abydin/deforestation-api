@@ -585,12 +585,19 @@ def _echo(req, batch_options=False):
     return out
 
 
+def report_cache_key(req: ReportRequest):
+    """What a cached report may be reused for: the whole request (plots and every option the caller set, so another caller's plots or
+    options never match) plus the server switches that change which blocks exist. Only the output `format` is left out."""
+    switches = [config.public_mode(), natural_forest.enabled(), forest_typology.enabled(), config.gfw_allowed(), config.shared_keys_allowed()]
+    return report.cache_key({"request": req.model_dump(exclude={"format"}, exclude_unset=True), "server": switches})
+
+
 async def _report_document(req: ReportRequest, request: Request):
     """Run the check (or batch) for a report, or reuse the same request's result from the last few minutes. The numbers always
     come from this server's own pipeline, never from the caller."""
     if sum(x is not None for x in (req.geometry, req.geojson, req.csv)) != 1:
         raise ApiError(422, "invalid_input", "send exactly one of geometry (one plot), geojson (a FeatureCollection) or csv")
-    key = report.cache_key(req.model_dump(exclude={"format"}, exclude_unset=True))
+    key = report_cache_key(req)
     doc = report.cache_get(key)
     if doc is None:
         computed_at = report._now()
@@ -607,7 +614,8 @@ async def _report_document(req: ReportRequest, request: Request):
             doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
                    "summary_text": out["summary_text"], "method": out["method"]}
         doc["computed_at"] = computed_at
-        report.cache_put(key, doc)
+        if not report.has_transient_failure(doc["plots"]):  # a busy or timed-out moment must not be served to the next caller
+            report.cache_put(key, doc)
     return report.build(doc["kind"], doc["request"], doc["plots"], doc["method"], doc["summary"], doc["summary_text"], doc["computed_at"])
 
 
