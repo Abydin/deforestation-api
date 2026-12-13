@@ -126,6 +126,15 @@ def summarize(loss, tc, mask, row_ha, min_canopy, from_year, to_year):
     return out
 
 
+def _add_into(total, part):
+    """Add a nested dict of numbers into total (any depth), so results that are dicts of dicts of hectares sum across Hansen tiles."""
+    for k, v in part.items():
+        if isinstance(v, dict):
+            _add_into(total.setdefault(k, {}), v)
+        else:
+            total[k] = total.get(k, 0.0) + v
+
+
 def combine(parts):
     total = defaultdict(float)
     by_year = defaultdict(float)
@@ -133,7 +142,12 @@ def combine(parts):
     wc_error = jrc_error = nf_error = None
     jrc_extra, jrc_decimated = defaultdict(float), False
     nf_extra, nf_decimated = defaultdict(float), False
+    ft_extra, ft_error, ft_decimated = {}, None, False
     for p in parts:
+        ft_error = ft_error or p.get("forest_typology_error")
+        ft_decimated = ft_decimated or p.get("forest_typology_decimated", False)
+        if "forest_typology" in p:
+            _add_into(ft_extra, p["forest_typology"])
         wc_error = wc_error or p.get("worldcover_error")
         jrc_error = jrc_error or p.get("jrc_error")
         nf_error = nf_error or p.get("natural_forest_error")
@@ -164,12 +178,18 @@ def combine(parts):
     elif nf_extra:
         total["natural_forest"] = dict(nf_extra)
         total["natural_forest_decimated"] = nf_decimated
+    if ft_error:
+        total["forest_typology_error"] = ft_error  # same: a partial sum over some tiles would mislead
+    elif ft_extra:
+        total["forest_typology"] = ft_extra
+        total["forest_typology_decimated"] = ft_decimated
     return dict(total)
 
 
-def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=None, jrc_baseline=False, natural_forest=False):
+def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=None, jrc_baseline=False, natural_forest=False, typology=None):
     """geom is a shapely geometry in EPSG:4326. baseline="worldcover2020" adds the ESA comparison, jrc_baseline=True the EU JRC GFC2020 one,
-    natural_forest=True the Natural Forests of the World 2020 plantation check."""
+    natural_forest=True the Natural Forests of the World 2020 plantation check,
+    typology=<forest_typology.make_plan(...)> the Forest Typology v2 beta annual check for the years in that plan."""
     from rasterio.features import geometry_mask
 
     minx, miny, maxx, maxy = geom.bounds
@@ -217,5 +237,15 @@ def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=N
                 part["natural_forest_error"] = str(e)
             except Exception as e:  # noqa: BLE001
                 part["natural_forest_error"] = f"Natural Forests of the World comparison failed ({type(e).__name__})"
+        if typology:
+            from . import forest_typology as ft
+
+            try:  # an extra too: a failure here must not cost the Hansen result
+                part["forest_typology"], part["forest_typology_decimated"] = ft.analyse(
+                    typology, loss, tc, mask, row_ha, min_canopy, to_year, transform.c, transform.f)
+            except ft.ForestTypologyUnavailable as e:
+                part["forest_typology_error"] = str(e)
+            except Exception as e:  # noqa: BLE001
+                part["forest_typology_error"] = f"Forest Typology comparison failed ({type(e).__name__})"
         parts.append(part)
     return combine(parts)

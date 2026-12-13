@@ -2,7 +2,7 @@ import asyncio
 import math
 import os
 import time
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import batch, discovery, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, worldcover
+from . import batch, discovery, forest_typology, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, worldcover
 from .errors import ApiError, error_block
 from .summary import summarize_check
 
@@ -76,11 +76,19 @@ METHOD = {
         "most accurate overall (92 percent in their global validation). It is a model estimate for 2020, accuracy varies by region, and it is not an "
         "EUDR forest definition or legal proof. Licence terms are unresolved, see DATA-LICENCES.md."
     ),
+    "forest_typology": (
+        "forest_typology uses the Forest Typology (ForTy) v2 beta annual series 2017 to 2025 (Nature Trace, Google DeepMind and WRI, 10 m) to show area by forest type "
+        "in the baseline year and the end year, and natural forest (primary or naturally regenerating) that is classed as planted forest, plantation forest, tree crops "
+        "or other land in the end year. It is a BETA: no accuracy statement is published for the annual series, planted forest was the weakest class in the 2020 validation, "
+        "and a class change between two years is not validated change (change_validated is false). Not legal proof and not an EUDR forest definition. "
+        "Licence UNVERIFIED at source, see DATA-LICENCES.md."
+    ),
     "freshness": {
         "hansen_loss": "annual, loss years 2001 to 2025; the newest loss year is a partial-evidence year, not near real time",
         "worldcover_baseline": "a single 2020 snapshot",
         "jrc_baseline": "EU JRC GFC2020 v4, a single snapshot for the 31 December 2020 cut-off",
         "natural_forest_baseline": "Natural Forests of the World v1.0, a single model estimate for 2020",
+        "forest_typology": "ForTy v2 beta, one model estimate per year, 2017 to 2025 (years outside that range are clamped and the block says so)",
         "alerts": "GFW integrated alerts are daily and RADD about weekly, in the tropics only (integrated 30N to 30S, RADD humid tropics); the source used and its freshest date are recent_activity.alert_source and alert_freshest_date",
         "dist_alert": "last resort when no GFW source has data; days behind the present, needs an Earthdata login; freshest date in recent_activity.dist_alert",
         "fires": "hours behind the present; the freshest detection date is in recent_activity.fires",
@@ -131,6 +139,19 @@ class CheckRequest(BaseModel):
         description="Natural Forests of the World 2020 (Google DeepMind and WRI) plantation-versus-natural-forest check in the natural_forest_2020 block, "
         "on by default. false skips it. Skipped when to_year is not after 2020, and unavailable when the server operator has switched it off "
         "(licence terms unresolved, see DATA-LICENCES.md).",
+    )
+    forest_typology_baseline: bool = Field(
+        True,
+        description="Forest Typology (ForTy) v2 beta annual check in the forest_typology block, on by default: area by forest type in from_year and to_year "
+        "(clamped into 2017 to 2025) and natural forest classed as plantation, tree crops or other land by to_year. A BETA with no published accuracy for the "
+        "series; class changes are not validated change. false skips it. Unavailable when the operator has switched it off (FOREST_TYPOLOGY_ENABLED), "
+        "because its licence is unverified at source (see DATA-LICENCES.md).",
+    )
+    typology_years: Optional[List[int]] = Field(
+        None, max_length=forest_typology.MAX_YEARS,
+        description="Opt in to a year-by-year table of area per forest type: a list of years from 2017 to 2025 (at most 9, no repeats). Each extra year is one more "
+        "set of tiles to read, so it is slower. By default only from_year and to_year are read.",
+        examples=[[2017, 2020, 2025]],
     )
     recent_activity: bool = Field(True, description="Include forest alerts and FIRMS fires for the polygon. false skips them.")
     alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365, description="Look-back window in days for GFW integrated and RADD alerts")
@@ -279,6 +300,40 @@ def _natural_forest_block(req, res):
     }
 
 
+def _forest_typology_block(req, res, plan):
+    """The forest_typology block, or None when the caller opted out. Never raises: a failed read is available:false with a reason."""
+    ft_res, err = res.pop("forest_typology", None), res.pop("forest_typology_error", None)
+    decimated = res.pop("forest_typology_decimated", False)
+    if not req.forest_typology_baseline:
+        return None
+    base = {
+        "beta": True, "change_validated": False, "licence_status": forest_typology.LICENCE_STATUS,
+        "attribution": forest_typology.attribution(plan["years"]), "note": forest_typology.block_note(),
+        "years": {k: plan[k] for k in ("from_year_requested", "from_year_used", "from_year_clamped", "to_year_requested", "to_year_used", "to_year_clamped", "years")},
+    }
+    if not forest_typology.enabled():
+        return {"available": False, "reason": forest_typology.DISABLED_REASON, **base}
+    if ft_res is None:
+        return {"available": False, "reason": err or "Forest Typology comparison was not computed", **base}
+    out = {"available": True, **forest_typology.round_result(ft_res), "decimated_read": bool(decimated), **base}
+    if not plan["transition"]:
+        out["transition"] = None
+        out["transition_note"] = "no transition: from_year and to_year fall on the same typology year after clamping into 2017 to 2025"
+    if plan["from_year_clamped"] or plan["to_year_clamped"]:
+        out["years_note"] = f"from_year and to_year were clamped into the series range {forest_typology.YEAR_MIN} to {forest_typology.YEAR_MAX}; the years actually read are in years"
+    return out
+
+
+def _typology_plan(req):
+    """The typology years this request reads, or None when the block is off. Raises ApiError for a bad typology_years list."""
+    if not req.forest_typology_baseline:
+        return None
+    try:
+        return forest_typology.make_plan(req.from_year, req.to_year, req.typology_years)
+    except ValueError as e:
+        raise ApiError(422, "invalid_years", str(e))
+
+
 def _check_options(req):
     """Years and baseline sanity, shared by one check and a batch (a batch fails whole on these, not per plot)."""
     if not (2000 <= req.from_year < req.to_year <= hansen.LATEST_YEAR):
@@ -286,6 +341,7 @@ def _check_options(req):
     explicit = "baseline" in req.model_fields_set
     if explicit and req.baseline == "worldcover2020" and req.to_year <= 2020:
         raise ApiError(422, "invalid_baseline", "baseline worldcover2020 needs to_year > 2020")
+    _typology_plan(req)
 
 
 async def run_check(req: CheckRequest):
@@ -295,14 +351,17 @@ async def run_check(req: CheckRequest):
     use_baseline = req.baseline == "worldcover2020" and req.to_year > 2020
     use_jrc = req.jrc_baseline and req.to_year > 2020
     use_nf = req.natural_forest_baseline and req.to_year > 2020 and natural_forest.enabled()
+    plan = _typology_plan(req)
+    use_ft = plan if plan and forest_typology.enabled() else None
     recent_job = _recent(req, geom) if req.recent_activity else asyncio.sleep(0, recent.unavailable("not requested"))
     res, recent_block = await asyncio.gather(
-        limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None, use_jrc, use_nf),
+        limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None, use_jrc, use_nf, use_ft),
         recent_job,
     )
     wc_block, disagree, note = _baseline_block(req, res)
     jrc_block = _jrc_block(req, res)
     nf_block = _natural_forest_block(req, res)
+    ft_block = _forest_typology_block(req, res, plan) if plan else None
     out = {
         "from_year": req.from_year,
         "to_year": req.to_year,
@@ -320,6 +379,8 @@ async def run_check(req: CheckRequest):
         out["jrc_gfc2020"] = jrc_block
     if nf_block is not None:
         out["natural_forest_2020"] = nf_block
+    if ft_block is not None:
+        out["forest_typology"] = ft_block
     return {"summary": summarize_check(out), **out}
 
 
@@ -356,6 +417,8 @@ class BatchRequest(BaseModel):
     baseline: Optional[Literal["worldcover2020", "none"]] = Field("worldcover2020", description='ESA WorldCover 2020 baseline per plot, on by default. "none" skips it.')
     jrc_baseline: bool = Field(True, description="EU JRC GFC2020 (EUDR reference map) comparison per plot, on by default. false skips it.")
     natural_forest_baseline: bool = Field(True, description="Natural Forests of the World 2020 plantation check per plot, on by default. false skips it. Licence terms unresolved, see DATA-LICENCES.md.")
+    forest_typology_baseline: bool = Field(True, description="Forest Typology (ForTy) v2 beta annual check per plot, on by default. false skips it. A BETA, licence unverified at source, see DATA-LICENCES.md.")
+    typology_years: Optional[List[int]] = Field(None, max_length=forest_typology.MAX_YEARS, description="Opt in to a year-by-year class table per plot (years 2017 to 2025, at most 9). Slower: one more tile set per year.")
     recent_activity: bool = Field(True, description="Include alerts and fires for each plot. false is much faster for a big batch.")
     alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365)
     alert_source: Literal[recent.ALERT_SOURCES] = Field("auto")
@@ -368,7 +431,7 @@ BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_
 BATCH_TIMEOUT_S = float(os.environ.get("BATCH_TIMEOUT_S", "600"))
 BATCH_RETRY_S = 1.5  # pause before the first retry of a plot the server was too busy to take (doubles on the next)
 BATCH_PLOTS_PER_HIT = 5  # a batch of n plots counts as ceil(n / 5) requests against the per-IP rate limit
-_OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "jrc_baseline", "natural_forest_baseline", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
+_OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "jrc_baseline", "natural_forest_baseline", "forest_typology_baseline", "typology_years", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
 
 
 def parse_batch(req: BatchRequest):
@@ -435,7 +498,7 @@ async def run_batch(req: BatchRequest, plots=None):
     return {
         "summary": totals,
         "summary_text": batch.summary_text(totals, req.from_year, req.to_year),
-        "options": {**{f: getattr(req, f) for f in ("from_year", "to_year", "min_canopy", "shape", "default_radius_m", "recent_activity")}, "baseline": req.baseline, "jrc_baseline": req.jrc_baseline, "natural_forest_baseline": req.natural_forest_baseline},
+        "options": {**{f: getattr(req, f) for f in ("from_year", "to_year", "min_canopy", "shape", "default_radius_m", "recent_activity")}, "baseline": req.baseline, "jrc_baseline": req.jrc_baseline, "natural_forest_baseline": req.natural_forest_baseline, "forest_typology_baseline": req.forest_typology_baseline, "typology_years": req.typology_years},
         "plots": items,
         "method": METHOD,
     }
@@ -468,7 +531,7 @@ class ReportRequest(BatchRequest):
 def _echo(req, batch_options=False):
     out = {
         "from_year": req.from_year, "to_year": req.to_year, "min_canopy": req.min_canopy, "baseline": req.baseline,
-        "jrc_baseline": req.jrc_baseline, "natural_forest_baseline": req.natural_forest_baseline, "recent_activity": req.recent_activity, "alert_days": req.alert_days, "alert_source": req.alert_source,
+        "jrc_baseline": req.jrc_baseline, "natural_forest_baseline": req.natural_forest_baseline, "forest_typology_baseline": req.forest_typology_baseline, "typology_years": req.typology_years, "recent_activity": req.recent_activity, "alert_days": req.alert_days, "alert_source": req.alert_source,
         "dist_days": req.dist_days, "fires_days": req.fires_days, "fires_source": req.fires_source,
     }
     if batch_options:
