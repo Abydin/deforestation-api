@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+from . import config
+
 BASE = os.environ.get("NATURAL_FOREST_BASE", "https://storage.googleapis.com/forest_typology/natural_forest_2020_v1_0")
 INDEX_PATH = Path(__file__).with_name("natural_forest_index.json")
 THRESHOLD = 0.52
@@ -69,7 +71,13 @@ class NaturalForestUnavailable(Exception):
 
 def enabled():
     """False when the operator has switched the layer off with NATURAL_FOREST_ENABLED (read on every call, so it can be flipped at runtime)."""
+    if config.public_mode():
+        return False
     return os.environ.get("NATURAL_FOREST_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def disabled_reason():
+    return config.PUBLIC_DISABLED_REASON if config.public_mode() else DISABLED_REASON
 
 
 _INDEX = None

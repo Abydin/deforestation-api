@@ -7,12 +7,12 @@ The checks themselves run in main.run_batch, which calls the same pipeline as /v
 import csv
 import io
 import math
-import os
 
+from . import config
 from .errors import ApiError
 from .summary import CAVEAT
 
-MAX_PLOTS = int(os.environ.get("MAX_BATCH_PLOTS", "50"))
+MAX_PLOTS = config.max_batch_plots()  # for docs text; the check below reads config again so it follows the live environment
 DEFAULT_RADIUS_M = 100.0
 MIN_RADIUS_M = 1.0
 MAX_RADIUS_M = 25000.0  # a 50 km circle still fits the 1 degree bounding box cap
@@ -88,8 +88,8 @@ def parse_csv(text, default_radius_m=DEFAULT_RADIUS_M, shape="circle"):
         col = {"id": 0, "lat": 1, "lon": 2, "radius_m": 3}
     if not rows:
         raise ApiError(422, "invalid_input", "csv has no data rows")
-    if len(rows) > MAX_PLOTS:
-        raise ApiError(422, "too_many_plots", f"{len(rows)} plots sent; the limit is {MAX_PLOTS} per request")
+    if len(rows) > config.max_batch_plots():
+        raise ApiError(422, "too_many_plots", f"{len(rows)} plots sent; the limit is {config.max_batch_plots()} per request")
     plots = []
     for n, r in enumerate(rows):
         pid = r[col["id"]].strip() if len(r) > col["id"] and r[col["id"]].strip() else f"plot-{n + 1}"
@@ -111,8 +111,8 @@ def parse_feature_collection(fc, default_radius_m=DEFAULT_RADIUS_M, shape="circl
     feats = fc["features"]
     if not feats:
         raise ApiError(422, "invalid_input", "the FeatureCollection has no features")
-    if len(feats) > MAX_PLOTS:
-        raise ApiError(422, "too_many_plots", f"{len(feats)} plots sent; the limit is {MAX_PLOTS} per request")
+    if len(feats) > config.max_batch_plots():
+        raise ApiError(422, "too_many_plots", f"{len(feats)} plots sent; the limit is {config.max_batch_plots()} per request")
     plots = []
     for n, f in enumerate(feats):
         props = f.get("properties") if isinstance(f, dict) and isinstance(f.get("properties"), dict) else {}

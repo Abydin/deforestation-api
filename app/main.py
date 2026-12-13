@@ -7,15 +7,15 @@ from typing import List, Literal, Optional
 from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import batch, discovery, forest_typology, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, worldcover
+from . import batch, config, discovery, forest_typology, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, worldcover
 from .errors import ApiError, error_block
+from .publicmode import BodyLimit, DynamicCORS, PublicModeHeader
 from .summary import summarize_check
 
 app = FastAPI(
@@ -26,16 +26,11 @@ app = FastAPI(
     openapi_tags=discovery.OPENAPI_TAGS,
 )
 
-# Public read-only API with no cookies or credentials, so any origin may call it.
-# Set CORS_ORIGINS="https://a.example,https://b.example" to restrict.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()],
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
-)
-
-MAX_SIDE_DEG = hansen.MAX_SIDE_DEG
+# Read-only API with no cookies or credentials. Locally any origin may call it; with PUBLIC_MODE on, no origin may unless
+# CORS_ORIGINS="https://a.example,https://b.example" names it. Last added is outermost, so the header covers every response.
+app.add_middleware(BodyLimit)
+app.add_middleware(DynamicCORS)
+app.add_middleware(PublicModeHeader)
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -180,8 +175,12 @@ def parse_geometry(geometry: dict):
     minx, miny, maxx, maxy = geom.bounds
     if not (-180 <= minx and maxx <= 180 and -60 <= miny and maxy <= 80):
         raise ApiError(422, "out_of_coverage", "coordinates must be lon -180..180, lat -60..80 (Hansen coverage)")
-    if (maxx - minx) > MAX_SIDE_DEG or (maxy - miny) > MAX_SIDE_DEG:
-        raise ApiError(422, "area_too_large", f"polygon bounding box is larger than {MAX_SIDE_DEG} degrees; split it")
+    limit = config.max_side_deg()
+    if (maxx - minx) > limit or (maxy - miny) > limit:
+        raise ApiError(
+            422, "area_too_large", f"polygon bounding box is larger than {limit:g} degrees; split it",
+            hint=f"Split the area into pieces whose bounding box is at most {limit:g} degree wide and tall, and check each piece.",
+        )
     return geom
 
 
@@ -227,6 +226,12 @@ async def dist_alerts(req: DistRequest):
 @app.get("/health", tags=["meta"], summary="Liveness check")
 def health():
     return {"ok": True}
+
+
+@app.get("/v1/web-config", tags=["meta"], summary="Settings the drawing page needs: basemap, which layers are on, polygon size cap")
+def web_config():
+    """Used by the drawing page. Holds no credentials; FIRMS, Earthdata and GFW keys stay server side and are never returned."""
+    return config.web_config()
 
 
 async def _recent(req, geom):
@@ -286,10 +291,12 @@ def _natural_forest_block(req, res):
     if not req.natural_forest_baseline:
         return None
     base = {"threshold": natural_forest.THRESHOLD, "licence_status": natural_forest.LICENCE_STATUS, "attribution": natural_forest.ATTRIBUTION, "note": natural_forest.block_note()}
+    if config.public_mode():
+        return {"available": False, "reason": natural_forest.disabled_reason(), **base}
     if req.to_year <= 2020:
         return {"available": False, "reason": "baseline skipped: to_year is not after 2020", **base}
     if not natural_forest.enabled():
-        return {"available": False, "reason": natural_forest.DISABLED_REASON, **base}
+        return {"available": False, "reason": natural_forest.disabled_reason(), **base}
     if nf_res is None:
         return {"available": False, "reason": err or "Natural Forests of the World comparison was not computed", **base}
     hansen_ha = nf_res["hansen_forest_ha_2020"]
@@ -312,7 +319,7 @@ def _forest_typology_block(req, res, plan):
         "years": {k: plan[k] for k in ("from_year_requested", "from_year_used", "from_year_clamped", "to_year_requested", "to_year_used", "to_year_clamped", "years")},
     }
     if not forest_typology.enabled():
-        return {"available": False, "reason": forest_typology.DISABLED_REASON, **base}
+        return {"available": False, "reason": forest_typology.disabled_reason(), **base}
     if ft_res is None:
         return {"available": False, "reason": err or "Forest Typology comparison was not computed", **base}
     out = {"available": True, **forest_typology.round_result(ft_res), "decimated_read": bool(decimated), **base}

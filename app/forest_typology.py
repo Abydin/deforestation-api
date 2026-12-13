@@ -37,6 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import config
 from .natural_forest import BANDS, _band_index, _zone, tile_epsg
 
 BASE = os.environ.get("FOREST_TYPOLOGY_BASE", "https://storage.googleapis.com/nature-trace/export_rasters/forest_typology/v2_beta")
@@ -95,7 +96,13 @@ class ForestTypologyUnavailable(Exception):
 
 def enabled():
     """False when the operator has switched the layer off with FOREST_TYPOLOGY_ENABLED (read on every call, so it can be flipped at runtime)."""
+    if config.public_mode():
+        return False
     return os.environ.get("FOREST_TYPOLOGY_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def disabled_reason():
+    return config.PUBLIC_DISABLED_REASON if config.public_mode() else DISABLED_REASON
 
 
 def attribution(years):

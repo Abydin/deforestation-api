@@ -13,7 +13,7 @@ from collections import defaultdict
 
 import numpy as np
 
-from . import tilecache
+from . import config, tilecache
 
 HANSEN_BASE = os.environ.get(
     "HANSEN_BASE",
@@ -24,7 +24,7 @@ HANSEN_CACHE = os.environ.get(
     "HANSEN_CACHE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "hansen")
 )
 LATEST_YEAR = 2025
-MAX_SIDE_DEG = 1.0  # refuse polygons whose bounding box is wider or taller than this
+MAX_SIDE_DEG = config.max_side_deg()  # refuse polygons whose bounding box is wider or taller than this (docs text; parse_geometry reads config live)
 PIXEL_DEG = 0.00025
 M_PER_DEG = 111320.0
 

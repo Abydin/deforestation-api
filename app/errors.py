@@ -15,6 +15,7 @@ ERROR_CODES = {
     "invalid_years": "Use 2000 <= from_year < to_year <= the latest Hansen year (see /llms.txt).",
     "invalid_baseline": "Use to_year after 2020 with baseline worldcover2020, or send baseline 'none'.",
     "too_many_plots": "Send fewer plots (see the limit in the message) or split the file into several requests.",
+    "payload_too_large": "Send a smaller request body: fewer plots, or split the file into several requests.",
     "rate_limited": "Wait for the number of seconds in the Retry-After header, then retry.",
     "server_busy": "The server is at its concurrency cap. Retry in a few seconds.",
     "timeout": "Use a smaller polygon or retry later.",
@@ -26,6 +27,7 @@ ERROR_CODES = {
 
 _STATUS_DEFAULT = {
     404: "not_found",
+    413: "payload_too_large",
     422: "invalid_input",
     429: "rate_limited",
     502: "upstream_unavailable",

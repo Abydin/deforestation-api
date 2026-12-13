@@ -1,0 +1,225 @@
+"""PUBLIC_MODE: the switch for an instance anyone can reach. Default off, so every local behaviour stays as before."""
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import config, forest_typology, hansen, limits, natural_forest
+from app.main import app
+from test_api import fake_read
+
+client = TestClient(app)
+WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.01], [7.0, 6.01], [7.0, 6.0]]]}
+WIDE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.5, 6.0], [7.5, 6.5], [7.0, 6.5], [7.0, 6.0]]]}  # 0.5 degree sides
+REASON = "disabled in public mode until licence terms are confirmed, see DATA-LICENCES.md"
+ENV = ("PUBLIC_MODE", "CORS_ORIGINS", "BASEMAP_URL", "BASEMAP_ATTRIBUTION", "RATE_LIMIT_PER_MIN", "MAX_SIDE_DEG", "MAX_BATCH_PLOTS",
+       "MAX_BODY_BYTES", "NATURAL_FOREST_ENABLED", "FOREST_TYPOLOGY_ENABLED")
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    for k in ENV:
+        monkeypatch.delenv(k, raising=False)
+
+
+@pytest.fixture
+def public(monkeypatch):
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+
+
+def check(**kw):
+    return client.post("/v1/check", json={"geometry": SQUARE, "from_year": 2020, "to_year": 2025, **kw})
+
+
+# ---- default (local) behaviour is unchanged ----
+
+def test_default_is_not_public_and_changes_nothing(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    assert config.public_mode() is False
+    r = check()
+    assert r.status_code == 200 and "x-public-mode" not in r.headers
+    assert r.json()["natural_forest_2020"]["reason"] != REASON
+    cfg = client.get("/v1/web-config").json()
+    assert cfg["public_mode"] is False and cfg["layers"] == {"natural_forest": True, "forest_typology": True}
+    assert cfg["basemap"]["url"] == "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+    pre = client.options("/health", headers={"Origin": "https://any.example", "Access-Control-Request-Method": "GET"})
+    assert pre.headers["access-control-allow-origin"] == "*"
+    assert config.rate_limit_per_min() == 30 and config.max_side_deg() == 1.0 and config.max_body_bytes() == 0
+
+
+@pytest.mark.parametrize("value,expected", [("1", True), ("true", True), ("YES", True), ("on", True), ("0", False), ("false", False), ("", False), ("maybe", False)])
+def test_public_mode_parsing(monkeypatch, value, expected):
+    monkeypatch.setenv("PUBLIC_MODE", value)
+    assert config.public_mode() is expected
+
+
+# ---- (a) layers with unresolved licences ----
+
+def test_unresolved_layers_are_forced_off_whatever_the_request_or_env(public, monkeypatch):
+    monkeypatch.setenv("NATURAL_FOREST_ENABLED", "true")
+    monkeypatch.setenv("FOREST_TYPOLOGY_ENABLED", "true")
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    reads = []
+    monkeypatch.setattr(natural_forest, "read_natural_fraction", lambda *a, **k: reads.append("nf"))
+    monkeypatch.setattr(forest_typology, "read_labels", lambda *a, **k: reads.append("ft"))
+    for body in ({}, {"natural_forest_baseline": True, "forest_typology_baseline": True, "typology_years": [2017, 2020]}, {"from_year": 2018, "to_year": 2020}):
+        j = check(**body).json()
+        assert j["natural_forest_2020"]["available"] is False and j["natural_forest_2020"]["reason"] == REASON
+        assert j["forest_typology"]["available"] is False and j["forest_typology"]["reason"] == REASON
+    assert reads == []  # not even attempted
+    assert natural_forest.enabled() is False and forest_typology.enabled() is False
+
+
+def test_opting_out_still_omits_the_blocks_in_public_mode(public, monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    j = check(natural_forest_baseline=False, forest_typology_baseline=False).json()
+    assert "natural_forest_2020" not in j and "forest_typology" not in j
+
+
+def test_web_config_hides_the_layer_checkboxes_in_public_mode(public):
+    assert client.get("/v1/web-config").json()["layers"] == {"natural_forest": False, "forest_typology": False}
+
+
+# ---- (b) basemap ----
+
+def test_public_mode_has_no_basemap_until_configured(public, monkeypatch):
+    assert client.get("/v1/web-config").json()["basemap"] is None
+    monkeypatch.setenv("BASEMAP_URL", "https://tiles.example.org/{z}/{x}/{y}.png")
+    monkeypatch.setenv("BASEMAP_ATTRIBUTION", "Tiles by Example")
+    assert client.get("/v1/web-config").json()["basemap"] == {"url": "https://tiles.example.org/{z}/{x}/{y}.png", "attribution": "Tiles by Example"}
+
+
+def test_basemap_url_also_overrides_the_local_default(monkeypatch):
+    monkeypatch.setenv("BASEMAP_URL", "https://tiles.example.org/{z}/{x}/{y}.png")
+    assert client.get("/v1/web-config").json()["basemap"]["url"].startswith("https://tiles.example.org/")
+
+
+def test_page_never_hardcodes_osm_and_waits_for_the_server_config():
+    html = open(os.path.join(WEB, "index.html")).read()
+    assert "tile.openstreetmap.org" not in html  # the only OSM URL lives server side, in config.basemap()
+    assert "/v1/web-config" in html and "cfg.basemap && cfg.basemap.url" in html
+    assert html.index("cfg.basemap && cfg.basemap.url") < html.index("L.tileLayer(cfg.basemap.url")
+    assert "L.tileLayer(" not in html.split("function applyWebConfig")[0]  # no layer is built before the config answer
+
+
+# ---- (c) limits ----
+
+def test_public_default_rate_limit_is_lower_with_a_polite_message(public, monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    limits.limiter.limit = None
+    codes = [check().status_code for _ in range(config.PUBLIC_RATE_LIMIT_PER_MIN + 1)]
+    assert codes == [200] * 10 + [429]
+    r = check()
+    assert "5 to 20 seconds" in r.json()["error"]["message"] and r.headers["retry-after"]
+    assert config.rate_limit_per_min() == 10
+
+
+def test_rate_limit_env_wins_over_the_public_default(public, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_PER_MIN", "3")
+    assert config.rate_limit_per_min() == 3
+    monkeypatch.setenv("RATE_LIMIT_PER_MIN", "not-a-number")
+    assert config.rate_limit_per_min() == 10
+
+
+def test_public_polygon_cap_is_smaller(public, monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    r = client.post("/v1/check", json={"geometry": WIDE})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "area_too_large" and "0.25" in r.json()["error"]["message"]
+    assert "0.25" in r.json()["error"]["hint"]
+    monkeypatch.setenv("MAX_SIDE_DEG", "0.6")
+    assert client.post("/v1/check", json={"geometry": WIDE}).status_code == 200
+
+
+def test_local_mode_still_accepts_the_wide_polygon(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    assert client.post("/v1/check", json={"geometry": WIDE}).status_code == 200
+
+
+def test_public_batch_cap(public):
+    rows = "\n".join(f"p{i},6.0,7.0" for i in range(config.PUBLIC_MAX_BATCH_PLOTS + 1))
+    r = client.post("/v1/check-batch", json={"csv": rows})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "too_many_plots" and "limit is 10" in r.json()["detail"]
+
+
+def test_request_body_cap_by_content_length_and_by_stream(public):
+    big = b'{"geometry": "' + b"x" * 300000 + b'"}'
+    r = client.post("/v1/check", content=big, headers={"Content-Type": "application/json"})
+    assert r.status_code == 413 and r.json()["error"]["code"] == "payload_too_large"
+
+    def chunks():
+        for _ in range(40):
+            yield b"x" * 10000
+
+    r = client.post("/v1/check", content=chunks(), headers={"Content-Type": "application/json"})  # no Content-Length
+    assert r.status_code == 413 and r.headers["x-public-mode"] == "1"
+
+
+def test_small_bodies_pass_the_cap(public, monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    assert check().status_code == 200
+
+
+def test_no_body_cap_locally():
+    big = b'{"geometry": "' + b"x" * 300000 + b'"}'
+    assert client.post("/v1/check", content=big, headers={"Content-Type": "application/json"}).status_code == 422
+
+
+# ---- (d) CORS ----
+
+def preflight(origin):
+    return client.options("/v1/check", headers={"Origin": origin, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"})
+
+
+def test_public_cors_default_allows_no_origin(public):
+    for r in (preflight("https://other.example"), client.get("/health", headers={"Origin": "https://other.example"})):
+        assert "access-control-allow-origin" not in r.headers
+
+
+def test_public_cors_allow_list(public, monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "https://a.example, https://b.example")
+    assert preflight("https://a.example").headers["access-control-allow-origin"] == "https://a.example"
+    assert "access-control-allow-origin" not in preflight("https://evil.example").headers
+    assert client.get("/health", headers={"Origin": "https://b.example"}).headers["access-control-allow-origin"] == "https://b.example"
+
+
+def test_public_cors_empty_string_means_none(public, monkeypatch):
+    monkeypatch.setenv("CORS_ORIGINS", "")
+    assert config.cors_origins() == []
+
+
+# ---- (e) header ----
+
+def test_header_on_every_response_kind(public, monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    responses = [
+        client.get("/health"), client.get("/llms.txt"), client.get("/openapi.json"), client.get("/nope"), check(),
+        client.post("/v1/check", json={"geometry": "bad"}), client.get("/"), preflight("https://x.example"),
+    ]
+    limits.limiter.limit = 1
+    responses += [check(), check()]  # the second is a 429
+    assert responses[-1].status_code == 429
+    assert [r.headers.get("x-public-mode") for r in responses] == ["1"] * len(responses)
+
+
+def test_header_absent_when_public_mode_is_off():
+    assert "x-public-mode" not in client.get("/health").headers
+
+
+# ---- (f) credentials are optional and server side only ----
+
+def test_tokens_are_never_echoed(public, monkeypatch):
+    secrets = {"FIRMS_MAP_KEY": "firms-SECRET-0001", "EARTHDATA_TOKEN": "edl-SECRET-0002", "GFW_API_KEY": "gfw-SECRET-0003"}
+    for k, v in secrets.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    bodies = [client.get(p).text for p in ("/v1/web-config", "/llms.txt", "/openapi.json", "/health", "/v1/overlays")]
+    bodies += [check().text, client.post("/v1/fires", json={"geometry": SQUARE}).text, client.post("/v1/dist-alerts", json={"geometry": SQUARE}).text]
+    for text in bodies:
+        assert not any(v in text for v in secrets.values())
+
+
+def test_app_starts_with_no_tokens_at_all(public, monkeypatch):
+    for k in ("FIRMS_MAP_KEY", "EARTHDATA_TOKEN", "GFW_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    assert client.get("/health").json() == {"ok": True}

@@ -12,14 +12,16 @@ from collections import defaultdict, deque
 
 from fastapi import Request
 
+from . import config
 from .errors import ApiError
 
-RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "30"))
+RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.check reads config live
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "60"))  # recent_activity is an extra, so it gets less time
 TRUST_PROXY = os.environ.get("TRUST_PROXY") == "1"
 WINDOW_S = 60.0
+BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
 
 
 class RateLimiter:
@@ -31,7 +33,7 @@ class RateLimiter:
     def check(self, key, cost=1):
         """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
         all or nothing: it is refused whole, never half counted."""
-        limit = RATE_LIMIT_PER_MIN if self.limit is None else self.limit
+        limit = config.rate_limit_per_min() if self.limit is None else self.limit
         now = self.clock()
         with self.lock:
             q = self.hits[key]
@@ -61,10 +63,20 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _rate_message(base, cost):
+    """In public mode say why the limit is low: every check reads satellite data and costs the operator real time."""
+    if not config.public_mode():
+        return base
+    return (
+        f"{base}. Each check reads satellite data and takes about 5 to 20 seconds on a cold start, so this public server allows "
+        f"{config.rate_limit_per_min()} per minute per client. Please wait for the Retry-After seconds, or run your own copy for heavy use."
+    )
+
+
 def rate_limit(request: Request):
     wait = limiter.check(client_ip(request))
     if wait:
-        raise ApiError(429, "rate_limited", "rate limit exceeded, slow down", headers={"Retry-After": str(wait)})
+        raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
 
 
 def charge(request: Request, cost):
@@ -73,7 +85,7 @@ def charge(request: Request, cost):
         return
     wait = limiter.check(client_ip(request), cost)
     if wait:
-        raise ApiError(429, "rate_limited", f"rate limit exceeded ({cost} more requests needed for this batch), slow down", headers={"Retry-After": str(wait)})
+        raise ApiError(429, "rate_limited", _rate_message(f"rate limit exceeded ({cost} more requests needed for this batch), slow down", cost), headers={"Retry-After": str(wait)})
 
 
 async def run_guarded(fn, *args, timeout=None, sem=None):
@@ -84,7 +96,7 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
     """
     sem = sem or slots
     if not sem.acquire(blocking=False):
-        raise ApiError(503, "server_busy", "server is busy, retry shortly", headers={"Retry-After": "5"})
+        raise ApiError(503, "server_busy", "server is busy, retry shortly" + (BUSY_PUBLIC_NOTE if config.public_mode() else ""), headers={"Retry-After": "5"})
 
     def work():
         try:
