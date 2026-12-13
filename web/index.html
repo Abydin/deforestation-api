@@ -61,6 +61,7 @@
   </div>
   <p class="note" id="layernote">Use the layers button on the map (top right) to switch between street and satellite maps and to show tree cover loss or forest alerts on top. Satellite imagery is coarse (250 m) except the patchy 30 m Sentinel-2 layer. Alerts and loss layers are hints, not proof.</p>
   <label class="check"><input id="nowc" type="checkbox"> Skip the ESA WorldCover 2020 comparison (faster)</label>
+  <label class="check"><input id="nojrc" type="checkbox"> Skip the EU JRC 2020 forest map comparison (EUDR reference map)</label>
   <label class="check"><input id="norecent" type="checkbox"> Skip recent activity (forest alerts and fires)</label>
 
   <div class="box" id="batchbox">
@@ -83,7 +84,7 @@
   <div id="result"></div>
 
   <p class="note">Method: this measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for formal due diligence such as EUDR. Dry savanna, tree crops and agroforestry are weak spots anywhere in the world, so check known plots first. Fires and forest alerts are hints, not proof. Alerts cover the tropics only; the DIST-ALERT status mapping (last-resort source) is unverified.</p>
-  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Alerts: "RADD alerts", WUR, and "Integrated Deforestation Alerts" (UMD/GLAD and WUR), accessed through Global Nature Watch / Global Forest Watch (CC BY 4.0; Reiche et al. 2021, doi:10.1088/1748-9326/abd0a8). Fires: NASA FIRMS. Last-resort alerts: NASA OPERA DIST-ALERT (HLS). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only. Satellite imagery: NASA Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); NASA is acknowledged as the source and does not endorse this site. Map overlays of tree cover loss (Hansen/UMD/Google/USGS/NASA) and forest alerts (UMD/GLAD, WUR) are loaded from Global Forest Watch tiles (CC BY 4.0).</p>
+  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). EUDR reference map: Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0. Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Alerts: "RADD alerts", WUR, and "Integrated Deforestation Alerts" (UMD/GLAD and WUR), accessed through Global Nature Watch / Global Forest Watch (CC BY 4.0; Reiche et al. 2021, doi:10.1088/1748-9326/abd0a8). Fires: NASA FIRMS. Last-resort alerts: NASA OPERA DIST-ALERT (HLS). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only. Satellite imagery: NASA Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); NASA is acknowledged as the source and does not endorse this site. Map overlays of tree cover loss (Hansen/UMD/Google/USGS/NASA) and forest alerts (UMD/GLAD, WUR) are loaded from Global Forest Watch tiles (CC BY 4.0).</p>
 </aside>
 <div id="map"></div>
 </div>
@@ -293,6 +294,21 @@ function render(j) {
     const c = el('div', undefined, 'box'); c.append(el('h2', 'ESA WorldCover 2020 baseline'));
     c.append(el('p', `Not available: ${j.worldcover2020.reason}. The Hansen numbers above are unaffected, but there is no second dataset to compare with.`, 'note')); out.append(c);
   }
+  if (j.jrc_gfc2020 && j.jrc_gfc2020.available) {
+    const q = j.jrc_gfc2020, c = el('div', undefined, 'box'); c.append(el('h2', 'EU JRC 2020 forest map (EUDR reference map)'));
+    c.append(table([
+      ['JRC forest 2020 (ha)', fmt(q.jrc_forest_ha_2020)],
+      ['Hansen forest 2020 (ha)', fmt(q.hansen_forest_ha_2020)],
+      ['Both agree forest (ha)', fmt(q.both_forest_ha_2020)],
+      ['Hansen loss after 2020 on JRC forest (ha)', fmt(q.loss_ha_after_2020_on_jrc_forest)],
+      ['Hansen loss after 2020 outside JRC forest (ha)', fmt(q.loss_ha_after_2020_outside_jrc_forest)],
+    ]));
+    if (q.datasets_disagree) c.append(el('p', q.disagreement_note, 'note'));
+    c.append(el('p', `${q.note.known_issues} ${q.note.not_legal_proof}`, 'note')); c.append(el('p', q.attribution, 'note')); out.append(c);
+  } else if (j.jrc_gfc2020) {
+    const c = el('div', undefined, 'box'); c.append(el('h2', 'EU JRC 2020 forest map (EUDR reference map)'));
+    c.append(el('p', `Not available: ${j.jrc_gfc2020.reason}. The Hansen numbers above are unaffected.`, 'note')); out.append(c);
+  }
   if (j.recent_activity) out.append(recentBox(j.recent_activity));
   const rb = el('div', undefined, 'box'); rb.append(el('h2', 'Report'));
   rb.append(reportButtons(lastBody, status)); out.append(rb);
@@ -381,6 +397,7 @@ $('gobatch').onclick = async () => {
   try { upload = BatchTools.parseUpload(f.name, await f.text()); } catch (e) { return batchStatus(e.message, true); }
   const body = { ...upload, shape: $('shape').value, default_radius_m: +$('radius').value || 100, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
   if ($('nowc').checked) body.baseline = 'none';
+  if ($('nojrc').checked) body.jrc_baseline = false;
   if ($('norecent').checked) body.recent_activity = false;
   lastBatchBody = body;
   $('gobatch').disabled = true; $('batchresult').replaceChildren();
@@ -400,6 +417,7 @@ $('go').onclick = async () => {
   catch (e) { return status('Draw a polygon or paste valid GeoJSON first.', true); }
   const body = { geometry, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
   if ($('nowc').checked) body.baseline = 'none';
+  if ($('nojrc').checked) body.jrc_baseline = false;
   if ($('norecent').checked) body.recent_activity = false;
   lastBody = body;
   $('go').disabled = true; status('Reading satellite tiles, this can take a while on a cold start...'); $('result').replaceChildren();

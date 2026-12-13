@@ -17,6 +17,13 @@ Checked on 2026-12-12 against the official pages named below. "Verified" means I
 - Citation: Zanaga, D., et al., 2021. ESA WorldCover 10 m 2020 v100. https://doi.org/10.5281/zenodo.5571936. **Verified**, same page.
 - Tiles are read from the public AWS bucket esa-worldcover (eu-central-1). The bucket path pattern was checked by reading real tiles; the bucket terms page was not read separately. **Not verified.**
 
+## EU JRC Global Forest Cover 2020 v4 (GFC2020, EUDR reference map, on by default in /v1/check)
+
+- Licence: CC BY 4.0. Attribution string used verbatim in every `jrc_gfc2020` block, report and `llms.txt`: "Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0". The licence and the attribution text come from the research brief dated 2026-12-13; I did not re-read the JRC data page myself, so treat them as **Not verified** by me until you have looked at https://forobs.jrc.ec.europa.eu/GFC and the doi.
+- Read from the single global Cloud Optimized GeoTIFF on the JRC open data server (`jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/FOREST/GFC2020/LATEST/single-cog/`). About 38 GB; it is never downloaded, only the window a plot needs is read with HTTP range requests, and nothing is cached or redistributed. **Verified** by reading the file header on 2026-12-13: EPSG:4326, one uint8 band (1 = forest), pixel 1/12000 degree, origin 180W 80N, extent to 60S, 1024 pixel tiles. The server's terms for automated reads were not read. **Not verified.**
+- Changes made here: pixels counted inside a polygon, 3x3 JRC pixels combined onto the Hansen grid, converted to hectares. Large plots are read with area averaging (the response says `decimated_read`).
+- JRC's own known issues, repeated in every block: forest is overestimated in smallholder oil palm, cocoa agroforestry and coffee; plantations and orchards can be mistaken for forest; recently burned or clear-cut forest may be missed; weaker in tropical dry forest and on steep slopes. It is a reference for risk assessment, not legal proof.
+
 ## Copernicus Sentinel data (inside WorldCover and DIST-ALERT)
 
 - EU law gives free, full and open access to Copernicus Sentinel data and service information without warranty. Where you communicate or distribute it, you must name the source: "Contains modified Copernicus Sentinel data [Year]". **Verified**, European Commission legal notice: https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice (published 2016, the page itself is old; I did not check for a newer notice).

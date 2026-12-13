@@ -1,6 +1,6 @@
 # Global deforestation check API
 
-Give it a plot polygon anywhere between 60S and 80N and two years. One call to `/v1/check` returns the tree cover at the first year, the tree cover lost between the years and loss by year, an ESA WorldCover 2020 baseline next to it, a flag when the two datasets disagree, and recent activity for the same polygon: forest alerts (GFW integrated alerts, RADD, or DIST-ALERT as the last resort) and active fires.
+Give it a plot polygon anywhere between 60S and 80N and two years. One call to `/v1/check` returns the tree cover at the first year, the tree cover lost between the years and loss by year, an ESA WorldCover 2020 baseline and the EU JRC 2020 forest map (the EUDR reference map) next to it, a flag when the two datasets disagree, and recent activity for the same polygon: forest alerts (GFW integrated alerts, RADD, or DIST-ALERT as the last resort) and active fires.
 
 There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart, and which alert source answered and how fresh it is).
 
@@ -13,7 +13,7 @@ Limits you should know. Imagery is coarse and cloudy, so it shows landscape, not
 ## What it measures, and what it does not
 
 - It measures **tree cover loss** (UMD/Hansen). It does **not** measure legal deforestation. Plantation harvest, fire and natural disturbance count as loss. Tree cover gain after 2000 is ignored.
-- It is **not enough on its own for formal due diligence** such as EUDR. EUDR uses the FAO forest definition and the EU JRC 2020 forest map as reference, and this API uses neither.
+- It is **not enough on its own for formal due diligence** such as EUDR. EUDR uses the FAO forest definition and the EU JRC 2020 forest map as reference. This API shows the JRC map next to Hansen (`jrc_gfc2020`) as a risk reference, not legal proof, and does not apply the FAO definition.
 - **Biome caveats.** Hansen canopy is weak in dry savanna, tree crops and agroforestry, anywhere in the world. The forest number swings hard with the canopy threshold (see the spot checks below). Check known plots before trusting a number, and do not read a single threshold as truth.
 - **Alerts are tropical only.** GFW integrated alerts cover 30N to 30S, RADD the humid tropical forests of South America, Central America, sub-Saharan Africa and Southeast Asia. Outside that, no alert source returns data, and the response says so instead of reporting zero.
 - Polygon bounding boxes are capped at 1 degree per side.
@@ -54,12 +54,13 @@ All `POST` endpoints take a GeoJSON `Polygon` or `MultiPolygon` in lon/lat.
 
     {"geometry": {...}, "from_year": 2020, "to_year": 2025, "min_canopy": 30}
 
-One response carries four things:
+One response carries five things:
 
 1. **Hansen loss**: `area_ha`, `forest_ha_2000`, `forest_ha_at_from_year`, `loss_ha_between`, `loss_ha_by_year`. Tree cover loss, not legal deforestation.
 2. **WorldCover baseline** (`worldcover2020`, on by default): ESA WorldCover 2020 tree cover (class 10) next to Hansen forest at 2020, how much they agree, and Hansen loss after 2020 inside and outside WorldCover forest. If WorldCover cannot be read, the block is `{"available": false, "reason": ...}` and the Hansen numbers are unaffected. Opt out with `"baseline": "none"` (or `null`). A default baseline is skipped when `to_year` is 2020 or earlier; asking for `"worldcover2020"` explicitly with such a `to_year` is a 422.
 3. **Disagreement flag**: `datasets_disagree` and a plain-language `disagreement_note`. True when Hansen forest at 2020 (at your `min_canopy`) and WorldCover tree cover differ by more than 50 percent of the larger figure and by more than 1 ha. The rule is written in `method.disagreement_rule`. It is a warning to check the plot, not a verdict on which dataset is right. `null` when the baseline is off or unavailable.
-4. **Recent activity** (`recent_activity`, on by default), described next.
+4. **EU JRC GFC2020 baseline** (`jrc_gfc2020`, on by default): the EU JRC Global Forest Cover 2020 map (v4, about 9.3 m), the reference map for the EUDR 31 December 2020 cut-off. It gives `jrc_forest_ha_2020`, how it overlaps Hansen forest at 2020 (`both_forest_ha_2020`, `hansen_only_forest_ha_2020`, `jrc_only_forest_ha_2020`), and the key EUDR signal: Hansen loss after 2020 on JRC forest (`loss_ha_after_2020_on_jrc_forest`) and outside it (`loss_ha_after_2020_outside_jrc_forest`). The block has its own `datasets_disagree` and `disagreement_note` (same rule as WorldCover: more than 50 percent of the larger figure and more than 1 ha; it never changes the top-level `datasets_disagree`), the required `attribution`, and a `note` with JRC's known issues (forest overestimated in smallholder oil palm, cocoa agroforestry and coffee; plantations confused with forest; recent clearing may be missed; weaker in dry forest and steep slopes) and a plain "not legal proof, and no forest on it does not mean compliant". Opt out with `"jrc_baseline": false`. If the map cannot be read the block is `{"available": false, "reason": ...}` and the Hansen numbers are unaffected. Skipped when `to_year` is 2020 or earlier. Resolution: JRC pixels are 1/3 the size of Hansen pixels on the same grid, so a Hansen pixel counts as JRC forest when at least 5 of its 9 JRC pixels are forest, and forest area is the exact fraction. Small plots are read at full resolution; plots over about 0.25 degrees square are read with area averaging (`decimated_read: true`), which keeps totals close but makes the on/outside split approximate. The 38 GB file is read by window over HTTP, never downloaded; set `JRC_GFC2020_URL` to use a local copy. A cold read of a typical plot takes a few seconds, more for a 1 degree box (see the timing notes in the repository history).
+5. **Recent activity** (`recent_activity`, on by default), described next.
 
 #### recent_activity
 
@@ -186,7 +187,7 @@ Tools (all read-only, they call the same pipeline as `POST /v1/check`, nothing i
 
 | Tool | What it does |
 |---|---|
-| `check_deforestation` | `bbox` `[min_lon, min_lat, max_lon, max_lat]` or GeoJSON `geometry`, plus `from_year`, `to_year`, `min_canopy`, `include_recent`. Returns Hansen loss, the WorldCover baseline, `datasets_disagree`, recent activity and a quotable `summary`. |
+| `check_deforestation` | `bbox` `[min_lon, min_lat, max_lon, max_lat]` or GeoJSON `geometry`, plus `from_year`, `to_year`, `min_canopy`, `include_recent`, `include_jrc`. Returns Hansen loss, the WorldCover baseline, the EU JRC 2020 forest map block, `datasets_disagree`, recent activity and a quotable `summary`. |
 | `check_many` | Up to 50 plots at once: `geojson` (FeatureCollection) or `csv` (`id,lat,lon[,radius_m]`), plus the same year and canopy options; points become circles. Returns a combined `summary` (plots checked, plots with loss, plots where the datasets disagree, total loss ha), a quotable `summary_text` and one short row per plot; a failed plot has its own `error`. Recent alerts are off by default here (slow); `include_recent` turns them on. |
 | `recent_alerts` | Forest alerts (GFW integrated, RADD, DIST-ALERT as last resort) and FIRMS fires for an area. Unavailable is reported as unavailable, never as zero. |
 | `coverage_info` | Datasets and freshness, the regions where alerts were actually tested, limits, and what results do and do not prove. |
@@ -250,6 +251,7 @@ What the numbers say, and what they do not:
 |---|---|---|
 | Tree cover and loss | UMD/Hansen Global Forest Change v1.13, 30 m, 80N to 60S | annual, 2000 to 2025 |
 | Forest baseline | ESA WorldCover 2020 v100, 10 m | one 2020 snapshot |
+| EUDR reference baseline | EU JRC Global Forest Cover 2020 v4 (GFC2020), about 9.3 m | one snapshot, 31 Dec 2020 cut-off |
 | Forest alerts (first choice) | GFW integrated alerts (GLAD-L, GLAD-S2, RADD), 10 m, 30N to 30S | daily |
 | Forest alerts (second) | RADD radar alerts (WUR), 10 m, humid tropics | about weekly, 6 to 12 day radar revisit |
 | Forest alerts (last resort) | NASA OPERA DIST-ALERT (HLS), 30 m | days, needs Earthdata login, unverified |
@@ -259,6 +261,7 @@ What the numbers say, and what they do not:
 
 - Hansen/UMD/Google/USGS/NASA. Hansen, M. C., et al. 2013. High-Resolution Global Maps of 21st-Century Forest Cover Change. Science 342: 850-53. CC BY 4.0. Changes: clipped to polygons, converted to hectares, re-encoded as COGs.
 - Optional baseline: ESA WorldCover 2020 v100. © ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium. Zanaga, D., et al., 2021, https://doi.org/10.5281/zenodo.5571936. CC BY 4.0.
+- EU JRC Global Forest Cover 2020 (on by default): Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0.
 - RADD alerts. WUR, accessed through Global Nature Watch. Reiche, J., et al. 2021. Forest disturbance alerts for the Congo Basin using Sentinel-1. Environmental Research Letters, https://doi.org/10.1088/1748-9326/abd0a8. CC BY 4.0.
 - Integrated Deforestation Alerts. UMD/GLAD and WUR, accessed through Global Nature Watch. CC BY 4.0. Includes GLAD-L alerts (GLAD/UMD, Hansen et al. 2016, https://doi.org/10.1088/1748-9326/11/3/034008, CC BY 4.0) and GLAD-S2 alerts (GLAD/UMD, Pickens et al. 2020).
 - Fires: NASA FIRMS, https://firms.modaps.eosdis.nasa.gov/.
