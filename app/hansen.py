@@ -130,14 +130,19 @@ def combine(parts):
     total = defaultdict(float)
     by_year = defaultdict(float)
     extra = defaultdict(float)
-    wc_error = jrc_error = None
+    wc_error = jrc_error = nf_error = None
     jrc_extra, jrc_decimated = defaultdict(float), False
+    nf_extra, nf_decimated = defaultdict(float), False
     for p in parts:
         wc_error = wc_error or p.get("worldcover_error")
         jrc_error = jrc_error or p.get("jrc_error")
+        nf_error = nf_error or p.get("natural_forest_error")
         jrc_decimated = jrc_decimated or p.get("jrc_decimated", False)
+        nf_decimated = nf_decimated or p.get("natural_forest_decimated", False)
         for k, v in p.get("jrc", {}).items():
             jrc_extra[k] += v
+        for k, v in p.get("natural_forest", {}).items():
+            nf_extra[k] += v
         for k in ("area_ha", "forest_ha_2000", "forest_ha_at_from_year", "loss_ha_between"):
             total[k] += p[k]
         for y, ha in p["loss_ha_by_year"].items():
@@ -154,11 +159,17 @@ def combine(parts):
     elif jrc_extra:
         total["jrc"] = dict(jrc_extra)
         total["jrc_decimated"] = jrc_decimated
+    if nf_error:
+        total["natural_forest_error"] = nf_error  # same: a partial sum over some tiles would mislead
+    elif nf_extra:
+        total["natural_forest"] = dict(nf_extra)
+        total["natural_forest_decimated"] = nf_decimated
     return dict(total)
 
 
-def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=None, jrc_baseline=False):
-    """geom is a shapely geometry in EPSG:4326. baseline="worldcover2020" adds the ESA comparison, jrc_baseline=True the EU JRC GFC2020 one."""
+def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=None, jrc_baseline=False, natural_forest=False):
+    """geom is a shapely geometry in EPSG:4326. baseline="worldcover2020" adds the ESA comparison, jrc_baseline=True the EU JRC GFC2020 one,
+    natural_forest=True the Natural Forests of the World 2020 plantation check."""
     from rasterio.features import geometry_mask
 
     minx, miny, maxx, maxy = geom.bounds
@@ -195,5 +206,16 @@ def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=N
                 part["jrc_error"] = str(e)
             except Exception as e:  # noqa: BLE001
                 part["jrc_error"] = f"EU JRC GFC2020 comparison failed ({type(e).__name__})"
+        if natural_forest:
+            from . import natural_forest as nf
+
+            try:  # an extra too: a failure here must not cost the Hansen result
+                natural, no_data, decimated = nf.read_natural_fraction(transform.c, transform.f, loss.shape[0], loss.shape[1])
+                part["natural_forest"] = nf.summarize(loss, tc, natural, no_data, mask, row_ha, min_canopy, to_year)
+                part["natural_forest_decimated"] = decimated
+            except nf.NaturalForestUnavailable as e:
+                part["natural_forest_error"] = str(e)
+            except Exception as e:  # noqa: BLE001
+                part["natural_forest_error"] = f"Natural Forests of the World comparison failed ({type(e).__name__})"
         parts.append(part)
     return combine(parts)

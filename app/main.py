@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import batch, discovery, hansen, jrc, limits, nasa, overlays, recent, report, worldcover
+from . import batch, discovery, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, worldcover
 from .errors import ApiError, error_block
 from .summary import summarize_check
 
@@ -70,10 +70,17 @@ METHOD = {
         f"{int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} ha. "
         "It does not change datasets_disagree, which stays Hansen against WorldCover. It is a warning, not a verdict."
     ),
+    "natural_forest": (
+        "natural_forest_2020 uses the Natural Forests of the World 2020 v1.0 probability map (Google DeepMind and WRI, 10 m) to separate natural forest "
+        f"from plantations and tree crops. Natural forest means a probability of at least {natural_forest.THRESHOLD}, the threshold the authors report as "
+        "most accurate overall (92 percent in their global validation). It is a model estimate for 2020, accuracy varies by region, and it is not an "
+        "EUDR forest definition or legal proof. Licence terms are unresolved, see DATA-LICENCES.md."
+    ),
     "freshness": {
         "hansen_loss": "annual, loss years 2001 to 2025; the newest loss year is a partial-evidence year, not near real time",
         "worldcover_baseline": "a single 2020 snapshot",
         "jrc_baseline": "EU JRC GFC2020 v4, a single snapshot for the 31 December 2020 cut-off",
+        "natural_forest_baseline": "Natural Forests of the World v1.0, a single model estimate for 2020",
         "alerts": "GFW integrated alerts are daily and RADD about weekly, in the tropics only (integrated 30N to 30S, RADD humid tropics); the source used and its freshest date are recent_activity.alert_source and alert_freshest_date",
         "dist_alert": "last resort when no GFW source has data; days behind the present, needs an Earthdata login; freshest date in recent_activity.dist_alert",
         "fires": "hours behind the present; the freshest detection date is in recent_activity.fires",
@@ -118,6 +125,12 @@ class CheckRequest(BaseModel):
         True,
         description="EU JRC Global Forest Cover 2020 (GFC2020 v4, the EUDR reference map) comparison in the jrc_gfc2020 block, on by default. "
         "false skips it. Skipped when to_year is not after 2020.",
+    )
+    natural_forest_baseline: bool = Field(
+        True,
+        description="Natural Forests of the World 2020 (Google DeepMind and WRI) plantation-versus-natural-forest check in the natural_forest_2020 block, "
+        "on by default. false skips it. Skipped when to_year is not after 2020, and unavailable when the server operator has switched it off "
+        "(licence terms unresolved, see DATA-LICENCES.md).",
     )
     recent_activity: bool = Field(True, description="Include forest alerts and FIRMS fires for the polygon. false skips them.")
     alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365, description="Look-back window in days for GFW integrated and RADD alerts")
@@ -245,6 +258,27 @@ def _jrc_block(req, res):
     }
 
 
+def _natural_forest_block(req, res):
+    """The natural_forest_2020 block, or None when the caller opted out. Never raises: a failed read is available:false with a reason."""
+    nf_res, err = res.pop("natural_forest", None), res.pop("natural_forest_error", None)
+    decimated = res.pop("natural_forest_decimated", False)
+    if not req.natural_forest_baseline:
+        return None
+    base = {"threshold": natural_forest.THRESHOLD, "licence_status": natural_forest.LICENCE_STATUS, "attribution": natural_forest.ATTRIBUTION, "note": natural_forest.block_note()}
+    if req.to_year <= 2020:
+        return {"available": False, "reason": "baseline skipped: to_year is not after 2020", **base}
+    if not natural_forest.enabled():
+        return {"available": False, "reason": natural_forest.DISABLED_REASON, **base}
+    if nf_res is None:
+        return {"available": False, "reason": err or "Natural Forests of the World comparison was not computed", **base}
+    hansen_ha = nf_res["hansen_forest_ha_2020"]
+    share = round(100.0 * nf_res["hansen_forest_not_natural_ha_2020"] / hansen_ha, 1) if hansen_ha > 0 else None
+    return {
+        "available": True, **{k: round(v, 3) for k, v in nf_res.items()},
+        "hansen_forest_not_natural_pct": share, "decimated_read": bool(decimated), **base,
+    }
+
+
 def _check_options(req):
     """Years and baseline sanity, shared by one check and a batch (a batch fails whole on these, not per plot)."""
     if not (2000 <= req.from_year < req.to_year <= hansen.LATEST_YEAR):
@@ -260,13 +294,15 @@ async def run_check(req: CheckRequest):
     geom = parse_geometry(req.geometry)
     use_baseline = req.baseline == "worldcover2020" and req.to_year > 2020
     use_jrc = req.jrc_baseline and req.to_year > 2020
+    use_nf = req.natural_forest_baseline and req.to_year > 2020 and natural_forest.enabled()
     recent_job = _recent(req, geom) if req.recent_activity else asyncio.sleep(0, recent.unavailable("not requested"))
     res, recent_block = await asyncio.gather(
-        limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None, use_jrc),
+        limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None, use_jrc, use_nf),
         recent_job,
     )
     wc_block, disagree, note = _baseline_block(req, res)
     jrc_block = _jrc_block(req, res)
+    nf_block = _natural_forest_block(req, res)
     out = {
         "from_year": req.from_year,
         "to_year": req.to_year,
@@ -282,6 +318,8 @@ async def run_check(req: CheckRequest):
         out["worldcover2020"] = wc_block
     if jrc_block is not None:
         out["jrc_gfc2020"] = jrc_block
+    if nf_block is not None:
+        out["natural_forest_2020"] = nf_block
     return {"summary": summarize_check(out), **out}
 
 
@@ -317,6 +355,7 @@ class BatchRequest(BaseModel):
     min_canopy: int = Field(30, ge=1, le=100, description="Canopy percent in 2000 that counts as forest.")
     baseline: Optional[Literal["worldcover2020", "none"]] = Field("worldcover2020", description='ESA WorldCover 2020 baseline per plot, on by default. "none" skips it.')
     jrc_baseline: bool = Field(True, description="EU JRC GFC2020 (EUDR reference map) comparison per plot, on by default. false skips it.")
+    natural_forest_baseline: bool = Field(True, description="Natural Forests of the World 2020 plantation check per plot, on by default. false skips it. Licence terms unresolved, see DATA-LICENCES.md.")
     recent_activity: bool = Field(True, description="Include alerts and fires for each plot. false is much faster for a big batch.")
     alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365)
     alert_source: Literal[recent.ALERT_SOURCES] = Field("auto")
@@ -329,7 +368,7 @@ BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_
 BATCH_TIMEOUT_S = float(os.environ.get("BATCH_TIMEOUT_S", "600"))
 BATCH_RETRY_S = 1.5  # pause before the first retry of a plot the server was too busy to take (doubles on the next)
 BATCH_PLOTS_PER_HIT = 5  # a batch of n plots counts as ceil(n / 5) requests against the per-IP rate limit
-_OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "jrc_baseline", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
+_OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "jrc_baseline", "natural_forest_baseline", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
 
 
 def parse_batch(req: BatchRequest):
@@ -396,7 +435,7 @@ async def run_batch(req: BatchRequest, plots=None):
     return {
         "summary": totals,
         "summary_text": batch.summary_text(totals, req.from_year, req.to_year),
-        "options": {**{f: getattr(req, f) for f in ("from_year", "to_year", "min_canopy", "shape", "default_radius_m", "recent_activity")}, "baseline": req.baseline, "jrc_baseline": req.jrc_baseline},
+        "options": {**{f: getattr(req, f) for f in ("from_year", "to_year", "min_canopy", "shape", "default_radius_m", "recent_activity")}, "baseline": req.baseline, "jrc_baseline": req.jrc_baseline, "natural_forest_baseline": req.natural_forest_baseline},
         "plots": items,
         "method": METHOD,
     }
@@ -429,7 +468,7 @@ class ReportRequest(BatchRequest):
 def _echo(req, batch_options=False):
     out = {
         "from_year": req.from_year, "to_year": req.to_year, "min_canopy": req.min_canopy, "baseline": req.baseline,
-        "jrc_baseline": req.jrc_baseline, "recent_activity": req.recent_activity, "alert_days": req.alert_days, "alert_source": req.alert_source,
+        "jrc_baseline": req.jrc_baseline, "natural_forest_baseline": req.natural_forest_baseline, "recent_activity": req.recent_activity, "alert_days": req.alert_days, "alert_source": req.alert_source,
         "dist_days": req.dist_days, "fires_days": req.fires_days, "fires_source": req.fires_source,
     }
     if batch_options:

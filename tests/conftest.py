@@ -1,6 +1,6 @@
 import pytest
 
-from app import jrc, limits, nasa, tilecache, worldcover
+from app import jrc, limits, nasa, natural_forest, tilecache, worldcover
 
 
 @pytest.fixture(autouse=True)
@@ -26,8 +26,12 @@ def no_network(monkeypatch):
     def jrc_down(*a, **k):
         raise jrc.JrcUnavailable("blocked in tests")
 
+    def nf_down(*a, **k):
+        raise natural_forest.NaturalForestUnavailable("blocked in tests")
+
     monkeypatch.setattr(nasa.urllib.request, "urlopen", down)
     monkeypatch.setattr(jrc, "read_forest_fraction", jrc_down)
+    monkeypatch.setattr(natural_forest, "read_natural_fraction", nf_down)
     monkeypatch.setattr(worldcover, "read_classes", wc_down)
 
 
