@@ -1,0 +1,14 @@
+# gitleaks configuration. Extends the default rules; nothing is turned off.
+# The one allowlist entry below covers the fake credential strings that tests/test_public_mode.py sets in the environment to prove the
+# API never echoes a token. It applies only when BOTH the file path and the exact string match (condition = "AND"), so the same
+# string anywhere else, or any other secret in that file, is still reported. No directory is allowlisted.
+title = "deforestation-api"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake token strings in tests/test_public_mode.py (never real credentials)"
+condition = "AND"
+paths = ['''^tests/test_public_mode\.py$''']
+regexes = ['''^(firms-SECRET-0001|edl-SECRET-0002|gfw-SECRET-0003)$''']

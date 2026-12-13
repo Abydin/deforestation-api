@@ -96,3 +96,42 @@ class DynamicCORS:
                 self.app, allow_origins=list(origins), allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Content-Type"]
             )
         await mw(scope, receive, send)
+
+
+class SecurityHeaders:
+    """Browser hardening headers on every HTTP response.
+
+    nosniff and the referrer policy go on everything; HTML responses also get X-Frame-Options DENY; the drawing page gets its
+    Content-Security-Policy (config.page_csp). A response that already carries its own CSP (the report page, which is stricter) keeps it.
+    """
+
+    PAGE_PATHS = ("/", "/index.html")
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope.get("path", "")
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+
+                def put(name, value):
+                    headers[:] = [(k, v) for k, v in headers if k.lower() != name]
+                    headers.append((name, value))
+
+                have = {k.lower(): v for k, v in headers}
+                is_html = have.get(b"content-type", b"").lower().startswith(b"text/html")
+                put(b"x-content-type-options", b"nosniff")
+                put(b"referrer-policy", config.REFERRER_POLICY.encode())
+                if is_html:
+                    put(b"x-frame-options", b"DENY")
+                    if path in self.PAGE_PATHS and b"content-security-policy" not in have:
+                        put(b"content-security-policy", config.page_csp().encode())
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)

@@ -14,6 +14,8 @@ behaves as before. Everything is read on each call
 documentation text.
 """
 import os
+import re
+from urllib.parse import urlsplit
 
 _TRUE = ("1", "true", "yes", "on")
 
@@ -131,3 +133,80 @@ def web_config():
         "max_side_deg": max_side_deg(),
         "docs": not public_mode(),
     }
+
+
+# A host name or IP literal with an optional port. Anything else in a Host header is not echoed into documents.
+_HOST_RE = re.compile(
+    r"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]{2,45}\])(?::\d{1,5})?"
+)
+
+
+def valid_host(host):
+    return bool(host) and len(host) <= 255 and _HOST_RE.fullmatch(host) is not None
+
+
+def configured_base_url():
+    """PUBLIC_BASE_URL (scheme, host, optional port and path, no query) when set and well formed, else None."""
+    raw = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if not raw:
+        return None
+    parts = urlsplit(raw)
+    if parts.scheme in ("http", "https") and valid_host(parts.netloc) and not (parts.query or parts.fragment) and re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", parts.path):
+        return raw
+    return None
+
+
+def base_url(request):
+    """The absolute URL prefix put into /llms.txt and the api-catalog.
+
+    PUBLIC_BASE_URL wins. Otherwise the Host header is used only if it looks like a host name; a forged Host (markup, spaces, a path)
+    would otherwise be reflected into a document that agents read and may follow, so the answer is then "" and the links are relative.
+    """
+    configured = configured_base_url()
+    if configured is not None:
+        return configured
+    host = request.headers.get("host", "")
+    return f"{request.url.scheme}://{host}" if valid_host(host) else ""
+
+
+# ---- browser security headers ----
+
+# Sent on every response. With "strict-origin-when-cross-origin" a cross-origin request (the basemap tile server) still carries a
+# Referer holding this page's ORIGIN, which is what OpenStreetMap's tile policy asks for; the tile layer in web/app.js sets the same value.
+REFERRER_POLICY = "strict-origin-when-cross-origin"
+GIBS_ORIGIN = "https://gibs.earthdata.nasa.gov"
+GFW_TILE_ORIGIN = "https://tiles.globalforestwatch.org"
+_CSP_HOST_RE = re.compile(r"https://(?:\*\.)?[A-Za-z0-9.-]+(?::\d{1,5})?")
+
+
+def _tile_origin(template):
+    """The CSP source for a Leaflet tile URL template, or None. A {s} subdomain placeholder becomes a wildcard label."""
+    parts = urlsplit(template.replace("{s}", "wildcard"))
+    if parts.scheme != "https" or not parts.netloc:
+        return None
+    origin = f"https://{parts.netloc}".replace("wildcard.", "*.", 1)
+    return origin if _CSP_HOST_RE.fullmatch(origin) else None
+
+
+def page_csp():
+    """Content-Security-Policy of the drawing page (web/index.html), built per request from the current configuration.
+
+    script-src 'self':   all page code is in files of this server (web/app.js, vendor/leaflet*, overlays.js, batch.js), no inline script.
+    style-src 'unsafe-inline': the page has one inline <style> block and Leaflet writes style attributes; this is the only relaxation.
+    img-src:             this server, data: and blob: (Leaflet and download previews), NASA GIBS imagery, the configured basemap origin
+                         and, when enabled, the Global Forest Watch tile host. Nothing else can load an image.
+    connect-src 'self':  the page only calls this server's API.
+    frame-ancestors 'none', object-src 'none', base-uri 'self', form-action 'self': no embedding, no plugins, no base-tag or form hijack.
+    """
+    img = ["'self'", "data:", "blob:", GIBS_ORIGIN]
+    bm = basemap()
+    if bm:
+        origin = _tile_origin(bm[0])
+        if origin and origin not in img:
+            img.append(origin)
+    if gfw_allowed():
+        img.append(GFW_TILE_ORIGIN)
+    return "; ".join([
+        "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src " + " ".join(img), "connect-src 'self'",
+        "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'self'",
+    ])

@@ -172,7 +172,7 @@ To enable it, as the account owner:
 
 ### Deploy
 
-The repo has a `Dockerfile` for any container host. It uses a slim Python base and the manylinux wheels of rasterio and shapely (GDAL and GEOS come inside the wheels, no apt packages), runs as a non-root user (UID 1000), listens on `$PORT` (default 7860, the port Hugging Face Spaces expects), and has a healthcheck on `/health`. No secrets and no `.env` go into the image (`.dockerignore`), and `data/` is created empty. The MCP server is **not** in the image: it speaks stdio and runs on the caller's own machine, so shipping it would only add the `mcp` SDK. The image installs `requirements-docker.txt` (runtime only, no pytest).
+The repo has a `Dockerfile` for any container host. It uses a slim Python base pinned by patch tag and digest (`python:3.12.16-slim@sha256:...`, resolved from the Docker Hub registry API on 2026-12-13) and the manylinux wheels of rasterio and shapely (GDAL and GEOS come inside the wheels, no apt packages), runs as a non-root user (UID 1000), listens on `$PORT` (default 7860, the port Hugging Face Spaces expects), and has a healthcheck on `/health`. No secrets and no `.env` go into the image (`.dockerignore`), and `data/` is created empty. The MCP server is **not** in the image: it speaks stdio and runs on the caller's own machine, so shipping it would only add the `mcp` SDK. The image installs `requirements-docker.txt` (runtime only, no pytest): every direct and transitive dependency is pinned with hashes and installed with `--require-hashes`. `requirements-docker.in` holds the top-level pins and the `uv pip compile` command that regenerates the lock for Python 3.12; the pins are the versions the tests ran on. The app code in the image is owned by root and read-only for the app user, which can write only the tile cache; `LICENSE` and `DATA-LICENCES.md` are copied into the image.
 
     docker build -t deforestation-api .
     docker run --rm -p 7860:7860 deforestation-api
@@ -206,6 +206,10 @@ The image sets `PUBLIC_MODE=true` so a container starts with the switches below 
 
 The per-layer table is in the "Public mode" section of DATA-LICENCES.md.
 
+**Browser security.** Every response carries `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`; HTML responses add `X-Frame-Options: DENY`. The referrer policy is the same one the map's tile layer sets, so tile requests still carry an origin `Referer` as OpenStreetMap's tile policy asks. The drawing page also gets a Content-Security-Policy: scripts only from this server (all page code is in files, none inline), images from this server, `data:` and `blob:`, NASA GIBS, the configured basemap origin and, when enabled, the GFW tile host; the report page keeps its own stricter policy. Leaflet and Leaflet.draw are served from `web/vendor/` (see its README for versions, licences and checksums), so the page makes no request to a script CDN. The page builds all text with `textContent` and hands Leaflet DOM nodes, never strings, for tooltips, so a plot id from an uploaded file cannot inject markup (a test scans the page for HTML sinks). Manual check: upload a CSV whose id is `<img src=x onerror=alert(1)>`, hover the plot on the map and read the results table; you should see the text, and no alert.
+
+**Secret scanning.** `.gitleaks.toml` extends gitleaks' default rules and allowlists only the three fake token strings in `tests/test_public_mode.py` (path and string must both match); `gitleaks git .` runs clean.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | 7860 | Port the container listens on |
@@ -217,6 +221,7 @@ The per-layer table is in the "Public mode" section of DATA-LICENCES.md.
 | `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
 | `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
 | `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |
+| `PUBLIC_BASE_URL` | unset | Absolute URL of this server, for example `https://deforestation.example.org`, used for the links in `/llms.txt` and `/.well-known/api-catalog`. Unset: the `Host` header is used only if it looks like a host name, else the links are relative |
 | `TRUST_PROXY` | off | Set to `1` only when your own proxy sits in front, so limits see the real client IP instead of the proxy's. Read the next two rows before turning it on |
 | `TRUSTED_PROXY_HOPS` | 1 | How many proxies you run in front of the app. The client IP is the Nth entry of `X-Forwarded-For` counted from the RIGHT, because each proxy appends the address it saw and everything to the left is written by the caller. A header with fewer entries, or an entry that is not an IP address, falls back to the socket peer (so everyone behind the proxy shares one bucket: fail closed) |
 | `CLIENT_IP_HEADER` | unset | Optional name of a header your platform sets to the client IP and overwrites if a caller sends it (for example `Fly-Client-IP`). Used only with `TRUST_PROXY=1`, checked before `X-Forwarded-For`; an invalid value is ignored. Leave unset unless the platform documents that it replaces the header |
@@ -248,7 +253,7 @@ In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (d
 
 The API is built to be read by machines as well as people.
 
-The web page at `/` links to `/docs`, `/openapi.json` and `/llms.txt` under "Use it from code".
+The web page at `/` links to `/docs` (not in public mode), `/openapi.json` and `/llms.txt` under "Use it from code".
 
 - **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
 - **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.

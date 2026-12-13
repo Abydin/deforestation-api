@@ -60,3 +60,56 @@ def test_gitignore_covers_env_variants_keys_and_finder_files():
     for pattern in (".env", ".env.*", "*.pem", ".DS_Store"):
         assert pattern in ign, pattern
     assert "!.env.example" in ign
+
+
+# ---- gitleaks ----
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+import pytest  # noqa: E402
+
+GITLEAKS, GIT = shutil.which("gitleaks"), shutil.which("git")
+needs_gitleaks = pytest.mark.skipif(not (GITLEAKS and GIT), reason="gitleaks or git not installed")
+# Built from pieces at run time so no key-like literal sits in a tracked file (the repo scan would flag it).
+_Q = chr(34)
+
+
+def _assign(name, value):
+    return "    secrets = {" + _Q + name + _Q + ": " + _Q + value + _Q + "}\n"
+
+
+FAKE_LINE = _assign("FIRMS_MAP_KEY", "firms-" + "SECRET-" + "0001")
+OTHER_LINE = _assign("FIRMS_MAP_KEY", "k9Xq2LmB7v" + "Tz4WnR8sYd" + "3HjC6pFa1GuE")
+
+
+def _scan(cwd):
+    r = subprocess.run([GITLEAKS, "git", "--no-banner", "--redact", cwd], capture_output=True, text=True, timeout=120)
+    return r.returncode
+
+
+def _repo_with(tmp_path, files):
+    for rel, text in files.items():
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    shutil.copy(os.path.join(ROOT, ".gitleaks.toml"), tmp_path / ".gitleaks.toml")
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org"}
+    for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        subprocess.run([GIT, *cmd], cwd=tmp_path, env=env, check=True, capture_output=True)
+    return str(tmp_path)
+
+
+@needs_gitleaks
+def test_gitleaks_config_allows_only_the_fake_strings_in_that_one_file(tmp_path):
+    only_there = _repo_with(tmp_path / "a", {"tests/test_public_mode.py": "def t():\n" + FAKE_LINE})
+    assert _scan(only_there) == 0
+    elsewhere = _repo_with(tmp_path / "b", {"tests/test_other.py": "def t():\n" + FAKE_LINE})
+    assert _scan(elsewhere) == 1  # the same strings in another file are still reported
+    other_secret = _repo_with(tmp_path / "c", {"tests/test_public_mode.py": "def t():\n" + OTHER_LINE})
+    assert _scan(other_secret) == 1  # another secret in the allowlisted file is still reported
+
+
+@needs_gitleaks
+def test_gitleaks_is_clean_on_this_repository():
+    assert _scan(ROOT) == 0

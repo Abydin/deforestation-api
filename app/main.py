@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import batch, config, discovery, forest_typology, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, worldcover
 from .errors import ApiError, error_block
-from .publicmode import BodyLimit, DynamicCORS, PublicModeHeader
+from .publicmode import BodyLimit, DynamicCORS, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
 
 app = FastAPI(
@@ -33,6 +33,7 @@ app = FastAPI(
 app.add_middleware(BodyLimit)
 app.add_middleware(DynamicCORS)
 app.add_middleware(PublicModeHeader)
+app.add_middleware(SecurityHeaders)
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -628,13 +629,13 @@ async def map_layers():
 @app.get("/llms.txt", response_class=PlainTextResponse, tags=["meta"], summary="Plain-text description of this API for LLMs and agents")
 @app.get("/.well-known/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
 def llms_txt(request: Request):
-    return PlainTextResponse(discovery.render_llms_txt(str(request.base_url).rstrip("/")), media_type="text/plain; charset=utf-8")
+    return PlainTextResponse(discovery.render_llms_txt(config.base_url(request), docs=not config.public_mode()), media_type="text/plain; charset=utf-8")
 
 
 @app.get("/.well-known/api-catalog", include_in_schema=False)
 def api_catalog(request: Request):
     """RFC 9727 API catalog: points machines at the OpenAPI document and llms.txt."""
-    return JSONResponse(discovery.api_catalog(str(request.base_url).rstrip("/")), media_type="application/linkset+json")
+    return JSONResponse(discovery.api_catalog(config.base_url(request), docs=not config.public_mode()), media_type="application/linkset+json")
 
 
 # The drawing page. Mounted last so the API routes above win.

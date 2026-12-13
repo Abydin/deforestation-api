@@ -159,9 +159,10 @@ CHECK_RESPONSES = {
 }
 
 
-def render_llms_txt(base_url):
+def render_llms_txt(base_url, docs=True):
     """The /llms.txt body (llmstxt.org layout: H1, blockquote summary, sections of links)."""
     latest = hansen.LATEST_YEAR
+    docs_line = f"- [GET {base_url}/docs]({base_url}/docs): interactive docs.\n" if docs else ""
     return f"""# Global deforestation check API
 
 > Check a plot polygon anywhere between 60S and 80N for satellite-detected tree cover loss between two years, with an ESA WorldCover 2020 baseline, the EU JRC 2020 forest map (the EUDR reference map), a Natural Forests of the World 2020 plantation check, a Forest Typology v2 beta annual check (BETA), dataset-disagreement flags, and recent forest alerts and active fires. It measures tree cover loss, NOT legal deforestation, and is NOT enough on its own for EUDR or other due diligence. {REPO_NOTE}
@@ -187,8 +188,7 @@ def render_llms_txt(base_url):
 - [POST {base_url}/v1/dist-alerts]({base_url}/v1/dist-alerts): NASA DIST-ALERT, UNVERIFIED, needs a server Earthdata login.
 - [GET {base_url}/v1/overlays]({base_url}/v1/overlays): tile URLs, dataset versions and credit text for the web map layers (NASA GIBS satellite imagery, tree cover loss, forest alerts). For people building a map, not needed to check a plot.
 - [GET {base_url}/openapi.json]({base_url}/openapi.json): full OpenAPI schema with examples.
-- [GET {base_url}/docs]({base_url}/docs): interactive docs.
-- [GET {base_url}/.well-known/api-catalog]({base_url}/.well-known/api-catalog): RFC 9727 catalog.
+{docs_line}- [GET {base_url}/.well-known/api-catalog]({base_url}/.well-known/api-catalog): RFC 9727 catalog.
 - GET {base_url}/health: liveness.
 
 MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools `check_deforestation`, `check_many` (batch), `recent_alerts` and `coverage_info`. Setup is in the README section "Use from agents and LLMs".
@@ -210,14 +210,14 @@ Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). {
 """
 
 
-def api_catalog(base_url):
+def api_catalog(base_url, docs=True):
     """RFC 9727 linkset: where a machine finds the API description."""
     return {
         "linkset": [
             {
                 "anchor": base_url + "/v1/check",
                 "service-desc": [{"href": base_url + "/openapi.json", "type": "application/json"}],
-                "service-doc": [{"href": base_url + "/llms.txt", "type": "text/plain"}, {"href": base_url + "/docs", "type": "text/html"}],
+                "service-doc": [{"href": base_url + "/llms.txt", "type": "text/plain"}] + ([{"href": base_url + "/docs", "type": "text/html"}] if docs else []),
                 "status": [{"href": base_url + "/health", "type": "application/json"}],
             }
         ]
