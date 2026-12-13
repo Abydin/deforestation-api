@@ -11,6 +11,8 @@ services:
         value: "true"
       - key: PUBLIC_BASE_URL
         value: https://deforestation-api.onrender.com
+      # Verified 2026-12-13: with these two set, 14 requests with rotating forged X-Forwarded-For got 429 after 10 (the forged values
+      # were ignored) while a second client on another IP was unaffected; a forged CF-Connecting-IP was rejected with 403 at the edge.
       - key: TRUST_PROXY
         value: "1"
       - key: CLIENT_IP_HEADER
