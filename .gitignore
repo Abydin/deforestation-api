@@ -6,3 +6,4 @@ tiles/
 .env
 data/
 .venv-mcp/
+prodes_gt.json
