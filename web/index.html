@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Global deforestation check</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="vendor/leaflet-draw/leaflet.draw.css">
 <style>
   :root { --ink:#1d2b24; --muted:#5b6b62; --line:#d7ded9; --accent:#1f6b45; --bg:#f6f8f6; --warn:#8a3b12; }
   * { box-sizing: border-box; }
@@ -49,7 +49,7 @@
 <aside>
   <h1>Global deforestation check</h1>
   <p class="sub">Anywhere between 60&deg;S and 80&deg;N. Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
-  <p class="note"><b>Use it from code:</b> <a href="/docs" target="_blank" rel="noopener">API docs</a> &middot; <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a> &middot; <a href="/llms.txt" target="_blank" rel="noopener">For AI agents (llms.txt)</a></p>
+  <p class="note"><b>Use it from code:</b> <span id="docsitem"><a href="/docs" target="_blank" rel="noopener">API docs</a> &middot; </span><a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a> &middot; <a href="/llms.txt" target="_blank" rel="noopener">For AI agents (llms.txt)</a></p>
 
   <div class="row">
     <div><label for="from">From year</label><input id="from" type="number" min="2000" max="2024" value="2020"></div>
@@ -92,8 +92,8 @@
 <div id="map"></div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/leaflet-draw/leaflet.draw.js"></script>
 <script src="overlays.js"></script>
 <script src="batch.js"></script>
 <script>
@@ -117,6 +117,7 @@ function applyWebConfig(cfg) {
     $('map').style.background = '#e8ece6';
     $('layernote').textContent = 'No street basemap is configured on this server, so the map shows a plain background; your polygon and the overlays are still drawn.';
   }
+  if (cfg.docs === false) $('docsitem').hidden = true; /* the interactive docs load a CDN script, so public mode does not serve them */
   if (!cfg.layers.natural_forest) { $('nonfrow').hidden = true; $('nonf').checked = true; /* skip, so the request asks for no block */ }
   if (!cfg.layers.forest_typology) { $('noftyrow').hidden = true; $('nofty').checked = true; }
   if (cfg.public_mode) $('osmcredit').textContent = cfg.basemap && cfg.basemap.attribution ? 'Basemap: ' + cfg.basemap.attribution.replace(/<[^>]*>/g, '') + '.' : '';

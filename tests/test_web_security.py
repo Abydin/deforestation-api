@@ -60,3 +60,68 @@ def test_tooltip_node_sets_text_not_markup():
     assert out.returncode == 0, out.stderr
     r = json.loads(out.stdout)
     assert r["tag"] == "div" and r["textContent"] == "<img src=x onerror=alert(1)>" and r["numeric"] == "7" and r["empty"] == ""
+
+
+# ---- no third-party script or style at run time ----
+
+import hashlib  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.main import app  # noqa: E402
+
+client = TestClient(app)
+VENDOR = os.path.join(WEB, "vendor")
+
+
+def _external_refs(html):
+    return re.findall(r"""<(?:script|link|img|iframe|source)\b[^>]*?\b(?:src|href)\s*=\s*["'](?:https?:)?//[^"']+""", html, re.I)
+
+
+def test_page_loads_no_third_party_script_or_stylesheet():
+    page = client.get("/")
+    assert page.status_code == 200
+    assert _external_refs(page.text) == []
+    assert "unpkg.com" not in page.text and "jsdelivr" not in page.text
+
+
+def test_every_local_script_and_stylesheet_the_page_names_is_served():
+    page = client.get("/").text
+    refs = re.findall(r"""<script[^>]*\bsrc="([^"]+)"|<link[^>]*\bhref="([^"]+\.css)"[^>]*>""", page)
+    paths = [a or b for a, b in refs]
+    assert "vendor/leaflet/leaflet.js" in paths and "vendor/leaflet-draw/leaflet.draw.js" in paths and len(paths) == 6
+    for path in paths:
+        r = client.get("/" + path)
+        assert r.status_code == 200 and len(r.content) > 100, path
+    assert client.get("/vendor/leaflet/images/layers.png").status_code == 200
+    assert client.get("/vendor/leaflet-draw/images/spritesheet.png").status_code == 200  # named by leaflet.draw.css
+
+
+def test_vendored_files_match_the_recorded_checksums_and_ship_their_licences():
+    lines = open(os.path.join(VENDOR, "SHA256SUMS")).read().strip().splitlines()
+    assert len(lines) == 12
+    for line in lines:
+        digest, name = line.split("  ", 1)
+        assert hashlib.sha256(open(os.path.join(VENDOR, name), "rb").read()).hexdigest() == digest, name
+    assert "BSD 2-Clause" in open(os.path.join(VENDOR, "leaflet", "LICENSE")).read()
+    assert "MIT License" in open(os.path.join(VENDOR, "leaflet-draw", "LICENSE")).read()
+    assert "Leaflet 1.9.4" in open(os.path.join(VENDOR, "leaflet", "leaflet.js")).read(200)
+    assert "Leaflet.draw 1.0.4" in open(os.path.join(VENDOR, "leaflet-draw", "leaflet.draw.js")).read(200)
+
+
+def test_interactive_docs_are_off_in_public_mode_and_openapi_stays(monkeypatch):
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    assert client.get("/docs").status_code == 404 and client.get("/redoc").status_code == 404
+    assert client.get("/openapi.json").status_code == 200
+    assert client.get("/v1/web-config").json()["docs"] is False
+
+
+def test_interactive_docs_still_work_locally(monkeypatch):
+    monkeypatch.delenv("PUBLIC_MODE", raising=False)
+    assert client.get("/docs").status_code == 200 and "swagger" in client.get("/docs").text.lower()
+    assert client.get("/redoc").status_code == 200
+    assert client.get("/v1/web-config").json()["docs"] is True
+
+
+def test_page_hides_the_docs_link_when_the_server_says_so():
+    assert "cfg.docs === false" in INDEX and "docsitem" in INDEX

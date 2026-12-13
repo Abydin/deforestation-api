@@ -6,6 +6,7 @@ from typing import List, Literal, Optional
 from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -23,6 +24,8 @@ app = FastAPI(
     description=discovery.OPENAPI_DESCRIPTION,
     license_info={"name": "MIT", "identifier": "MIT"},
     openapi_tags=discovery.OPENAPI_TAGS,
+    docs_url=None,  # /docs and /redoc are routes of our own below: FastAPI's load their scripts from jsdelivr
+    redoc_url=None,
 )
 
 # Read-only API with no cookies or credentials. Locally any origin may call it; with PUBLIC_MODE on, no origin may unless
@@ -220,6 +223,24 @@ async def dist_alerts(req: DistRequest):
     geom = parse_geometry(req.geometry)
     res = await _upstream(nasa.dist_alerts, geom, req.days)
     return {**{k: (round(v, 3) if isinstance(v, float) else v) for k, v in res.items()}, "method": DIST_NOTE}
+
+
+def _interactive_docs_off():
+    """The Swagger and ReDoc pages load scripts from a public CDN, so they are not served in public mode (/openapi.json stays)."""
+    if config.public_mode():
+        raise ApiError(404, "not_found", "the interactive docs are off in public mode; the OpenAPI document is at /openapi.json")
+
+
+@app.get("/docs", include_in_schema=False)
+def swagger_docs():
+    _interactive_docs_off()
+    return get_swagger_ui_html(openapi_url=app.openapi_url, title=f"{app.title} - Swagger UI")
+
+
+@app.get("/redoc", include_in_schema=False)
+def redoc_docs():
+    _interactive_docs_off()
+    return get_redoc_html(openapi_url=app.openapi_url, title=f"{app.title} - ReDoc")
 
 
 @app.get("/health", tags=["meta"], summary="Liveness check")

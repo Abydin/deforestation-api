@@ -85,4 +85,5 @@ def web_config():
         "basemap": {"url": bm[0], "attribution": bm[1]} if bm else None,
         "layers": {"natural_forest": natural_forest.enabled(), "forest_typology": forest_typology.enabled()},
         "max_side_deg": max_side_deg(),
+        "docs": not public_mode(),
     }
