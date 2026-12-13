@@ -2,9 +2,9 @@
 
 Give it a plot polygon anywhere between 60S and 80N and two years. One call to `/v1/check` returns the tree cover at the first year, the tree cover lost between the years and loss by year, an ESA WorldCover 2020 baseline, the EU JRC 2020 forest map (the EUDR reference map) a Natural Forests of the World 2020 plantation check and a Forest Typology (ForTy) v2 beta annual check next to it, a flag when the two datasets disagree, and recent activity for the same polygon: forest alerts (GFW integrated alerts, RADD, or DIST-ALERT as the last resort) and active fires.
 
-> **Licence notice: Natural Forests of the World 2020 layer.** Its licence terms are **unresolved** (the authors' README says both "research and non-commercial use" and CC-BY). It is on by default for local use. **Public hosting needs the licence clarified with the authors first**; until then run public instances with `NATURAL_FOREST_ENABLED=false`. Details and the exact wording: [DATA-LICENCES.md](DATA-LICENCES.md).
+> **Licence notice: Natural Forests of the World 2020 layer.** Its licence terms are **unresolved** (the authors' README says both "research and non-commercial use" and CC-BY). It is on by default for local use. **Public hosting needs the licence clarified with the authors first**; until then run public instances with `PUBLIC_MODE=true` (or `NATURAL_FOREST_ENABLED=false`). Details and the exact wording: [DATA-LICENCES.md](DATA-LICENCES.md).
 
-> **Licence and status notice: Forest Typology (ForTy) v2 beta layer.** It is a **BETA**, no accuracy statement is published for the annual series, and its licence is **UNVERIFIED at source** (Google says only "open license"; the only licence text is a third-party mirror's metadata). It is on by default for local use. **Before public hosting, verify the licence with the producer**, or run with `FOREST_TYPOLOGY_ENABLED=false`. Details: [DATA-LICENCES.md](DATA-LICENCES.md).
+> **Licence and status notice: Forest Typology (ForTy) v2 beta layer.** It is a **BETA**, no accuracy statement is published for the annual series, and its licence is **UNVERIFIED at source** (Google says only "open license"; the only licence text is a third-party mirror's metadata). It is on by default for local use. **Before public hosting, verify the licence with the producer**, or run with `PUBLIC_MODE=true` (or `FOREST_TYPOLOGY_ENABLED=false`). Details: [DATA-LICENCES.md](DATA-LICENCES.md).
 
 There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart, and which alert source answered and how fresh it is).
 
@@ -170,15 +170,58 @@ To enable it, as the account owner:
 1. Log in at https://urs.earthdata.nasa.gov, open Generate Token, and export it before starting the server: `export EARTHDATA_TOKEN=...`. Or add a line `machine urs.earthdata.nasa.gov login <username> password <password>` to `~/.netrc` and `chmod 600 ~/.netrc`.
 2. Call the endpoint on a plot you know and compare against the GFW map before trusting it.
 
+### Deploy
+
+The repo has a `Dockerfile` for any container host. It uses a slim Python base and the manylinux wheels of rasterio and shapely (GDAL and GEOS come inside the wheels, no apt packages), runs as a non-root user (UID 1000), listens on `$PORT` (default 7860, the port Hugging Face Spaces expects), and has a healthcheck on `/health`. No secrets and no `.env` go into the image (`.dockerignore`), and `data/` is created empty. The MCP server is **not** in the image: it speaks stdio and runs on the caller's own machine, so shipping it would only add the `mcp` SDK. The image installs `requirements-docker.txt` (runtime only, no pytest).
+
+    docker build -t deforestation-api .
+    docker run --rm -p 7860:7860 deforestation-api
+    # optional server-side keys, passed at run time and never echoed by the API:
+    docker run --rm -p 7860:7860 -e FIRMS_MAP_KEY=... -e EARTHDATA_TOKEN=... deforestation-api
+
+The image sets `PUBLIC_MODE=true` so a container is safe by default. Pass `-e PUBLIC_MODE=false` for a private copy that behaves like a local run. The Dockerfile has not been built by me yet (no Docker daemon was running when it was written); the same requirements were checked in a clean virtualenv by running the app from a copy holding only `app/` and `web/`.
+
+**Public mode.** `PUBLIC_MODE=true` (default off outside the image):
+
+- The Natural Forests and Forest Typology layers are forced off whatever the request or `NATURAL_FOREST_ENABLED` / `FOREST_TYPOLOGY_ENABLED` say. Their blocks come back `available: false` with the reason "disabled in public mode until licence terms are confirmed, see DATA-LICENCES.md", nothing is read for them, and the web page hides their checkboxes.
+- The web page sends no tile request to `tile.openstreetmap.org`. The basemap comes from `/v1/web-config`: nothing in public mode unless you set `BASEMAP_URL`, in which case the plain background is replaced by that layer. With no basemap the page shows a plain background plus the drawn polygon and the overlays. **You must pick a tile provider whose terms allow your traffic and put its required credit in `BASEMAP_ATTRIBUTION`**; this project does not choose one for you. The satellite and tree cover loss overlays still load from NASA GIBS and Global Forest Watch tiles; check their terms for your traffic too.
+- Stricter defaults (each can be overridden): 10 requests per minute per client, polygon sides at most 0.25 degree, 10 plots per batch, request body at most 262144 bytes (413 above that). The 429 and 503 messages say that a check takes about 5 to 20 seconds on a cold start and that the server runs only a few at once.
+- CORS: no origin is allowed unless `CORS_ORIGINS` lists it. (Outside public mode the default stays `*`.)
+- Every response carries `X-Public-Mode: 1`.
+- FIRMS and Earthdata tokens are optional and read only on the server; no endpoint returns them.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | 7860 | Port the container listens on |
+| `PUBLIC_MODE` | `true` in the image, off otherwise | The public switch above |
+| `BASEMAP_URL` | none in public mode, OpenStreetMap otherwise | Leaflet tile URL template, for example `https://tiles.example.org/{z}/{x}/{y}.png` |
+| `BASEMAP_ATTRIBUTION` | empty | Credit text for that provider (shown on the map; HTML is allowed, so only set it yourself) |
+| `CORS_ORIGINS` | none in public mode, `*` otherwise | Comma separated allowed origins |
+| `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per 5 plots |
+| `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
+| `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
+| `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |
+| `TRUST_PROXY` | off | Set to `1` behind a proxy or tunnel you control, so limits see the real client IP (otherwise every caller shares the proxy's IP) |
+| `FIRMS_MAP_KEY` | unset | Optional, NASA FIRMS fires |
+| `EARTHDATA_TOKEN` | unset | Optional, DIST-ALERT last-resort alerts |
+| `GFW_API_KEY` | unset | Not read by this version: the GFW sources used here need no key, so setting it does nothing |
+| `HANSEN_CACHE_MAX_MB` | 4096 | Cap on the local tile cache; `HANSEN_AUTOCACHE=0` turns the cache off |
+
+**Slower first reads.** The image ships no tiles. The first request for an area reads Hansen over HTTP (about 20 s measured on a 2 km plot, see Speed above) and queues a background download to `/app/data/hansen`; later requests for that area are fast until the container is replaced. On a host with little disk, set `HANSEN_AUTOCACHE=0` or a small `HANSEN_CACHE_MAX_MB`. Run one worker only: the rate limit and concurrency cap are in memory.
+
+**Hugging Face Spaces.** Create a Docker Space and push this repo; the Space variables are the table above, and the keys go in as Secrets. The disk is ephemeral (about 50 GB), so the tile cache does not persist across restarts and every restart is a cold start again. The free tier may put a Space to sleep after about 48 hours idle and the first request then waits for a restart. **Whether the free tier offers Docker Spaces today is UNVERIFIED**: I did not check Hugging Face's current plans, so confirm before relying on it. Spaces sits behind a proxy, so set `TRUST_PROXY=1`.
+
+**Home Mac behind a tunnel.** Tailscale Funnel has bandwidth limits that are not published, so it is not a fit for heavy traffic. Exposing a personal Mac to the internet has security implications: run the container as a non-admin user, keep `PUBLIC_MODE=true`, do not mount your home folder or `.env` into it, set `TRUST_PROXY=1` only behind the tunnel, and keep the machine updated. This is a how-to note, not a security guarantee.
+
 ### Hosting notes
 
-- **Map tiles.** The drawing page loads street tiles from `tile.openstreetmap.org`. OpenStreetMap's tile policy allows that for light use only: the browser sends its own User-Agent and a Referer (the page sets `referrerPolicy` on the tile layer to keep it), the attribution is shown on the map, nothing is prefetched or bulk downloaded, and the server may block heavy use without notice. **A public deployment should use a different tile provider (a hosted one under its own terms, or self-hosted tiles) or accept the risk of being blocked.** A copy of the page opened from a `file:` address sends no Referer, which does not meet that policy; serve it over http or https.
+- **Map tiles.** The drawing page loads street tiles from `tile.openstreetmap.org`. OpenStreetMap's tile policy allows that for light use only: the browser sends its own User-Agent and a Referer (the page sets `referrerPolicy` on the tile layer to keep it), the attribution is shown on the map, nothing is prefetched or bulk downloaded, and the server may block heavy use without notice. **A public deployment should use a different tile provider (a hosted one under its own terms, or self-hosted tiles) or accept the risk of being blocked.** With `PUBLIC_MODE=true` the page does not call OpenStreetMap at all; set `BASEMAP_URL` and `BASEMAP_ATTRIBUTION` for your provider. A copy of the page opened from a `file:` address sends no Referer, which does not meet that policy; serve it over http or https.
 - **Data layers with open licence questions.** Set `NATURAL_FOREST_ENABLED=false` (licence unresolved) and `FOREST_TYPOLOGY_ENABLED=false` (licence unverified at source, and a beta) on any public instance until the producers have confirmed the terms. See DATA-LICENCES.md.
 - **GFW tiles.** The page and the alert code read `tiles.globalforestwatch.org`, which states no usage terms that I could find. That dependency is an unspecified-terms risk; prefer primary sources if traffic grows.
 
 ### Public API guards
 
-In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (default 30 per IP), `MAX_CONCURRENT` (4 running analyses, extra requests get 503), `REQUEST_TIMEOUT_S` (120, then 504), `RECENT_TIMEOUT_S` (60, then recent_activity is marked unavailable, the check still returns), `TRUST_PROXY=1` to read the client IP from `X-Forwarded-For` (only behind a proxy you control), `CORS_ORIGINS` (default `*`). Run a single worker, or put a shared limiter in front, if you need global limits.
+In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (default 30 per IP), `MAX_CONCURRENT` (4 running analyses, extra requests get 503), `REQUEST_TIMEOUT_S` (120, then 504), `RECENT_TIMEOUT_S` (60, then recent_activity is marked unavailable, the check still returns), `TRUST_PROXY=1` to read the client IP from `X-Forwarded-For` (only behind a proxy you control), `CORS_ORIGINS` (default `*`, none in public mode), and the public-mode switches in Deploy above. Run a single worker, or put a shared limiter in front, if you need global limits.
 
 ## Use from agents and LLMs
 
