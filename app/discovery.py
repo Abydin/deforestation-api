@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from . import batch, forest_typology, hansen, jrc, limits, nasa, natural_forest, worldcover
 from .errors import ERROR_CODES
 
-REPO_NOTE = "Open source, MIT licence."
+REPO_NOTE = "Open source, AGPL-3.0 licence: https://github.com/Abydin/deforestation-api"
 
 EXAMPLE_POLYGON = {
     "type": "Polygon",

@@ -1,6 +1,6 @@
 # Data licences and attribution
 
-The code is MIT (see LICENSE). The data it reads is not covered by that licence. Each dataset keeps its own terms.
+The code is AGPL-3.0-only (see LICENSE). The data it reads is not covered by that licence. Each dataset keeps its own terms.
 Checked on 2026-12-12 against the official pages named below. "Verified" means I read the text on the cited page or in the provider's own metadata that day. "Not verified" means the page could not be read or I did not check, so treat it as a to-do before commercial use. This is not legal advice.
 
 ## Terms research of 2026-12-13
@@ -92,7 +92,7 @@ Public mode is a set of defaults, not a legal opinion: ON means "not known to be
 ## INPE PRODES (not used by the product)
 
 - Licence: CC BY-SA 4.0, per INPE's TerraBrasilis citations and use licence page (per the 2026-12-13 research; I did not read it myself).
-- **The product does not use PRODES.** It appears only in an offline validation script outside this repository. An untracked `prodes_gt.json` (a few dozen numbers derived from PRODES for that validation) sits in the working directory; it is listed in `.gitignore` so it is never committed, because PRODES-derived data does not belong in an MIT repository. Do not bundle PRODES data in this MIT repository: ShareAlike would pull the bundled data under CC BY-SA 4.0 terms.
+- **The product does not use PRODES.** It appears only in an offline validation script outside this repository. An untracked `prodes_gt.json` (a few dozen numbers derived from PRODES for that validation) sits in the working directory; it is listed in `.gitignore` so it is never committed, because PRODES-derived data does not belong in this repository. Do not bundle PRODES data in this repository: ShareAlike would pull the bundled data under CC BY-SA 4.0 terms.
 - If PRODES is ever used: read it live, credit INPE, state the changes made, and repeat INPE's disclaimer that PRODES carries no legality analysis (it maps clear-cut area, not whether the clearing was legal).
 
 ## Copernicus Sentinel data (inside WorldCover and DIST-ALERT)

@@ -344,4 +344,10 @@ What the numbers say, and what they do not:
 - Vendored browser libraries (`web/vendor/`): Leaflet 1.9.4 (BSD-2-Clause), Leaflet.draw 1.0.4 (MIT), MapLibre GL JS 5.24.1 (BSD-3-Clause), @maplibre/maplibre-gl-leaflet 0.1.4 (ISC).
 - Satellite imagery on the drawing page: NASA Global Imagery Browse Services (GIBS), "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." NASA does not endorse this project. Overlay tiles of tree cover loss and alerts come from Global Forest Watch (CC BY 4.0, credits above).
 
-`DATA-LICENCES.md` says exactly which licence statements I read on the official pages and which I could not verify (NASA's own data-use pages were unreachable). Code: MIT, see `LICENSE`.
+`DATA-LICENCES.md` says exactly which licence statements I read on the official pages and which I could not verify (NASA's own data-use pages were unreachable). Code: AGPL-3.0-only, see `LICENSE`.
+
+## Licence and contributing
+
+The code is AGPL-3.0-only (`LICENSE`), Copyright (c) 2026 Abideen Ayinde. Calling the hosted API is free. You can read, run, self-host and change the code. If you run a modified version as a network service, the AGPL requires you to offer your users the source of your changes under the same licence. The datasets keep their own licences (`DATA-LICENCES.md`).
+
+Improvements are welcome: bug reports, ground-truth checks in regions I have not tested, and pull requests. See `CONTRIBUTING.md`.

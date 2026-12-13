@@ -20,7 +20,7 @@ RUN pip install --require-hashes --no-deps -r requirements-docker.txt
 # The code is owned by root and read-only for the app user, which can write only the tile cache below.
 COPY app ./app
 COPY web ./web
-# The MIT notice and the data attributions ship with the image.
+# The AGPL-3.0 licence text and the data attributions ship with the image.
 COPY LICENSE DATA-LICENCES.md ./
 # Empty, writable tile cache. Nothing is baked in: tiles are fetched on first use and lost with the container.
 RUN mkdir -p /app/data/hansen && chown -R app:app /app/data
