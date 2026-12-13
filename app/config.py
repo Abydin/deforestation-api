@@ -13,8 +13,10 @@ behaves as before. Everything is read on each call
 (not at import) so tests and operators see the current environment; the few import-time constants built from it are only
 documentation text.
 """
+import html
 import os
 import re
+from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 _TRUE = ("1", "true", "yes", "on")
@@ -107,6 +109,49 @@ OPENFREEMAP_ATTRIBUTION = (
 )
 
 
+class _AttributionCleaner(HTMLParser):
+    """Cuts operator text down to what the map's credit line may hold: plain text and <a href="http(s)://..."> links.
+
+    Everything else is dropped (tags, every attribute but href, script and style content) and all text is re-escaped, so the
+    result is safe to hand to Leaflet and MapLibre, which write the credit into the page as HTML. Each link is emitted as
+    <a href="..." rel="noopener noreferrer"> whatever rel the operator wrote.
+    """
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.open_link, self.skip = [], False, 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skip += 1
+        elif tag == "a" and not self.open_link:
+            href = dict(attrs).get("href") or ""
+            parts = urlsplit(href.strip())
+            if parts.scheme in ("http", "https") and parts.netloc and not any(c.isspace() or ord(c) < 32 for c in href.strip()):
+                self.out.append(f'<a href="{html.escape(href.strip(), quote=True)}" rel="noopener noreferrer">')
+                self.open_link = True
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style") and self.skip:
+            self.skip -= 1
+        elif tag == "a" and self.open_link:
+            self.out.append("</a>")
+            self.open_link = False
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(html.escape(data, quote=False))
+
+
+def sanitize_attribution(raw):
+    """BASEMAP_ATTRIBUTION is operator supplied but is rendered as HTML by the map, so it is reduced to text and http(s) links
+    (see _AttributionCleaner). The built-in OpenFreeMap and OpenStreetMap credits are constants of this file and are not passed through here."""
+    cleaner = _AttributionCleaner()
+    cleaner.feed(raw or "")
+    cleaner.close()
+    return "".join(cleaner.out + (["</a>"] if cleaner.open_link else [])).strip()
+
+
 def basemap_type():
     """"vector" when the page draws the OpenFreeMap style through MapLibre (public mode, no BASEMAP_URL), else "raster" (a Leaflet tile URL)."""
     if os.environ.get("BASEMAP_URL", "").strip():
@@ -122,7 +167,7 @@ def basemap():
     """
     url = os.environ.get("BASEMAP_URL", "").strip()
     if url:
-        return url, os.environ.get("BASEMAP_ATTRIBUTION", "").strip()
+        return url, sanitize_attribution(os.environ.get("BASEMAP_ATTRIBUTION", ""))
     if public_mode():
         return OPENFREEMAP_STYLE, OPENFREEMAP_ATTRIBUTION
     return (

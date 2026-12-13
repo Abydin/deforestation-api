@@ -198,7 +198,7 @@ The per-layer table is in the "Public mode" section of DATA-LICENCES.md.
 | `PORT` | 7860 | Port the container listens on |
 | `PUBLIC_MODE` | `true` in the image, off otherwise | The public switch above |
 | `BASEMAP_URL` | OpenFreeMap vector style in public mode, OpenStreetMap otherwise | Leaflet raster tile URL template, for example `https://tiles.example.org/{z}/{x}/{y}.png`; overrides either default |
-| `BASEMAP_ATTRIBUTION` | empty | Credit text for that provider (shown on the map; HTML is allowed, so only set it yourself) |
+| `BASEMAP_ATTRIBUTION` | empty | Credit text for that provider, shown on the map. The map writes it into the page as HTML, so the server cuts it down first: plain text and `<a href="https://...">` links only (http or https; every other tag, every attribute but `href`, script and style content are dropped, and `rel="noopener noreferrer"` is set on each link). The built-in OpenFreeMap and OpenStreetMap credits keep their links |
 | `CORS_ORIGINS` | none in public mode, `*` otherwise | Comma separated allowed origins |
 | `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per plot (capped at this limit) |
 | `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |

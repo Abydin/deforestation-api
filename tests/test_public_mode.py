@@ -357,3 +357,41 @@ def test_jrc_stays_on_in_public_mode(public, monkeypatch):
     monkeypatch.setattr(hansen, "read_window", fake_read)
     j = check().json()
     assert "jrc_gfc2020" in j  # on by default, unlike the layers with unresolved terms
+
+
+# ---- BASEMAP_ATTRIBUTION is operator text rendered as HTML by the map: it is cut down to a strict allowlist ----
+
+HOSTILE = (
+    '<img src=x onerror=alert(1)><script>alert(2)</script>Tiles by <b>Ex</b> '
+    '<a href="javascript:alert(3)" onclick="alert(4)" target="_blank">bad</a> '
+    '<a href="  JaVaScRiPt:alert(5)">bad2</a> <a href="data:text/html,x">bad3</a> '
+    '<a href="https://example.org/c?a=1&b=2" onmouseover="alert(6)" rel="opener" style="x">good</a> <a href=//evil.test>rel</a>'
+)
+
+
+def test_operator_attribution_is_sanitised_to_links_and_text(monkeypatch):
+    monkeypatch.setenv("BASEMAP_URL", "https://tiles.example.org/{z}/{x}/{y}.png")
+    monkeypatch.setenv("BASEMAP_ATTRIBUTION", HOSTILE)
+    out = client.get("/v1/web-config").json()["basemap"]["attribution"]
+    low = out.lower()
+    for bad in ("<img", "<script", "<b>", "onerror", "onclick", "onmouseover", "javascript:", "data:", "style=", "target=", "//evil", 'rel="opener"'):
+        assert bad not in low, (bad, out)
+    assert '<a href="https://example.org/c?a=1&amp;b=2" rel="noopener noreferrer">good</a>' in out
+    assert "Tiles by" in out and "Ex" in out and "alert(2)" not in out  # plain text stays, script contents are dropped
+    assert out.count("<a ") == out.count("</a>") == 1  # the one safe link, balanced
+    import re
+    assert set(re.findall(r"</?([a-z]+)", out)) == {"a"}
+
+
+def test_plain_and_entity_attribution_stay_readable(monkeypatch):
+    monkeypatch.setenv("BASEMAP_URL", "https://tiles.example.org/{z}/{x}/{y}.png")
+    monkeypatch.setenv("BASEMAP_ATTRIBUTION", "Tiles &copy; Example & <Partners>")
+    assert config.basemap()[1] == "Tiles © Example &amp;"
+
+
+def test_builtin_attributions_are_trusted_constants_and_keep_their_links(monkeypatch):
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    out = client.get("/v1/web-config").json()["basemap"]["attribution"]
+    assert out == config.OPENFREEMAP_ATTRIBUTION and out.count("<a ") == 3 and 'href="https://openfreemap.org"' in out
+    monkeypatch.delenv("PUBLIC_MODE")
+    assert 'href="https://www.openstreetmap.org/copyright"' in client.get("/v1/web-config").json()["basemap"]["attribution"]
