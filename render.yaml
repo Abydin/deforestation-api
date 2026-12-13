@@ -11,5 +11,8 @@ services:
         value: "true"
       - key: PUBLIC_BASE_URL
         value: https://deforestation-api.onrender.com
+      - key: TRUST_PROXY
+        value: "1"
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
       # Optional keys: add them in the Render dashboard as secrets, never in this file.
-      # TRUST_PROXY is left off on purpose until the hop count is verified (see README).
