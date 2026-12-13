@@ -86,11 +86,18 @@ def test_web_config_hides_the_layer_checkboxes_in_public_mode(public):
 
 # ---- (b) basemap ----
 
-def test_public_mode_has_no_basemap_until_configured(public, monkeypatch):
-    assert client.get("/v1/web-config").json()["basemap"] is None
+def test_public_mode_uses_the_openfreemap_vector_basemap_until_configured(public, monkeypatch):
+    bm = client.get("/v1/web-config").json()["basemap"]
+    assert bm == {"url": "https://tiles.openfreemap.org/styles/positron", "attribution": config.OPENFREEMAP_ATTRIBUTION, "type": "vector"}
+    assert "OpenFreeMap" in bm["attribution"] and "OpenMapTiles" in bm["attribution"] and "OpenStreetMap" in bm["attribution"]
     monkeypatch.setenv("BASEMAP_URL", "https://tiles.example.org/{z}/{x}/{y}.png")
     monkeypatch.setenv("BASEMAP_ATTRIBUTION", "Tiles by Example")
-    assert client.get("/v1/web-config").json()["basemap"] == {"url": "https://tiles.example.org/{z}/{x}/{y}.png", "attribution": "Tiles by Example"}
+    assert client.get("/v1/web-config").json()["basemap"] == {"url": "https://tiles.example.org/{z}/{x}/{y}.png", "attribution": "Tiles by Example", "type": "raster"}
+
+
+def test_local_mode_keeps_the_osm_raster_basemap():
+    bm = client.get("/v1/web-config").json()["basemap"]
+    assert bm["url"] == "https://tile.openstreetmap.org/{z}/{x}/{y}.png" and bm["type"] == "raster"
 
 
 def test_basemap_url_also_overrides_the_local_default(monkeypatch):
@@ -100,10 +107,19 @@ def test_basemap_url_also_overrides_the_local_default(monkeypatch):
 
 def test_page_never_hardcodes_osm_and_waits_for_the_server_config():
     html = page_source()
-    assert "tile.openstreetmap.org" not in html  # the only OSM URL lives server side, in config.basemap()
+    assert "tile.openstreetmap.org" not in html and "tiles.openfreemap.org" not in html  # basemap URLs live server side, in config.basemap()
     assert "/v1/web-config" in html and "cfg.basemap && cfg.basemap.url" in html
     assert html.index("cfg.basemap && cfg.basemap.url") < html.index("L.tileLayer(cfg.basemap.url")
     assert "L.tileLayer(" not in html.split("function applyWebConfig")[0]  # no layer is built before the config answer
+    assert "L.maplibreGL(" not in html.split("function applyWebConfig")[0].split("function vectorStreetLayer")[0]
+
+
+def test_page_falls_back_to_a_plain_background_when_webgl_or_the_style_fails():
+    html = page_source()
+    assert "webglAvailable()" in html and html.index("webglAvailable()) throw") < html.index("street.addTo(map)")  # checked before any layer is added
+    assert "catch (e)" in html.split("cfg.basemap.type === 'vector'")[1].split("} else {")[0]  # no WebGL: the constructor throws
+    assert "gl.on('error'" in html and "plainBackground(" in html  # style fetch failure before first load drops the layer
+    assert "cfg.basemap.type === 'vector'" in html and "L.tileLayer(cfg.basemap.url" in html  # raster path kept for OSM and BASEMAP_URL
 
 
 # ---- (c) limits ----

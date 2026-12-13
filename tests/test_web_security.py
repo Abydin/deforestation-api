@@ -91,7 +91,7 @@ def test_every_local_script_and_stylesheet_the_page_names_is_served():
     page = client.get("/").text
     refs = re.findall(r"""<script[^>]*\bsrc="([^"]+)"|<link[^>]*\bhref="([^"]+\.css)"[^>]*>""", page)
     paths = [a or b for a, b in refs]
-    assert "vendor/leaflet/leaflet.js" in paths and "vendor/leaflet-draw/leaflet.draw.js" in paths and len(paths) == 7
+    assert "vendor/leaflet/leaflet.js" in paths and "vendor/leaflet-draw/leaflet.draw.js" in paths and len(paths) == 10
     for path in paths:
         r = client.get("/" + path)
         assert r.status_code == 200 and len(r.content) > 100, path
@@ -101,7 +101,7 @@ def test_every_local_script_and_stylesheet_the_page_names_is_served():
 
 def test_vendored_files_match_the_recorded_checksums_and_ship_their_licences():
     lines = open(os.path.join(VENDOR, "SHA256SUMS")).read().strip().splitlines()
-    assert len(lines) == 12
+    assert len(lines) == 17
     for line in lines:
         digest, name = line.split("  ", 1)
         assert hashlib.sha256(open(os.path.join(VENDOR, name), "rb").read()).hexdigest() == digest, name
@@ -109,6 +109,25 @@ def test_vendored_files_match_the_recorded_checksums_and_ship_their_licences():
     assert "MIT License" in open(os.path.join(VENDOR, "leaflet-draw", "LICENSE")).read()
     assert "Leaflet 1.9.4" in open(os.path.join(VENDOR, "leaflet", "leaflet.js")).read(200)
     assert "Leaflet.draw 1.0.4" in open(os.path.join(VENDOR, "leaflet-draw", "leaflet.draw.js")).read(200)
+    assert "MapLibre contributors" in open(os.path.join(VENDOR, "maplibre-gl", "LICENSE")).read()
+    assert "3-Clause BSD" in open(os.path.join(VENDOR, "maplibre-gl", "maplibre-gl.js")).read(300)
+    assert "v5.24.1" in open(os.path.join(VENDOR, "maplibre-gl", "maplibre-gl.js")).read(400)
+    assert "Permission to use, copy, modify, and/or distribute" in open(os.path.join(VENDOR, "maplibre-gl-leaflet", "LICENSE")).read()  # ISC text
+
+
+def test_every_vendored_file_is_listed_in_the_checksum_file():
+    listed = {line.split("  ", 1)[1] for line in open(os.path.join(VENDOR, "SHA256SUMS")).read().strip().splitlines()}
+    on_disk = {os.path.relpath(os.path.join(d, f), VENDOR) for d, _, fs in os.walk(VENDOR) for f in fs} - {"README.md", "SHA256SUMS"}
+    # leaflet and leaflet-draw LICENSE files were never listed; the MapLibre pair is listed in full
+    assert {n for n in on_disk if n.startswith("maplibre")} <= listed
+    assert {n for n in listed} <= on_disk
+
+
+def test_maplibre_needs_no_eval_or_inline_script_and_ships_only_the_files_used():
+    js = open(os.path.join(VENDOR, "maplibre-gl", "maplibre-gl.js")).read()
+    assert "new Function(" not in js and "eval(" not in js.replace("evaluate(", "").replace("Eval(", "")
+    assert sorted(os.listdir(os.path.join(VENDOR, "maplibre-gl"))) == ["LICENSE", "maplibre-gl.css", "maplibre-gl.js"]
+    assert sorted(os.listdir(os.path.join(VENDOR, "maplibre-gl-leaflet"))) == ["LICENSE", "leaflet-maplibre-gl.js"]
 
 
 def test_interactive_docs_are_off_in_public_mode_and_openapi_stays(monkeypatch):

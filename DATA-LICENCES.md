@@ -23,7 +23,8 @@ What each layer does on an instance anyone can reach. "Off" layers cannot be swi
 | NASA FIRMS fires (`/v1/fires`, recent activity) | OFF | uses the operator's own `FIRMS_MAP_KEY`; the FIRMS terms below say not to hand it to third parties | `PUBLIC_ALLOW_SHARED_KEYS=true` |
 | OPERA DIST-ALERT (`/v1/dist-alerts`, recent activity) | OFF | uses the operator's own Earthdata token; same restriction | `PUBLIC_ALLOW_SHARED_KEYS=true` |
 | NASA GIBS satellite imagery (browser tiles) | ON | NASA's acknowledgement is shown, see its section | none |
-| OpenStreetMap basemap | OFF | light use only; the operator chooses a provider | `BASEMAP_URL`, `BASEMAP_ATTRIBUTION` |
+| OpenFreeMap vector basemap | ON | free, no key or signup, no view limits; credit shown; may be discontinued, see its section | `BASEMAP_URL`, `BASEMAP_ATTRIBUTION` replace it |
+| OpenStreetMap raster tiles (`tile.openstreetmap.org`) | OFF | light use only; used only outside public mode | `BASEMAP_URL`, `BASEMAP_ATTRIBUTION` |
 
 Public mode is a set of defaults, not a legal opinion: ON means "not known to be a problem", not "cleared".
 
@@ -131,16 +132,27 @@ Read from the public Global Forest Watch tile cache (`tiles.globalforestwatch.or
 - `/v1/check` queries FIRMS on every call unless `recent_activity` is false, and DIST-ALERT only when neither GFW alert source returned data for the region (or when `alert_source` names it). One server key and one Earthdata token then serve all callers. That is the shared-account case below, and it is **not verified** as allowed.
 - Each person who uses the integration should use their own Earthdata account and token. Do not share one account behind a public service without checking NASA's terms. **Not verified.**
 
-## OpenStreetMap basemap (drawing page)
+## OpenFreeMap basemap (drawing page, public mode default)
+
+Read on 2026-12-13: https://openfreemap.org and its quick start.
+
+- What is used: the vector style `https://tiles.openfreemap.org/styles/positron`, drawn in the browser by MapLibre GL JS through `@maplibre/maplibre-gl-leaflet`. The style, vector tiles, glyphs and sprite are all fetched from `tiles.openfreemap.org` (checked by reading the positron, liberty and bright style JSON), which is the one host the page CSP names for it.
+- Terms as stated: free, no registration, no API key, no view limits, vector tiles only. Required attribution: "OpenFreeMap © OpenMapTiles Data from OpenStreetMap", which MapLibre adds automatically and the page also shows in the attribution control and the data credits. The data is OpenStreetMap (ODbL) served in the OpenMapTiles schema. These terms are as read from the OpenFreeMap site on the date above; no separate licence file was read.
+- Rules we follow: no prefetching and no bulk download (tiles are requested only for the visible map), no scraping.
+- Caveat: OpenFreeMap states it may be discontinued at any time and offers no service guarantee. If the style cannot load the page falls back to a plain background and stays usable. An operator can switch provider with `BASEMAP_URL` and `BASEMAP_ATTRIBUTION`, which wins over this default.
+- Style choice: positron, because its pale grey base keeps the tree cover loss and forest alert overlays and the drawn polygon readable. `liberty` and `bright` are more colourful, which competes with the overlay colours (a judgement from the styles, not a measured test).
+- Vendored libraries, both shipped from `web/vendor/` with their licence files and SHA-256 hashes (see `web/vendor/README.md`): MapLibre GL JS 5.24.1 (BSD-3-Clause) and @maplibre/maplibre-gl-leaflet 0.1.4 (ISC).
+
+## OpenStreetMap raster basemap (drawing page, local runs)
 
 - Data licence ODbL; the page shows "© OpenStreetMap contributors" with a link to the copyright page, bottom right. **Verified**, https://operations.osmfoundation.org/policies/tiles/
 - Tile usage policy, per the 2026-12-13 research: send an identifying User-Agent, send a Referer, show visible attribution, cache tiles for at least 7 days, use https, no bulk download or prefetching, and the service may block a client without notice. The tile server is for light use.
 - Checked against `web/index.html` on 2026-12-13: tiles use `https://tile.openstreetmap.org`; attribution is visible in the map's attribution control; there is no prefetching, scripted tile loops or service worker; the browser sends its own User-Agent and the HTTP cache decides the caching (OSM's response headers set it, the page does not override them). One gap fixed: the tile layer now sets `referrerPolicy: 'strict-origin-when-cross-origin'`, so a Referer is sent even if the page or server sets a stricter policy. **Cannot be fixed in the page:** a copy opened from a `file:` address sends no Referer at all, and an identifying application-specific User-Agent cannot be set from a browser (browsers send their own).
-- A public deployment should use a different tile provider or accept the risk of being blocked. This is also written in the README hosting notes.
+- A public deployment should not use this server; in public mode the page does not call it, and uses OpenFreeMap (above) unless the operator sets `BASEMAP_URL`. This is also written in the README hosting notes.
 
 ## Satellite imagery on the drawing page (basemap switcher)
 
-The street map is OpenStreetMap (above). Satellite imagery comes from one source, NASA GIBS. Three others were read and rejected. Every page below was read on 2026-12-12.
+The street map is OpenFreeMap in public mode and OpenStreetMap otherwise (above). Satellite imagery comes from one source, NASA GIBS. Three others were read and rejected. Every page below was read on 2026-12-12.
 
 - **NASA GIBS (Global Imagery Browse Services), used.** Layers: `VIIRS_NOAA21_CorrectedReflectance_TrueColor` and `MODIS_Aqua_CorrectedReflectance_TrueColor` (daily true colour, about 250 m), and `HLS_S30_Nadir_BRDF_Adjusted_Reflectance` (Sentinel-2 at 30 m, patchy). Tiles are loaded by the visitor's browser straight from `gibs.earthdata.nasa.gov`, with no key and no account; nothing is proxied or stored here.
   - Terms. GIBS documentation: "NASA promotes full and open sharing of data" and asks that clients add this acknowledgment: "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." **Verified**, https://raw.githubusercontent.com/nasa-gibs/gibs-api-docs/main/docs/index.md (source of https://nasa-gibs.github.io/gibs-api-docs/, section "Data Use Guidance and Acknowledgements"). The page shows that sentence in the map attribution and in the data note.

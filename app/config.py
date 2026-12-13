@@ -6,7 +6,7 @@ PUBLIC_MODE=true is for an instance anyone on the internet can reach. What it sw
     (DATA-LICENCES.md says not to hand them to third parties): off unless PUBLIC_ALLOW_SHARED_KEYS=true.
   - Everything read from Global Forest Watch tiles, the alert checks and the loss and alert map overlays (GFW states no usage
     terms): off unless PUBLIC_ALLOW_GFW=true.
-It ships no street basemap unless the operator configures one, tightens the default limits, and allows no cross-origin callers
+It uses the OpenFreeMap vector basemap unless the operator configures another, tightens the default limits, and allows no cross-origin callers
 unless CORS_ORIGINS names them. What stays ON in public mode: Hansen tree cover loss, ESA WorldCover, the EU JRC GFC2020 map (its
 licence is CC BY 4.0 per JRC's copyright.txt, not independently verified by us) and NASA GIBS imagery. Default is off, so a local run
 behaves as before. Everything is read on each call
@@ -98,17 +98,33 @@ def cors_origins():
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
-def basemap():
-    """(url, attribution) of the street basemap, or None for the plain background.
+# OpenFreeMap (https://openfreemap.org): free, no key, no signup, vector tiles only. Terms read 2026-12-13, see DATA-LICENCES.md.
+OPENFREEMAP_STYLE = "https://tiles.openfreemap.org/styles/positron"
+OPENFREEMAP_ATTRIBUTION = (
+    '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> '
+    '<a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a> '
+    'Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'
+)
 
-    BASEMAP_URL wins in any mode. With none set, local mode keeps the OpenStreetMap default and public mode has no basemap,
-    because OSM's tile policy is for light use and a public instance should use a provider chosen by its operator.
+
+def basemap_type():
+    """"vector" when the page draws the OpenFreeMap style through MapLibre (public mode, no BASEMAP_URL), else "raster" (a Leaflet tile URL)."""
+    if os.environ.get("BASEMAP_URL", "").strip():
+        return "raster"
+    return "vector" if public_mode() else "raster"
+
+
+def basemap():
+    """(url, attribution) of the street basemap. For type "raster" the url is a Leaflet tile template, for "vector" a MapLibre style URL.
+
+    BASEMAP_URL (with BASEMAP_ATTRIBUTION) wins in any mode and is always a raster template. With none set, local mode keeps the
+    OpenStreetMap default, and public mode uses the OpenFreeMap vector style, because OSM's tile policy is for light use only.
     """
     url = os.environ.get("BASEMAP_URL", "").strip()
     if url:
         return url, os.environ.get("BASEMAP_ATTRIBUTION", "").strip()
     if public_mode():
-        return None
+        return OPENFREEMAP_STYLE, OPENFREEMAP_ATTRIBUTION
     return (
         "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
         '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -122,7 +138,7 @@ def web_config():
     bm = basemap()
     return {
         "public_mode": public_mode(),
-        "basemap": {"url": bm[0], "attribution": bm[1]} if bm else None,
+        "basemap": {"url": bm[0], "attribution": bm[1], "type": basemap_type()} if bm else None,
         "layers": {
             "natural_forest": natural_forest.enabled(),
             "forest_typology": forest_typology.enabled(),
@@ -176,6 +192,7 @@ def base_url(request):
 REFERRER_POLICY = "strict-origin-when-cross-origin"
 GIBS_ORIGIN = "https://gibs.earthdata.nasa.gov"
 GFW_TILE_ORIGIN = "https://tiles.globalforestwatch.org"
+OPENFREEMAP_ORIGIN = "https://tiles.openfreemap.org"
 _CSP_HOST_RE = re.compile(r"https://(?:\*\.)?[A-Za-z0-9.-]+(?::\d{1,5})?")
 
 
@@ -191,22 +208,30 @@ def _tile_origin(template):
 def page_csp():
     """Content-Security-Policy of the drawing page (web/index.html), built per request from the current configuration.
 
-    script-src 'self':   all page code is in files of this server (web/app.js, vendor/leaflet*, overlays.js, batch.js), no inline script.
+    script-src 'self':   all page code is in files of this server (web/app.js, vendor/leaflet*, vendor/maplibre-gl*, overlays.js, batch.js), no inline script.
     style-src 'unsafe-inline': the page has one inline <style> block and Leaflet writes style attributes; this is the only relaxation.
     img-src:             this server, data: and blob: (Leaflet and download previews), NASA GIBS imagery, the configured basemap origin
                          and, when enabled, the Global Forest Watch tile host. Nothing else can load an image.
-    connect-src 'self':  the page only calls this server's API.
+    connect-src 'self':  the page only calls this server's API; with the OpenFreeMap vector basemap it also names that one host, and
+                         worker-src and child-src allow blob: for MapLibre's tile worker. No unsafe-eval.
     frame-ancestors 'none', object-src 'none', base-uri 'self', form-action 'self': no embedding, no plugins, no base-tag or form hijack.
     """
     img = ["'self'", "data:", "blob:", GIBS_ORIGIN]
-    bm = basemap()
-    if bm:
-        origin = _tile_origin(bm[0])
+    connect = ["'self'"]
+    directives = []
+    if basemap_type() == "vector":
+        # MapLibre fetches the style, tiles, glyphs and sprite from this one host (checked against the style JSON), and runs its tile
+        # worker from a blob: URL.
+        connect.append(OPENFREEMAP_ORIGIN)
+        directives += ["worker-src blob:", "child-src blob:"]
+    else:
+        origin = _tile_origin(basemap()[0])
         if origin and origin not in img:
             img.append(origin)
     if gfw_allowed():
         img.append(GFW_TILE_ORIGIN)
     return "; ".join([
-        "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src " + " ".join(img), "connect-src 'self'",
+        "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src " + " ".join(img),
+        "connect-src " + " ".join(connect), *directives,
         "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'self'",
     ])

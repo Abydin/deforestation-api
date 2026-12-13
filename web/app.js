@@ -4,27 +4,65 @@ const $ = (id) => document.getElementById(id);
 if (API) document.querySelectorAll('.note a[href^="/"]').forEach((a) => { a.href = API + a.getAttribute('href'); });
 const map = L.map('map').setView([5.0, 20.0], 3);
 
-/* The street basemap is chosen by the server (/v1/web-config): OpenStreetMap on a local run, the operator's BASEMAP_URL if set, and
-   nothing at all in public mode without one. No tile request is made before that answer arrives, and none if it fails or says null. */
+/* The street basemap is chosen by the server (/v1/web-config): OpenStreetMap raster tiles on a local run, the operator's BASEMAP_URL if
+   set (raster), and in public mode the OpenFreeMap vector style drawn by MapLibre GL. No tile request is made before that answer
+   arrives, and none if it fails or says null. If WebGL or the style fails, the map keeps a plain background and stays usable. */
 const layersControl = L.control.layers({}, {}, { collapsed: true }).addTo(map);
+const PLAIN_BG = '#e8ece6';
+function plainBackground(why) {
+  $('map').style.background = PLAIN_BG;
+  $('osmcredit').textContent = ''; /* no basemap is drawn, so no basemap credit */
+  $('layernote').textContent = why;
+}
+function webglAvailable() { /* checked first: a layer whose constructor throws inside map.addLayer is left half added and breaks panning */
+  try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; }
+}
+function vectorStreetLayer(bm) {
+  /* attributionControl.customAttribution is the plugin's way to hand Leaflet's attribution control our credit text at once. */
+  const layer = L.maplibreGL({ style: bm.url, attributionControl: { customAttribution: bm.attribution || '' }, interactive: false });
+  let loaded = false;
+  layer.on('add', () => {
+    const gl = layer.getMaplibreMap();
+    if (!gl) return;
+    loaded = false;
+    gl.on('load', () => { loaded = true; });
+    gl.on('error', () => { /* a failed style (host down, blocked or discontinued) before first load: drop the layer */
+      if (loaded) return;
+      layersControl.removeLayer(layer);
+      if (map.hasLayer(layer)) map.removeLayer(layer);
+      plainBackground('The street basemap could not be loaded (the OpenFreeMap style is unavailable), so the map shows a plain background; your polygon and the overlays are still drawn.');
+    });
+  });
+  return layer;
+}
 function applyWebConfig(cfg) {
   if (cfg.basemap && cfg.basemap.url) {
-    const street = L.tileLayer(cfg.basemap.url, {
-      maxZoom: 19, attribution: cfg.basemap.attribution || '',
-      referrerPolicy: 'strict-origin-when-cross-origin' /* OSM's tile policy asks for a Referer; this keeps it even if the page or server sets a stricter policy */
-    });
-    street.addTo(map);
-    layersControl.addBaseLayer(street, 'Street map');
+    let street = null;
+    if (cfg.basemap.type === 'vector') {
+      try {
+        if (!webglAvailable()) throw new Error('no WebGL');
+        street = vectorStreetLayer(cfg.basemap); street.addTo(map);
+      } catch (e) { /* no WebGL, or the library is missing */
+        street = null;
+        plainBackground('The street basemap needs WebGL, which this browser does not offer, so the map shows a plain background; your polygon and the overlays are still drawn.');
+      }
+    } else {
+      street = L.tileLayer(cfg.basemap.url, {
+        maxZoom: 19, attribution: cfg.basemap.attribution || '',
+        referrerPolicy: 'strict-origin-when-cross-origin' /* OSM's tile policy asks for a Referer; this keeps it even if the page or server sets a stricter policy */
+      });
+      street.addTo(map);
+    }
+    if (street) layersControl.addBaseLayer(street, 'Street map');
   } else {
-    $('map').style.background = '#e8ece6';
-    $('layernote').textContent = 'No street basemap is configured on this server, so the map shows a plain background; your polygon and the overlays are still drawn.';
+    plainBackground('No street basemap is configured on this server, so the map shows a plain background; your polygon and the overlays are still drawn.');
   }
   if (cfg.docs === false) $('docsitem').hidden = true; /* the interactive docs load a CDN script, so public mode does not serve them */
   if (!cfg.layers.gfw) { $('alertdaysrow').hidden = true; } /* no GFW alert or loss tiles on this server */
   if (!cfg.layers.recent_activity) { $('norecentrow').hidden = true; $('norecent').checked = true; $('gfwnote').hidden = false; } /* skip, so the request asks for no recent block */
   if (!cfg.layers.natural_forest) { $('nonfrow').hidden = true; $('nonf').checked = true; /* skip, so the request asks for no block */ }
   if (!cfg.layers.forest_typology) { $('noftyrow').hidden = true; $('nofty').checked = true; }
-  if (cfg.public_mode) $('osmcredit').textContent = cfg.basemap && cfg.basemap.attribution ? 'Basemap: ' + cfg.basemap.attribution.replace(/<[^>]*>/g, '') + '.' : '';
+  if (cfg.public_mode && !$('map').style.background) $('osmcredit').textContent = cfg.basemap && cfg.basemap.attribution ? 'Basemap: ' + cfg.basemap.attribution.replace(/<[^>]*>/g, '') + '.' : '';
 }
 fetch(API + '/v1/web-config').then((r) => r.json()).then(applyWebConfig).catch(() => {});
 const imageryLayers = [];

@@ -78,6 +78,7 @@ def test_page_still_loads_and_its_csp_allows_only_what_it_needs():
     csp = csp_of(r)
     assert csp["script-src"] == "'self'"  # no inline, no eval, no CDN
     assert csp["default-src"] == "'self'" and csp["connect-src"] == "'self'"
+    assert "worker-src" not in csp and "child-src" not in csp  # local mode draws raster tiles, no MapLibre worker
     assert csp["frame-ancestors"] == "'none'" and csp["object-src"] == "'none'" and csp["base-uri"] == "'self'"
     assert "'unsafe-eval'" not in r.headers["content-security-policy"]
     img = csp["img-src"].split()
@@ -92,12 +93,28 @@ def test_page_has_no_inline_script_or_event_handler_attribute():
     assert "javascript:" not in html
 
 
+def test_public_mode_csp_for_the_openfreemap_vector_basemap_is_exact(monkeypatch):
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    r = client.get("/")
+    csp = csp_of(r)
+    assert csp["connect-src"] == "'self' https://tiles.openfreemap.org"  # style, tiles, glyphs and sprite: one host (checked 2026-12-13)
+    assert csp["worker-src"] == "blob:" and csp["child-src"] == "blob:"
+    assert csp["script-src"] == "'self'" and csp["default-src"] == "'self'"
+    assert "'unsafe-eval'" not in r.headers["content-security-policy"]
+    assert "unsafe-inline" not in csp["script-src"]
+    img = csp["img-src"].split()
+    assert {"'self'", "data:", "blob:", config.GIBS_ORIGIN} <= set(img)
+    assert "https://tile.openstreetmap.org" not in img and config.GFW_TILE_ORIGIN not in img
+
+
 def test_public_mode_csp_drops_osm_and_gfw_and_names_the_operators_basemap(monkeypatch):
     monkeypatch.setenv("PUBLIC_MODE", "true")
     img = csp_of(client.get("/"))["img-src"].split()
     assert "https://tile.openstreetmap.org" not in img and config.GFW_TILE_ORIGIN not in img and config.GIBS_ORIGIN in img
     monkeypatch.setenv("BASEMAP_URL", "https://{s}.tiles.example.org/{z}/{x}/{y}.png")
-    assert "https://*.tiles.example.org" in csp_of(client.get("/"))["img-src"].split()
+    csp = csp_of(client.get("/"))
+    assert "https://*.tiles.example.org" in csp["img-src"].split()
+    assert csp["connect-src"] == "'self'" and "worker-src" not in csp  # an operator raster basemap needs neither
     monkeypatch.setenv("PUBLIC_ALLOW_GFW", "true")
     assert config.GFW_TILE_ORIGIN in csp_of(client.get("/"))["img-src"].split()
 
@@ -117,6 +134,13 @@ def test_every_tile_host_the_server_tells_the_page_to_use_is_allowed_by_the_csp(
         u = u.replace("{s}", "a")
         parts = urlsplit(u)
         assert f"{parts.scheme}://{parts.netloc}" in img, u
+
+
+def test_in_public_mode_the_basemap_style_host_is_allowed_by_connect_src(monkeypatch):
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    connect = csp_of(client.get("/"))["connect-src"].split()
+    parts = urlsplit(config.basemap()[0])
+    assert f"{parts.scheme}://{parts.netloc}" in connect
 
 
 # ---- Host header ----
