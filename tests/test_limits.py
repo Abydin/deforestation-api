@@ -229,3 +229,29 @@ def test_ipv4_and_ipv4_mapped_ipv6_are_unchanged_or_unmapped(monkeypatch):
     assert limits.client_ip(fake_request(peer="203.0.113.7")) == "203.0.113.7"
     assert limits.client_ip(fake_request(peer="::ffff:203.0.113.7")) == "203.0.113.7"  # same caller as its IPv4 form
     assert limits.client_ip(fake_request(peer=None)) == "unknown"
+
+
+# ---- limits are per process, so the container must run exactly one worker ----
+
+def test_startup_logs_that_limits_are_per_process(caplog, monkeypatch):
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        with TestClient(app):
+            pass
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "per process" in text and "one worker" in text and f"{limits.MAX_CONCURRENT}" in text
+
+
+def test_startup_warns_when_more_than_one_worker_is_configured(caplog, monkeypatch):
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    with caplog.at_level("INFO", logger="uvicorn.error"):
+        with TestClient(app):
+            pass
+    assert any(r.levelname == "WARNING" and "WEB_CONCURRENCY=4" in r.getMessage() for r in caplog.records)
+
+
+def test_dockerfile_starts_exactly_one_worker():
+    import os
+    text = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Dockerfile")).read()
+    cmd = [l for l in text.splitlines() if l.startswith("CMD")]
+    assert len(cmd) == 1 and "--workers" not in cmd[0] and "gunicorn" not in cmd[0]

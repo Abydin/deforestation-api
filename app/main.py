@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import logging
 import os
 import time
 from typing import List, Literal, Optional
@@ -18,7 +20,23 @@ from .errors import ApiError, error_block
 from .publicmode import BodyLimit, DynamicCORS, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
 
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    """Say at startup that the rate limit, the in-flight cap and the concurrency slots live in this process's memory."""
+    log = logging.getLogger("uvicorn.error")
+    log.info(
+        "limits are per process (in memory): rate limit %s per minute per client, %s concurrent analyses, %s in flight per client; "
+        "run exactly one worker, or the effective limits multiply by the worker count",
+        config.rate_limit_per_min(), limits.MAX_CONCURRENT, limits.inflight_cap(),
+    )
+    workers = os.environ.get("WEB_CONCURRENCY", "").strip()
+    if workers.isdigit() and int(workers) > 1:
+        log.warning("WEB_CONCURRENCY=%s: every worker keeps its own rate limits and caps, so they are %sx looser than configured; use one worker", workers, workers)
+    yield
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="Global deforestation check API",
     version="0.2.0",
     description=discovery.OPENAPI_DESCRIPTION,
