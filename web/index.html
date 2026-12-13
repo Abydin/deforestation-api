@@ -62,6 +62,7 @@
   <p class="note" id="layernote">Use the layers button on the map (top right) to switch between street and satellite maps and to show tree cover loss or forest alerts on top. Satellite imagery is coarse (250 m) except the patchy 30 m Sentinel-2 layer. Alerts and loss layers are hints, not proof.</p>
   <label class="check"><input id="nowc" type="checkbox"> Skip the ESA WorldCover 2020 comparison (faster)</label>
   <label class="check"><input id="nojrc" type="checkbox"> Skip the EU JRC 2020 forest map comparison (EUDR reference map)</label>
+  <label class="check"><input id="nonf" type="checkbox"> Skip the Natural Forests of the World 2020 check (natural forest versus plantation, licence terms unresolved)</label>
   <label class="check"><input id="norecent" type="checkbox"> Skip recent activity (forest alerts and fires)</label>
 
   <div class="box" id="batchbox">
@@ -84,7 +85,7 @@
   <div id="result"></div>
 
   <p class="note">Method: this measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for formal due diligence such as EUDR. Dry savanna, tree crops and agroforestry are weak spots anywhere in the world, so check known plots first. Fires and forest alerts are hints, not proof. Alerts cover the tropics only; the DIST-ALERT status mapping (last-resort source) is unverified.</p>
-  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). EUDR reference map: Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0. Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Alerts: "RADD alerts", WUR, and "Integrated Deforestation Alerts" (UMD/GLAD and WUR), accessed through Global Nature Watch / Global Forest Watch (CC BY 4.0; Reiche et al. 2021, doi:10.1088/1748-9326/abd0a8). Fires: NASA FIRMS. Last-resort alerts: NASA OPERA DIST-ALERT (HLS). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only. Satellite imagery: NASA Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); NASA is acknowledged as the source and does not endorse this site. Map overlays of tree cover loss (Hansen/UMD/Google/USGS/NASA) and forest alerts (UMD/GLAD, WUR) are loaded from Global Forest Watch tiles (CC BY 4.0).</p>
+  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). Natural forest check: This dataset is produced by Google. Neumann, M., et al. (2025), Natural forests of the world, Scientific Data 12, 1715, doi:10.1038/s41597-025-06097-z (Google DeepMind and WRI); licence terms unresolved, see DATA-LICENCES.md. EUDR reference map: Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0. Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Alerts: "RADD alerts", WUR, and "Integrated Deforestation Alerts" (UMD/GLAD and WUR), accessed through Global Nature Watch / Global Forest Watch (CC BY 4.0; Reiche et al. 2021, doi:10.1088/1748-9326/abd0a8). Fires: NASA FIRMS. Last-resort alerts: NASA OPERA DIST-ALERT (HLS). Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only. Satellite imagery: NASA Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); NASA is acknowledged as the source and does not endorse this site. Map overlays of tree cover loss (Hansen/UMD/Google/USGS/NASA) and forest alerts (UMD/GLAD, WUR) are loaded from Global Forest Watch tiles (CC BY 4.0).</p>
 </aside>
 <div id="map"></div>
 </div>
@@ -309,6 +310,21 @@ function render(j) {
     const c = el('div', undefined, 'box'); c.append(el('h2', 'EU JRC 2020 forest map (EUDR reference map)'));
     c.append(el('p', `Not available: ${j.jrc_gfc2020.reason}. The Hansen numbers above are unaffected.`, 'note')); out.append(c);
   }
+  if (j.natural_forest_2020 && j.natural_forest_2020.available) {
+    const q = j.natural_forest_2020, c = el('div', undefined, 'box'); c.append(el('h2', 'Natural Forests of the World 2020 (natural forest versus plantation)'));
+    c.append(table([
+      ['Natural forest 2020 (ha)', fmt(q.natural_forest_ha_2020)],
+      ['Hansen forest 2020 (ha)', fmt(q.hansen_forest_ha_2020)],
+      ['Hansen forest that is natural forest (ha)', fmt(q.both_forest_ha_2020)],
+      ['Hansen forest not natural forest, possible plantation or tree crop (ha)', fmt(q.hansen_forest_not_natural_ha_2020)],
+      ['Hansen loss after 2020 on natural forest (ha)', fmt(q.loss_ha_after_2020_on_natural_forest)],
+      ['Hansen loss after 2020 outside natural forest (ha)', fmt(q.loss_ha_after_2020_outside_natural_forest)],
+    ]));
+    c.append(el('p', `Natural forest means probability ${q.threshold} or more. ${q.note.known_issues} ${q.note.not_legal_proof}`, 'note')); c.append(el('p', q.attribution, 'note')); out.append(c);
+  } else if (j.natural_forest_2020) {
+    const c = el('div', undefined, 'box'); c.append(el('h2', 'Natural Forests of the World 2020 (natural forest versus plantation)'));
+    c.append(el('p', `Not available: ${j.natural_forest_2020.reason}. The Hansen numbers above are unaffected.`, 'note')); out.append(c);
+  }
   if (j.recent_activity) out.append(recentBox(j.recent_activity));
   const rb = el('div', undefined, 'box'); rb.append(el('h2', 'Report'));
   rb.append(reportButtons(lastBody, status)); out.append(rb);
@@ -398,6 +414,7 @@ $('gobatch').onclick = async () => {
   const body = { ...upload, shape: $('shape').value, default_radius_m: +$('radius').value || 100, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
   if ($('nowc').checked) body.baseline = 'none';
   if ($('nojrc').checked) body.jrc_baseline = false;
+  if ($('nonf').checked) body.natural_forest_baseline = false;
   if ($('norecent').checked) body.recent_activity = false;
   lastBatchBody = body;
   $('gobatch').disabled = true; $('batchresult').replaceChildren();
@@ -418,6 +435,7 @@ $('go').onclick = async () => {
   const body = { geometry, from_year: +$('from').value, to_year: +$('to').value, min_canopy: +$('canopy').value };
   if ($('nowc').checked) body.baseline = 'none';
   if ($('nojrc').checked) body.jrc_baseline = false;
+  if ($('nonf').checked) body.natural_forest_baseline = false;
   if ($('norecent').checked) body.recent_activity = false;
   lastBody = body;
   $('go').disabled = true; status('Reading satellite tiles, this can take a while on a cold start...'); $('result').replaceChildren();
