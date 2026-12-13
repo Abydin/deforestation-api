@@ -158,6 +158,9 @@ def summarize(items):
         "plots_jrc_datasets_disagree": sum(1 for i in ok if (i["result"].get("jrc_gfc2020") or {}).get("datasets_disagree") is True),
         "plots_loss_on_jrc_forest": sum(1 for i in ok if (i["result"].get("jrc_gfc2020") or {}).get("loss_ha_after_2020_on_jrc_forest", 0) > 0),
         "plots_jrc_available": sum(1 for i in ok if (i["result"].get("jrc_gfc2020") or {}).get("available") is True),
+        "plots_natural_forest_available": sum(1 for i in ok if (i["result"].get("natural_forest_2020") or {}).get("available") is True),
+        "plots_loss_on_natural_forest": sum(1 for i in ok if (i["result"].get("natural_forest_2020") or {}).get("loss_ha_after_2020_on_natural_forest", 0) > 0),
+        "plots_hansen_forest_not_natural": sum(1 for i in ok if (i["result"].get("natural_forest_2020") or {}).get("hansen_forest_not_natural_ha_2020", 0) > 0),
         "plots_datasets_comparison_unavailable": sum(1 for i in ok if i["result"].get("datasets_disagree") is None),
         "total_area_ha": round(sum(i["result"]["area_ha"] for i in ok), 3),
         "total_loss_ha": round(sum(i["result"]["loss_ha_between"] for i in ok), 3),
@@ -185,6 +188,12 @@ def summary_text(totals, from_year, to_year):
                 f"Hansen loss after 2020 falls on pixels the EU JRC 2020 forest map calls forest in {n_loss} of {totals['plots_jrc_available']} plots with that map"
                 + (f", and Hansen and the JRC map disagree about the 2020 forest in {n_dis}" if n_dis else "")
                 + ". The JRC map has known errors in tree crops and is a risk reference, not legal proof."
+            )
+        if totals.get("plots_natural_forest_available"):
+            n_nf, nf_loss, n_not = totals["plots_natural_forest_available"], totals["plots_loss_on_natural_forest"], totals["plots_hansen_forest_not_natural"]
+            parts.append(
+                f"The Natural Forests of the World 2020 map (a model estimate) was available for {n_nf} plot{'s' if n_nf != 1 else ''}: it shows Hansen forest it does not call natural forest in {n_not}, "
+                f"and Hansen loss after 2020 on natural forest in {nf_loss}. That is a prompt to inspect those plots, not a finding of plantation, and it is not legal proof."
             )
     parts.append(CAVEAT)
     return " ".join(parts)

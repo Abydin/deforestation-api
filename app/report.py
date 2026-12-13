@@ -16,7 +16,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import hansen, jrc
+from . import hansen, jrc, natural_forest
 
 REPORT_VERSION = "1.0"
 CACHE_TTL_S = float(os.environ.get("REPORT_CACHE_TTL_S", "600"))
@@ -34,6 +34,7 @@ CAVEATS = (
     "The newest loss year is partial evidence. Loss is annual, so it says nothing about what happened this month.",
     "ESA WorldCover 2020 is an optional comparison, not ground truth. When the two datasets disagree, look at the plot before relying on either number.",
     "The EU JRC Global Forest Cover 2020 map (the EUDR reference map) is a risk reference, not legal proof. It overestimates forest in smallholder oil palm, cocoa agroforestry and coffee, can confuse plantations with forest, and may miss recently burned or clear-cut forest. Absence of forest on it does not mean a plot is compliant.",
+    "The Natural Forests of the World 2020 map (Google DeepMind and WRI) is a model-based probability map for 2020, not legal proof and not an EUDR forest definition. Accuracy varies by region, shaded tree crops such as cocoa agroforestry and smallholder mosaics can be hard to tell from natural forest, and Hansen forest that it does not call natural forest is a prompt to look at the plot, not a finding of plantation. Its licence terms are unresolved, see DATA-LICENCES.md.",
     "Forest alerts and fires are hints. Alerts exist for the tropics only; 'unavailable' means unknown, not clean. Absence of an alert or a fire is not proof that nothing happened.",
     "No result in this report means a plot is deforestation-free, compliant or safe.",
 )
@@ -52,6 +53,10 @@ _DATASETS = (
      "version": "v4, about 9.3 m", "licence": "CC BY 4.0",
      "attribution": jrc.ATTRIBUTION,
      "url": "https://forobs.jrc.ec.europa.eu/GFC"},
+    {"id": "natural_forest_2020", "name": "Natural Forests of the World 2020 (Google DeepMind and WRI)", "role": "plantation versus natural forest check, 2020 model estimate",
+     "version": "v1.0, 10 m", "licence": "UNRESOLVED, see DATA-LICENCES.md",
+     "attribution": natural_forest.ATTRIBUTION,
+     "url": "https://github.com/google-deepmind/forest_typology/blob/main/natural_forests/README.md"},
     {"id": "gfw_integrated_alerts", "name": "GFW integrated deforestation alerts", "role": "recent forest alerts (first choice)",
      "version": None, "licence": "CC BY 4.0",
      "attribution": 'Source: "Integrated Deforestation Alerts". UMD/GLAD and WUR, accessed through Global Nature Watch.',
@@ -77,15 +82,18 @@ def _now():
 
 def _used_datasets(plots):
     """The datasets that actually contributed to these plots, with the data version each one reported."""
-    used = {"hansen_gfc": _DATASETS[0]["version"]}
+    ver = {d["id"]: d["version"] for d in _DATASETS}
+    used = {"hansen_gfc": ver["hansen_gfc"]}
     for p in plots:
         if not p["ok"]:
             continue
         r = p["result"]
         if (r.get("worldcover2020") or {}).get("available"):
-            used["worldcover"] = _DATASETS[1]["version"]
+            used["worldcover"] = ver["worldcover"]
         if (r.get("jrc_gfc2020") or {}).get("available"):
-            used["jrc_gfc2020"] = _DATASETS[2]["version"]
+            used["jrc_gfc2020"] = ver["jrc_gfc2020"]
+        if (r.get("natural_forest_2020") or {}).get("available"):
+            used["natural_forest_2020"] = ver["natural_forest_2020"]
         ra = r.get("recent_activity") or {}
         al = ra.get("alerts") or {}
         if al.get("available") and al.get("source") in ("gfw_integrated_alerts", "wur_radd_alerts"):
@@ -309,6 +317,26 @@ def _plot_html(p, request):
             body.append("<p class='note'>This plot was large, so the JRC map was read with area averaging and the pixel-level split is approximate.</p>")
     elif j:
         body.append(f"<h3>EU JRC Global Forest Cover 2020 comparison</h3><p class='note'>Not available: {_e(j.get('reason'))}. There is no EUDR reference map result for this plot.</p>")
+    nf = r.get("natural_forest_2020")
+    if nf and nf.get("available"):
+        pct = nf.get("hansen_forest_not_natural_pct")
+        body.append("<h3>Natural Forests of the World 2020 (plantation versus natural forest check)</h3>" + _rows([
+            ("Natural forest 2020 (ha)", _n(nf["natural_forest_ha_2020"])), ("Hansen forest 2020 (ha)", _n(nf["hansen_forest_ha_2020"])),
+            ("Hansen forest that is natural forest (ha)", _n(nf["both_forest_ha_2020"])),
+            ("Hansen forest not natural forest, possible plantation, tree crop or other use (ha)", _n(nf["hansen_forest_not_natural_ha_2020"])),
+            ("Share of Hansen forest not natural forest (percent)", "unknown" if pct is None else _n(pct)),
+            ("Hansen forest where the map has no data (ha)", _n(nf["hansen_forest_no_data_ha_2020"])),
+            ("Natural forest where Hansen sees no forest (ha)", _n(nf["natural_only_forest_ha_2020"])),
+            ("Hansen loss after 2020 on natural forest (ha)", _n(nf["loss_ha_after_2020_on_natural_forest"])),
+            ("Hansen loss after 2020 outside natural forest (ha)", _n(nf["loss_ha_after_2020_outside_natural_forest"])),
+            ("Probability threshold for natural forest", nf.get("threshold")),
+        ]))
+        n = nf.get("note") or {}
+        body.append(f"<p class='note'>{_e(n.get('known_issues'))} {_e(n.get('not_legal_proof'))} {_e(nf.get('attribution'))}</p>")
+        if nf.get("decimated_read"):
+            body.append("<p class='note'>This plot was large, so the Natural Forests map was read with area averaging and the pixel-level split is approximate.</p>")
+    elif nf:
+        body.append(f"<h3>Natural Forests of the World 2020 check</h3><p class='note'>Not available: {_e(nf.get('reason'))}. There is no plantation versus natural forest result for this plot.</p>")
     body.append("<h3>Recent activity (near real time)</h3>" + _recent_html(r.get("recent_activity")))
     return head + geo + "".join(body) + "</div>"
 
@@ -328,7 +356,8 @@ def render_html(rep):
         "<h2>What was asked</h2>" + _rows([
             ("Years", f"loss after {req['from_year']} up to {req['to_year']}"), ("Canopy threshold (percent in 2000)", req["min_canopy"]),
             ("WorldCover baseline", req.get("baseline") or "worldcover2020 (default)"),
-            ("EU JRC GFC2020 baseline", "on" if req.get("jrc_baseline", True) else "off"), ("Recent alerts and fires", "requested" if req.get("recent_activity") else "not requested"),
+            ("EU JRC GFC2020 baseline", "on" if req.get("jrc_baseline", True) else "off"),
+            ("Natural Forests of the World 2020 check", "on" if req.get("natural_forest_baseline", True) else "off"), ("Recent alerts and fires", "requested" if req.get("recent_activity") else "not requested"),
         ]),
     ]
     if rep.get("summary"):
@@ -349,7 +378,8 @@ def render_html(rep):
     m = rep["method"]
     parts.append("<h2>Method</h2>" + _rows([("Tree cover loss dataset", m["dataset"]), ("Measures", m["measures"]), ("Forest definition", m["forest_definition"]),
                                             ("Not for", m["not_for"]), ("Disagreement rule", m["disagreement_rule"]),
-                                            ("JRC disagreement rule", m.get("jrc_disagreement_rule") or "")], text=True))
+                                            ("JRC disagreement rule", m.get("jrc_disagreement_rule") or ""),
+                                            ("Natural forest check", m.get("natural_forest") or "")], text=True))
     parts.append("<h2>Caveats</h2><ul>" + "".join(f"<li>{_e(c)}</li>" for c in rep["caveats"]) + "</ul>")
     parts.append("<p class='note'>Generated by deforestation-api (MIT licence). Hansen is tree cover loss, not legal deforestation; alerts are hints.</p></main></body></html>")
     return "".join(parts)

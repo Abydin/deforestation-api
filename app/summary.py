@@ -71,6 +71,27 @@ def _jrc_sentence(out):
     return s + " (that map overestimates forest in some tree crops and is a risk reference, not legal proof)."
 
 
+def _natural_forest_sentence(out):
+    nf = out.get("natural_forest_2020")
+    if nf is None:
+        return None
+    if not nf.get("available"):
+        return f"The Natural Forests of the World 2020 check was not available ({nf.get('reason', 'no reason given')})."
+    hansen_ha, on = nf["hansen_forest_ha_2020"], nf["loss_ha_after_2020_on_natural_forest"]
+    if hansen_ha > 0:
+        s = (
+            f"The Google DeepMind and WRI Natural Forests of the World 2020 map, a model estimate, calls {_ha(nf['both_forest_ha_2020'])} ha of the "
+            f"{_ha(hansen_ha)} ha of Hansen forest at 2020 natural forest and {_ha(nf['hansen_forest_not_natural_ha_2020'])} ha not natural forest "
+            f"(possibly plantation, tree crops or other land use), and {_ha(on)} ha of the Hansen loss after 2020 falls on natural forest"
+        )
+    else:
+        s = (
+            f"The Google DeepMind and WRI Natural Forests of the World 2020 map, a model estimate, shows {_ha(nf['natural_forest_ha_2020'])} ha of natural "
+            f"forest here where Hansen shows no forest at 2020, and {_ha(on)} ha of the Hansen loss after 2020 falls on natural forest"
+        )
+    return s + " (accuracy varies by region, and it is not legal proof or an EUDR forest definition)."
+
+
 def _recent_sentences(out):
     ra = out.get("recent_activity") or {}
     if not ra.get("requested", False):
@@ -105,5 +126,5 @@ def _recent_sentences(out):
 
 def summarize_check(out):
     """One paragraph. `out` is the /v1/check response dict (before or after the summary key is added)."""
-    sentences = [_loss_sentence(out), _baseline_sentence(out), _jrc_sentence(out), *_recent_sentences(out), CAVEAT]
+    sentences = [_loss_sentence(out), _baseline_sentence(out), _jrc_sentence(out), _natural_forest_sentence(out), *_recent_sentences(out), CAVEAT]
     return " ".join(s for s in sentences if s)

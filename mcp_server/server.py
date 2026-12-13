@@ -45,9 +45,10 @@ async def check_deforestation(
     min_canopy: Annotated[int, Field(description="Canopy percent in 2000 that counts as forest. Results swing with this.", ge=1, le=100)] = 30,
     include_recent: Annotated[bool, Field(description="Also fetch recent alerts and fires (slower, needs network). false skips them.")] = True,
     include_jrc: Annotated[bool, Field(description="Also compare with the EU JRC 2020 forest map (the EUDR reference map). false skips it.")] = True,
+    include_natural_forest: Annotated[bool, Field(description="Also run the Natural Forests of the World 2020 check (natural forest versus plantation and tree crops, Google DeepMind and WRI). A model estimate; licence terms unresolved, see DATA-LICENCES.md. false skips it.")] = True,
 ) -> Dict[str, Any]:
     try:
-        return await tools.check_deforestation(bbox, geometry, from_year, to_year, min_canopy, include_recent, include_jrc)
+        return await tools.check_deforestation(bbox, geometry, from_year, to_year, min_canopy, include_recent, include_jrc, include_natural_forest)
     except tools.ToolError as e:
         raise _wrap(e)
 
