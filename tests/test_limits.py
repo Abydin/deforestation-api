@@ -125,7 +125,7 @@ def test_client_ip_falls_back_to_the_socket_peer_on_short_missing_or_garbage_hea
 
 
 def test_client_ip_normalises_ipv6(proxied):
-    assert limits.client_ip(fake_request("2001:0db8:0000:0000:0000:0000:0000:0001")) == "2001:db8::1"
+    assert limits.client_ip(fake_request("2001:0db8:0000:0000:0000:0000:0000:0001")) == "2001:db8::/64"  # keyed by its /64, see _bucket
 
 
 def test_named_platform_header_is_used_only_when_the_operator_names_it(proxied, monkeypatch):
@@ -202,3 +202,30 @@ def test_inflight_count_is_released_when_the_server_is_busy(monkeypatch):
     assert limits.slots.acquire(blocking=False)  # someone else holds the only slot
     assert client.post("/v1/check", json={"geometry": SQUARE, "recent_activity": False}).status_code == 503
     assert dict(limits._inflight) == {}
+
+
+# ---- IPv6: a caller owns a whole /64, so the /64 is the bucket, not the single address ----
+
+def test_ipv6_addresses_in_one_slash_64_share_a_bucket_and_other_prefixes_do_not(monkeypatch):
+    monkeypatch.delenv("TRUST_PROXY", raising=False)
+    a = limits.client_ip(fake_request(peer="2001:db8:1:2:aaaa:bbbb:cccc:dddd"))
+    b = limits.client_ip(fake_request(peer="2001:db8:1:2:1::9"))
+    c = limits.client_ip(fake_request(peer="2001:db8:1:3:aaaa:bbbb:cccc:dddd"))
+    assert a == b == "2001:db8:1:2::/64"
+    assert c == "2001:db8:1:3::/64" != a
+
+
+def test_ipv6_rotation_inside_a_slash_64_does_not_dodge_the_rate_limit(monkeypatch):
+    monkeypatch.setenv("TRUST_PROXY", "1")
+    monkeypatch.setenv("CLIENT_IP_HEADER", "CF-Connecting-IP")
+    rl = limits.RateLimiter(limit=2)
+    keys = [limits.client_ip(fake_request(extra={"CF-Connecting-IP": f"2001:db8:9:9::{n:x}"})) for n in range(1, 5)]
+    assert len(set(keys)) == 1  # four rotated addresses, one bucket
+    assert [rl.check(k) for k in keys[:2]] == [0, 0] and rl.check(keys[2]) > 0
+
+
+def test_ipv4_and_ipv4_mapped_ipv6_are_unchanged_or_unmapped(monkeypatch):
+    monkeypatch.delenv("TRUST_PROXY", raising=False)
+    assert limits.client_ip(fake_request(peer="203.0.113.7")) == "203.0.113.7"
+    assert limits.client_ip(fake_request(peer="::ffff:203.0.113.7")) == "203.0.113.7"  # same caller as its IPv4 form
+    assert limits.client_ip(fake_request(peer=None)) == "unknown"

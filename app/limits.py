@@ -80,8 +80,29 @@ def _valid_ip(text):
         return None
 
 
+def _bucket(text):
+    """The key a caller is counted under. IPv4 is the address itself. An IPv6 caller usually owns a whole /64 and can pick any
+    address inside it at will, so counting single addresses would let one client dodge the rate limit and the in-flight cap by
+    rotating; IPv6 is therefore keyed by its /64 prefix (for example "2001:db8:1:2::/64"). An IPv4-mapped IPv6 address
+    (::ffff:a.b.c.d) is the same caller as a.b.c.d. Anything that is not an IP ("unknown") is kept as it is. This key is
+    what the limiter and the per-caller in-flight count use; nothing logs it."""
+    try:
+        ip = ipaddress.ip_address((text or "").strip())
+    except ValueError:
+        return text
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
+
+
 def client_ip(request: Request) -> str:
-    """The address rate limits are counted against. Without TRUST_PROXY=1 that is the socket peer, always."""
+    """The caller's rate-limit key (see _bucket). Without TRUST_PROXY=1 the address is the socket peer, always."""
+    return _bucket(_client_address(request))
+
+
+def _client_address(request: Request) -> str:
     peer = request.client.host if request.client else "unknown"
     if os.environ.get("TRUST_PROXY") != "1":
         return peer
