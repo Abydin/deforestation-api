@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from shapely.geometry import shape
 
-from app import batch, hansen, limits, main
+from app import batch, hansen, limits, main, report
 from app.errors import ApiError
 from app.main import app
 from webpage import page_source
@@ -139,8 +139,46 @@ def test_batch_costs_one_hit_per_plot_not_one_per_five():
     limits.limiter.limit = 5
     assert post({"csv": three}).status_code == 200  # 3 of 5
     assert post({"csv": three}).status_code == 429  # needs 3, two left: refused whole
-    assert len(limits.limiter.hits["testclient"]) == 4  # only the one base hit of the refused request, no half-counted plots
+    assert len(limits.limiter.hits["testclient"]) == 3  # a refused batch costs nothing, like a refused single request: no base hit, no half-counted plots
     assert post({"csv": "a,6.0,7.0"}).status_code == 200
+
+
+def _hits():
+    return len(limits.limiter.hits["testclient"])
+
+
+def test_refused_batch_leaves_the_rate_limit_and_inflight_untouched():
+    limits.limiter.limit = 5
+    three = "a,6.0,7.0\nb,6.1,7.1\nc,6.2,7.2"
+    assert post({"csv": three}).status_code == 200
+    before = _hits()
+    for _ in range(3):  # repeated refusals must not walk the caller further into the window
+        assert post({"csv": three}).status_code == 429
+        assert _hits() == before
+    assert dict(limits._inflight) == {}
+    # a single check that is refused costs nothing either, so the two agree
+    limits.limiter.limit = before
+    assert client.post("/v1/check", json={"geometry": SQUARE}).status_code == 429 and _hits() == before
+
+
+def test_invalid_batch_costs_the_one_base_hit_like_an_invalid_single_request():
+    limits.limiter.limit = 50
+    too_many = "\n".join(f"p{i},6.0,7.0" for i in range(batch.MAX_PLOTS + 1))
+    assert post({"csv": too_many}).status_code == 422 and _hits() == 1
+    assert client.post("/v1/check", json={"geometry": {"type": "Point", "coordinates": [0, 0]}}).status_code == 422 and _hits() == 2
+    limits.limiter.limit = 2  # window full: an invalid batch is refused with 429 and still costs nothing
+    assert post({"csv": too_many}).status_code == 429 and _hits() == 2
+
+
+def test_refused_batch_report_costs_nothing_and_a_cached_report_costs_one_hit():
+    report.cache_clear()
+    limits.limiter.limit = 5
+    three = "a,6.0,7.0\nb,6.1,7.1\nc,6.2,7.2"
+    body = {"csv": three, "recent_activity": False, "baseline": "none"}
+    assert client.post("/v1/report", json=body).status_code == 200 and _hits() == 3
+    assert client.post("/v1/report", json=body).status_code == 200 and _hits() == 4  # cache hit: no analysis ran, one base hit
+    other = {**body, "csv": three + "\nd,6.3,7.3"}
+    assert client.post("/v1/report", json=other).status_code == 429 and _hits() == 4  # needs 4 hits, 1 left: refused, nothing taken
 
 
 def test_batch_cost_is_capped_at_the_whole_limit():

@@ -549,7 +549,7 @@ async def run_batch(req: BatchRequest, plots=None):
 )
 async def check_batch(req: BatchRequest, request: Request):
     plots = parse_batch(req)
-    limits.charge(request, limits.batch_cost(len(plots)) - 1)  # the dependency already counted one
+    limits.charge_batch(request, len(plots))  # rate_limit took the first hit; refusal gives it back
     return await run_batch(req, plots)
 
 
@@ -591,7 +591,7 @@ async def _report_document(req: ReportRequest, request: Request):
             doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
         else:
             plots = parse_batch(req)
-            limits.charge(request, limits.batch_cost(len(plots)) - 1)  # the dependency already counted one
+            limits.charge_batch(request, len(plots))  # rate_limit took the first hit; refusal gives it back
             out = await run_batch(req, plots)
             doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
                    "summary_text": out["summary_text"], "method": out["method"]}

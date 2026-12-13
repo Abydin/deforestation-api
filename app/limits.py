@@ -59,6 +59,13 @@ class RateLimiter:
                     del self.hits[k]
             return 0
 
+    def refund(self, key, n=1):
+        """Give back the `n` newest hits of `key`: a request that was refused must not leave a hit behind."""
+        with self.lock:
+            q = self.hits.get(key)
+            for _ in range(min(n, len(q) if q else 0)):
+                q.pop()
+
 
 limiter = RateLimiter()
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
@@ -155,13 +162,22 @@ async def rate_limit(request: Request):
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
 
 
-def charge(request: Request, cost):
-    """Count `cost` hits against the caller's rate limit in one go (for a batch of plots). Raises 429 like rate_limit."""
-    if cost <= 0:
-        return
-    wait = limiter.check(client_ip(request), cost)
+def charge_batch(request: Request, plot_count):
+    """Take the rest of a batch's cost (one hit per plot, see batch_cost) after rate_limit already took the first.
+
+    Accounting rule for every request: a hit is taken when a request is accepted, and a request refused for rate or capacity (429)
+    leaves nothing behind. A single check refused by rate_limit takes no hit; a batch is refused here, after the dependency took
+    its base hit, so on refusal that base hit is given back and the caller is exactly where it was. The cost is all or nothing,
+    never half counted. An invalid request (422) is accepted far enough to cost the one base hit, like an invalid single check.
+    Plots that later fail inside an accepted batch (server_busy and the like) still cost their hit, as a refused single check
+    does, so n plots always cost n hits. In-flight slots are taken only inside run_guarded and are given back on every refusal.
+    """
+    cost = batch_cost(plot_count)
+    ip = client_ip(request)
+    wait = limiter.check(ip, cost - 1) if cost > 1 else 0
     if wait:
-        raise ApiError(429, "rate_limited", _rate_message(f"rate limit exceeded ({cost} more requests needed for this batch), slow down", cost), headers={"Retry-After": str(wait)})
+        limiter.refund(ip, 1)
+        raise ApiError(429, "rate_limited", _rate_message(f"rate limit exceeded ({cost} requests needed for this batch), slow down", cost), headers={"Retry-After": str(wait)})
 
 
 async def run_guarded(fn, *args, timeout=None, sem=None):
