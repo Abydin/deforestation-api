@@ -97,34 +97,15 @@ No key, no login: `GET https://data-api.globalforestwatch.org/dataset/<name>/lat
 - **Not verified.** The confidence rule (`blue >= 200` is high) and the per-system alpha bits come from GFW's decoder source only. I did not match any alert to a known clearing event on the ground or in imagery, so I cannot say how many alerts are real. Alert area is counted on web-map tiles, not the native grid, so it is approximate. GFW's terms for automated reads of the tile cache were not read (see `DATA-LICENCES.md`).
 - **DIST-ALERT** (`/v1/dist-alerts`, and the last-resort alert source) stays **unverified**: the status code mapping and the date base are from the product spec from memory.
 
-#### Alert coverage actually tested (2026-12-12)
+#### Alert coverage: where the alert layers returned data
 
-`scripts/alert_coverage.py` reads one coarse tile around each site and prints what each source returns. Alert pixel counts are for that one tile; the date is the newest alert in it.
+Alerts are not limited to any country: you can send a plot anywhere between 60°S and 80°N. This is only a record of what the alert sources actually returned when I probed one coarse tile per region on 2026-12-12 with `scripts/alert_coverage.py` (re-run it for any location). The regions probed were the Amazon (Brazil, Peru), Colombia, Bolivia, Mexico, the Congo basin, West Africa (Cote d'Ivoire, Nigeria), Ethiopia, Madagascar, Southeast Asia, Papua New Guinea, India, Australia, Germany, Canada and Siberia. Nigeria was one of about twenty places, not a special case.
 
-This table lists the sites I happened to test, one coarse tile each. It is a test log, not a coverage map: the checks are global (60°S to 80°N), so every part of Nigeria works the same as Cross River. Cross River is simply the Nigerian site I probed.
-
-| Region | Site | gfw_integrated_alerts | wur_radd_alerts |
-|---|---|---|---|
-| Amazon | Brazil, Rondonia | data, to 2026-12-10 | data, to 2026-12-02 |
-| Amazon | Brazil, central Amazon | data, to 2026-12-10 | data, to 2026-11-27 |
-| Amazon | Peru, Madre de Dios | data, to 2026-11-29 | data, to 2026-11-29 |
-| Andes foothills | Colombia, Caqueta | data, to 2026-12-05 | data, but newest is 2026-07-05 |
-| Dry forest | Bolivia, Chiquitania | data, to 2026-12-08 | data, to 2026-11-27 |
-| Central America | Mexico, Chiapas | data, to 2026-12-07 | data, to 2026-11-29 |
-| Congo basin | DR Congo | data, to 2026-12-05 | data, to 2026-12-01 |
-| Congo basin | Cameroon SE, Gabon | data, to 2026-12-06 / 12-02 | data, to 2026-12-02 |
-| West Africa | Cote d'Ivoire | data, to 2026-12-08 | data (few pixels), to 2026-11-27 |
-| West Africa | Nigeria, Cross River | data, to 2026-12-02 | data, to 2026-11-23 |
-| East Africa | Ethiopia highlands | data, to 2026-12-03 | data, to 2026-11-25 |
-| Indian Ocean | Madagascar, east | data, to 2026-12-07 | data, to 2026-11-09 |
-| Southeast Asia | Borneo, Sumatra, Sarawak | data, to 2026-12-06 or 07 | data, to 2026-11-26 to 12-01 |
-| Southeast Asia | Myanmar N, Cambodia, Laos | data, to 2026-12-05 to 07 | data, to 2026-11-20 to 12-01 |
-| Oceania | Papua New Guinea | data, to 2026-12-03 | data, to 2026-11-30 |
-| South Asia | India, Western Ghats | data, to 2026-12-04 | **no data** |
-| Oceania | Australia, Queensland | sparse (524 px), to 2026-11-12 | **no data** |
-| Temperate and boreal | Germany, Canada, Siberia | **no data** | **no data** |
-
-Live end-to-end runs through `/v1/check` on 2026-12-12 on small plots in Rondonia, central Amazon, the Congo basin, Borneo, Cote d'Ivoire and northern Nigeria all picked `gfw_integrated_alerts`, and a plot in Germany fell through to DIST-ALERT because this server has an Earthdata token. Tropical coverage not in this table was not tested and is not claimed. A site with "no data" is a site where the tile showed no alerts at all; I cannot tell from here whether that is outside coverage or simply nothing flagged.
+- **Both GFW integrated alerts and RADD returned recent data** (newest alert between late November and 10 December 2026) in every tropical region probed, except Colombia, where RADD's newest alert was from July 2026.
+- **RADD returned nothing** for the Indian Western Ghats and Queensland, and GFW integrated alerts were sparse in Queensland.
+- **Neither returned anything** for temperate and boreal sites (Germany, Canada, Siberia). The server then falls back to DIST-ALERT when it has an Earthdata token.
+- Live runs through `/v1/check` on small plots in Rondonia, central Amazon, the Congo basin, Borneo, Cote d'Ivoire and northern Nigeria all picked `gfw_integrated_alerts`.
+- Tropical places I did not probe are not claimed. A probe with no data means the tile showed no alerts at all; I cannot tell from here whether that is outside coverage or simply nothing flagged.
 
 ### POST /v1/check-batch
 
