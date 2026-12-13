@@ -1,8 +1,8 @@
-# Secrets and local state never enter the image.
-.env
-.env.*
-*.pem
-*.key
+# Secrets and local state never enter the image, at any depth.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
 .git
 .gitignore
 .venv
@@ -16,8 +16,10 @@ scripts
 mcp_server
 requirements.txt
 requirements-mcp.txt
+requirements-docker.in
 .pytest_cache
-__pycache__
-*.pyc
+**/__pycache__
+**/*.pyc
+# Markdown is left out except the data licences, which the image ships next to LICENSE.
 *.md
-LICENSE
+!DATA-LICENCES.md

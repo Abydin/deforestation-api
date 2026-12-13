@@ -1,6 +1,8 @@
 # Deforestation check API, host-agnostic container: Hugging Face Spaces (Docker), Fly, or a home machine behind a tunnel.
 # rasterio and shapely ship manylinux wheels that bundle GDAL and GEOS, so no apt packages are needed.
-FROM python:3.12-slim
+# Pinned to a patch tag AND its digest (the multi-arch index, resolved from the Docker Hub registry API on 2026-12-13), so a rebuild
+# gets the same base. To update: look up the digest of the new tag in the registry, change both, rebuild, run the tests.
+FROM python:3.12.16-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
@@ -8,11 +10,15 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
 RUN useradd --create-home --uid 1000 app
 WORKDIR /app
 
+# Every dependency, direct and transitive, is pinned with hashes (requirements-docker.in is the source, see its header to regenerate).
 COPY requirements-docker.txt .
-RUN pip install -r requirements-docker.txt
+RUN pip install --require-hashes --no-deps -r requirements-docker.txt
 
-COPY --chown=app:app app ./app
-COPY --chown=app:app web ./web
+# The code is owned by root and read-only for the app user, which can write only the tile cache below.
+COPY app ./app
+COPY web ./web
+# The MIT notice and the data attributions ship with the image.
+COPY LICENSE DATA-LICENCES.md ./
 # Empty, writable tile cache. Nothing is baked in: tiles are fetched on first use and lost with the container.
 RUN mkdir -p /app/data/hansen && chown -R app:app /app/data
 

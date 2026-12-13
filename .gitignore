@@ -7,3 +7,7 @@ tiles/
 data/
 .venv-mcp/
 prodes_gt.json
+.env.*
+!.env.example
+*.pem
+.DS_Store
