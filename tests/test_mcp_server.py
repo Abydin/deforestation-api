@@ -80,3 +80,35 @@ def test_check_many_errors_carry_code_and_hint():
     with pytest.raises(ToolError) as e2:
         run(mcp.call_tool("check_many", {}))
     assert "invalid_input" in str(e2.value) and "hint" in str(e2.value)
+
+
+def test_forest_typology_option_is_exposed_defaults_on_and_reaches_the_pipeline(monkeypatch):
+    import numpy as np
+
+    from app import forest_typology as ft
+
+    ts = tools()
+    p = ts["check_deforestation"].inputSchema["properties"]
+    assert p["include_forest_typology"]["default"] is True and "BETA" in p["include_forest_typology"]["description"]
+    assert p["typology_years"]["anyOf"][0]["maxItems"] == 9
+    assert ts["check_many"].inputSchema["properties"]["include_forest_typology"]["default"] is True
+    assert "Forest Typology" in ts["check_deforestation"].description and "not validated change" in ts["check_deforestation"].description
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    seen = []
+
+    def reads(year, x, y, r, c):
+        seen.append(year)
+        return np.zeros((r * 3, c * 3), dtype=np.uint8), False
+
+    monkeypatch.setattr(ft, "read_labels", reads)
+    args = {"bbox": [7.0, 6.0, 7.01, 6.01], "include_recent": False, "include_jrc": False, "include_natural_forest": False}
+    def call(extra):
+        out = run(mcp.call_tool("check_deforestation", {**args, **extra}))
+        data = out[1] if isinstance(out, tuple) else out
+        return data["result"] if "result" in data else data
+
+    payload = call({})
+    assert sorted(set(seen)) == [2020, 2025] and payload["forest_typology"]["beta"] is True
+    seen.clear()
+    off = call({"include_forest_typology": False})
+    assert seen == [] and "forest_typology" not in off
