@@ -19,6 +19,24 @@ MAX_RADIUS_M = 25000.0  # a 50 km circle still fits the 1 degree bounding box ca
 M_PER_DEG = 111320.0
 CIRCLE_POINTS = 48
 SHAPES = ("circle", "square")
+HEADER_FIRST_CELLS = ("id", "plot", "plot_id", "name")  # a first cell like this marks a header row, see parse_csv
+
+
+def estimate_plots(csv_text, geojson):
+    """How many plots a request holds, counted cheaply (no geometry or number parsing) so the rate-limit cost can be taken and an
+    oversized request refused BEFORE the real parse. 0 when it cannot tell (neither or both inputs, wrong types): the parse then
+    produces the proper 422. A CSV header row is not a plot."""
+    if (csv_text is None) == (geojson is None):
+        return 0
+    if geojson is not None:
+        feats = geojson.get("features") if isinstance(geojson, dict) else None
+        return len(feats) if isinstance(feats, list) else 0
+    if not isinstance(csv_text, str):
+        return 0
+    lines = [ln for ln in csv_text.lstrip("\ufeff").split("\n") if ln.strip()]
+    if lines and lines[0].split(",", 1)[0].strip().strip('"').lower() in HEADER_FIRST_CELLS:
+        lines = lines[1:]
+    return len(lines)
 
 
 def point_to_polygon(lat, lon, radius_m, shape="circle"):
@@ -76,7 +94,7 @@ def parse_csv(text, default_radius_m=DEFAULT_RADIUS_M, shape="circle"):
     if not isinstance(text, str) or not text.strip():
         raise ApiError(422, "invalid_input", "csv is empty")
     rows = [r for r in csv.reader(io.StringIO(text.strip().lstrip("﻿"))) if r and any(c.strip() for c in r)]
-    if rows and rows[0][0].strip().lower() in ("id", "plot", "plot_id", "name"):
+    if rows and rows[0][0].strip().lower() in HEADER_FIRST_CELLS:
         header = [c.strip().lower() for c in rows[0]]
         rows = rows[1:]
         try:

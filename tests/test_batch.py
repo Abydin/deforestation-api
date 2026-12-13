@@ -139,7 +139,7 @@ def test_batch_costs_one_hit_per_plot_not_one_per_five():
     limits.limiter.limit = 5
     assert post({"csv": three}).status_code == 200  # 3 of 5
     assert post({"csv": three}).status_code == 429  # needs 3, two left: refused whole
-    assert len(limits.limiter.hits["testclient"]) == 3  # a refused batch costs nothing, like a refused single request: no base hit, no half-counted plots
+    assert len(limits.limiter.hits["testclient"]) == 4  # a refused batch keeps its one base hit and takes no half-counted plots
     assert post({"csv": "a,6.0,7.0"}).status_code == 200
 
 
@@ -147,18 +147,34 @@ def _hits():
     return len(limits.limiter.hits["testclient"])
 
 
-def test_refused_batch_leaves_the_rate_limit_and_inflight_untouched():
+def test_refused_batch_keeps_its_base_hit_so_repeated_refusals_throttle_the_caller(monkeypatch):
     limits.limiter.limit = 5
     three = "a,6.0,7.0\nb,6.1,7.1\nc,6.2,7.2"
-    assert post({"csv": three}).status_code == 200
-    before = _hits()
-    for _ in range(3):  # repeated refusals must not walk the caller further into the window
-        assert post({"csv": three}).status_code == 429
-        assert _hits() == before
+    assert post({"csv": three}).status_code == 200 and _hits() == 3
+    parsed = []
+    real = main.parse_batch
+    monkeypatch.setattr(main, "parse_batch", lambda r: parsed.append(1) or real(r))
+    codes = [post({"csv": three}).status_code for _ in range(5)]
+    assert codes == [429] * 5 and _hits() == 5  # the first refusals each cost a hit; then the window is full and nothing more is taken
+    assert parsed == []  # refused up front from the row count: the expensive parse never ran
     assert dict(limits._inflight) == {}
-    # a single check that is refused costs nothing either, so the two agree
-    limits.limiter.limit = before
-    assert client.post("/v1/check", json={"geometry": SQUARE}).status_code == 429 and _hits() == before
+
+
+def test_oversized_batches_are_refused_before_parsing_and_still_throttle(monkeypatch):
+    limits.limiter.limit = 3
+    parsed = []
+    real = main.parse_batch
+    monkeypatch.setattr(main, "parse_batch", lambda r: parsed.append(1) or real(r))
+    rows = "\n".join(f"p{i},6.0,7.0" for i in range(batch.MAX_PLOTS + 1))
+    fc = {"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": None}] * (batch.MAX_PLOTS + 1)}
+    codes = [post({"csv": rows}).status_code, post({"geojson": fc}).status_code, post({"csv": rows}).status_code, post({"csv": rows}).status_code]
+    assert codes == [422, 422, 422, 429] and parsed == [] and _hits() == 3  # each costs its base hit; the fourth is throttled
+    assert limits.batch_cost(10**6) <= limits.limiter.effective_limit()
+
+
+def test_a_header_row_is_not_charged_as_a_plot():
+    limits.limiter.limit = 10
+    assert post({"csv": "id,lat,lon\na,6.0,7.0\nb,6.1,7.1"}).status_code == 200 and _hits() == 2
 
 
 def test_invalid_batch_costs_the_one_base_hit_like_an_invalid_single_request():
@@ -170,7 +186,7 @@ def test_invalid_batch_costs_the_one_base_hit_like_an_invalid_single_request():
     assert post({"csv": too_many}).status_code == 429 and _hits() == 2
 
 
-def test_refused_batch_report_costs_nothing_and_a_cached_report_costs_one_hit():
+def test_refused_batch_report_keeps_only_its_base_hit_and_a_cached_report_costs_one_hit():
     report.cache_clear()
     limits.limiter.limit = 5
     three = "a,6.0,7.0\nb,6.1,7.1\nc,6.2,7.2"
@@ -178,7 +194,7 @@ def test_refused_batch_report_costs_nothing_and_a_cached_report_costs_one_hit():
     assert client.post("/v1/report", json=body).status_code == 200 and _hits() == 3
     assert client.post("/v1/report", json=body).status_code == 200 and _hits() == 4  # cache hit: no analysis ran, one base hit
     other = {**body, "csv": three + "\nd,6.3,7.3"}
-    assert client.post("/v1/report", json=other).status_code == 429 and _hits() == 4  # needs 4 hits, 1 left: refused, nothing taken
+    assert client.post("/v1/report", json=other).status_code == 429 and _hits() == 5  # needs 4 hits, 1 left: refused whole, keeps the base hit
 
 
 def test_batch_cost_is_capped_at_the_whole_limit():

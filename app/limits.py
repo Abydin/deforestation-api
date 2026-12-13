@@ -59,13 +59,6 @@ class RateLimiter:
                     del self.hits[k]
             return 0
 
-    def refund(self, key, n=1):
-        """Give back the `n` newest hits of `key`: a request that was refused must not leave a hit behind."""
-        with self.lock:
-            q = self.hits.get(key)
-            for _ in range(min(n, len(q) if q else 0)):
-                q.pop()
-
 
 limiter = RateLimiter()
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
@@ -162,22 +155,24 @@ async def rate_limit(request: Request):
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
 
 
-def charge_batch(request: Request, plot_count):
-    """Take the rest of a batch's cost (one hit per plot, see batch_cost) after rate_limit already took the first.
+def charge_batch(request: Request, plot_count, paid=1):
+    """Take the rest of a batch's cost (one hit per plot, see batch_cost) on top of the `paid` hits already taken. Returns the hits paid.
 
-    Accounting rule for every request: a hit is taken when a request is accepted, and a request refused for rate or capacity (429)
-    leaves nothing behind. A single check refused by rate_limit takes no hit; a batch is refused here, after the dependency took
-    its base hit, so on refusal that base hit is given back and the caller is exactly where it was. The cost is all or nothing,
-    never half counted. An invalid request (422) is accepted far enough to cost the one base hit, like an invalid single check.
-    Plots that later fail inside an accepted batch (server_busy and the like) still cost their hit, as a refused single check
-    does, so n plots always cost n hits. In-flight slots are taken only inside run_guarded and are given back on every refusal.
+    Accounting rule for every endpoint: a hit is taken when a request gets past the rate-limit dependency, and it is never given
+    back. A request refused by the dependency itself (window full) takes nothing and runs nothing. A batch that passes the
+    dependency but does not fit is refused whole with 429 and keeps that one base hit, so refusals still throttle: a caller
+    repeating refused or invalid batches fills its own window and is then refused up front. The remaining cost is all or nothing,
+    never half counted. An invalid request (422) costs the one base hit, like an invalid single check. Plots that later fail inside
+    an accepted batch (server_busy and the like) still cost their hit, as a refused single check does, so n plots cost n hits.
+    In-flight slots are taken only inside run_guarded and are given back on every refusal.
     """
     cost = batch_cost(plot_count)
-    ip = client_ip(request)
-    wait = limiter.check(ip, cost - 1) if cost > 1 else 0
-    if wait:
-        limiter.refund(ip, 1)
-        raise ApiError(429, "rate_limited", _rate_message(f"rate limit exceeded ({cost} requests needed for this batch), slow down", cost), headers={"Retry-After": str(wait)})
+    if cost > paid:
+        wait = limiter.check(client_ip(request), cost - paid)
+        if wait:
+            raise ApiError(429, "rate_limited", _rate_message(f"rate limit exceeded ({cost} requests needed for this batch), slow down", cost), headers={"Retry-After": str(wait)})
+        return cost
+    return paid
 
 
 async def run_guarded(fn, *args, timeout=None, sem=None):

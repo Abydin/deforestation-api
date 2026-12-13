@@ -508,6 +508,22 @@ def _failed(plot, code, message, hint=None):
     }
 
 
+def admit_batch(req: BatchRequest, request: Request):
+    """Cost and refuse a batch from a cheap row count BEFORE the expensive parse, then parse it. Returns the plots.
+
+    1. estimate the plot count without parsing; over the plot limit is refused with 422 straight away (the base hit stays taken);
+    2. take the batch cost, all or nothing (429 keeps the base hit, nothing is parsed);
+    3. parse; if the real count is higher than the estimate, take the difference too (so the estimate can never undercharge).
+    """
+    estimate = batch.estimate_plots(req.csv, req.geojson)
+    if estimate > config.max_batch_plots():
+        raise ApiError(422, "too_many_plots", f"{estimate} plots sent; the limit is {config.max_batch_plots()} per request")
+    paid = limits.charge_batch(request, estimate) if estimate else 1
+    plots = parse_batch(req)
+    limits.charge_batch(request, len(plots), paid=paid)
+    return plots
+
+
 async def run_batch(req: BatchRequest, plots=None):
     """Check every plot with the single-check pipeline. A plot that fails is reported on its own row and never sinks the rest.
 
@@ -559,8 +575,7 @@ async def run_batch(req: BatchRequest, plots=None):
     responses=discovery.ERROR_RESPONSES,
 )
 async def check_batch(req: BatchRequest, request: Request):
-    plots = parse_batch(req)
-    limits.charge_batch(request, len(plots))  # rate_limit took the first hit; refusal gives it back
+    plots = admit_batch(req, request)
     return await run_batch(req, plots)
 
 
@@ -608,8 +623,7 @@ async def _report_document(req: ReportRequest, request: Request):
             plots = [{"id": "plot", "ok": True, "geometry": req.geometry, "input": None, "result": res}]
             doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
         else:
-            plots = parse_batch(req)
-            limits.charge_batch(request, len(plots))  # rate_limit took the first hit; refusal gives it back
+            plots = admit_batch(req, request)
             out = await run_batch(req, plots)
             doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
                    "summary_text": out["summary_text"], "method": out["method"]}
