@@ -1,5 +1,7 @@
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import time
@@ -9,15 +11,16 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
 
-from . import batch, config, discovery, forest_typology, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, worldcover
-from .errors import ApiError, error_block
-from .publicmode import BodyLimit, DynamicCORS, PublicModeHeader, SecurityHeaders
+from . import apidocs, batch, config, discovery, forest_typology, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, seo, worldcover
+from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
+from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
 
 @contextlib.asynccontextmanager
@@ -48,10 +51,12 @@ app = FastAPI(
 
 # Read-only API with no cookies or credentials. Locally any origin may call it; with PUBLIC_MODE on, no origin may unless
 # CORS_ORIGINS="https://a.example,https://b.example" names it. Last added is outermost, so the header covers every response.
+app.add_middleware(ErrorGuard)  # innermost: an unhandled error becomes a JSON 500 that every middleware below still wraps
 app.add_middleware(BodyLimit)
 app.add_middleware(DynamicCORS)
 app.add_middleware(PublicModeHeader)
 app.add_middleware(SecurityHeaders)
+app.add_middleware(GZipMiddleware, minimum_size=1024)  # outermost: compresses the finished response, headers already set
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -60,6 +65,15 @@ async def _http_error(request: Request, exc: StarletteHTTPException):
     return JSONResponse(
         {"detail": exc.detail, "error": error_block(exc)}, status_code=exc.status_code, headers=getattr(exc, "headers", None)
     )
+
+
+@app.exception_handler(Exception)
+async def _unexpected_error(request: Request, exc: Exception):
+    """Last-resort net behind ErrorGuard (which normally answers first, with every header). Same body; the traceback goes to the log only."""
+    logging.getLogger("uvicorn.error").error("unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path, exc_info=exc)
+    message = INTERNAL_MESSAGE
+    error = {"code": "internal_error", "message": message, "hint": ERROR_CODES["internal_error"]}
+    return JSONResponse({"detail": message, "error": error}, status_code=500)
 
 
 @app.exception_handler(RequestValidationError)
@@ -252,6 +266,36 @@ def _interactive_docs_off():
         raise ApiError(404, "not_found", "the interactive docs are off in public mode; the OpenAPI document is at /openapi.json")
 
 
+_PAGE_CACHE = {}  # key -> (html, etag). Small: the key holds the base URL a caller can vary, so it is cleared when it grows.
+PAGE_CACHE_CONTROL = "public, max-age=300"
+
+
+def _live_config():
+    """Every config value the rendered pages quote. A page is rebuilt only when one of them (or the base URL) changes."""
+    return (
+        config.public_mode(), tuple(config.cors_origins()), config.gfw_allowed(), config.shared_keys_allowed(),
+        natural_forest.enabled(), forest_typology.enabled(), config.rate_limit_per_min(), config.max_side_deg(),
+        config.max_batch_plots(), config.max_body_bytes(), limits.inflight_cap(), limits.MAX_CONCURRENT, limits.REQUEST_TIMEOUT_S,
+        hansen.LATEST_YEAR, tuple(ERROR_CODES), json.dumps(discovery.CHECK_EXAMPLE_REQUEST, sort_keys=True, default=str),
+    )
+
+
+def _page(request, key, build, headers=None):
+    """An HTML page rendered once per key, with an ETag, a short public cache and 304 on a matching If-None-Match."""
+    entry = _PAGE_CACHE.get(key)
+    if entry is None:
+        if len(_PAGE_CACHE) >= 32:
+            _PAGE_CACHE.clear()
+        html = build()
+        entry = _PAGE_CACHE[key] = (html, '"' + hashlib.sha256(html.encode("utf-8")).hexdigest()[:24] + '"')
+    html, etag = entry
+    out = {"ETag": etag, "Cache-Control": PAGE_CACHE_CONTROL, "Content-Type": "text/html; charset=utf-8", **(headers or {})}
+    wanted = [t.strip() for t in request.headers.get("if-none-match", "").split(",")]
+    if etag in wanted or "*" in wanted:
+        return Response(status_code=304, headers=out)
+    return HTMLResponse(html, headers=out)
+
+
 @app.get("/docs", include_in_schema=False)
 def swagger_docs():
     _interactive_docs_off()
@@ -262,6 +306,15 @@ def swagger_docs():
 def redoc_docs():
     _interactive_docs_off()
     return get_redoc_html(openapi_url=app.openapi_url, title=f"{app.title} - ReDoc")
+
+
+@app.get("/api-docs", include_in_schema=False)
+def api_docs(request: Request):
+    """The human-readable API documentation, built from the models and modules that own the numbers (so it works in public mode)."""
+    base = config.base_url(request)
+    return _page(request, ("api-docs", base, _live_config()), lambda: apidocs.render(
+        base, {"check": CheckRequest, "batch": BatchRequest, "report": ReportRequest, "fires": FiresRequest, "dist": DistRequest}),
+        {"Content-Security-Policy": config.DOCS_CSP})
 
 
 @app.get("/health", tags=["meta"], summary="Liveness check")
@@ -392,6 +445,11 @@ def _check_options(req):
     _typology_plan(req)
 
 
+def _round_ha(v):
+    """3 decimals, but 3 significant figures below 0.01 ha so a plot smaller than one pixel is not rounded to 0.0."""
+    return round(v, 3) if abs(v) >= 0.01 or v == 0 else float(f"{v:.3g}")  # 3 significant figures keeps a tiny plot above zero
+
+
 async def run_check(req: CheckRequest):
     """The whole /v1/check pipeline. The HTTP route and the MCP tools both call this one function."""
     _check_options(req)
@@ -407,10 +465,15 @@ async def run_check(req: CheckRequest):
         recent_job = asyncio.sleep(0, recent.unavailable(config.RECENT_DISABLED_REASON))
     else:
         recent_job = _recent(req, geom)
-    res, recent_block = await asyncio.gather(
-        limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None, use_jrc, use_nf, use_ft),
-        recent_job,
-    )
+    try:
+        res, recent_block = await asyncio.gather(
+            limits.run_guarded(hansen.analyse, geom, req.min_canopy, req.from_year, req.to_year, "worldcover2020" if use_baseline else None, use_jrc, use_nf, use_ft),
+            recent_job,
+        )
+    except hansen.HansenUnavailable as e:  # the core read failed twice: no partial result exists, so say why and when to retry
+        if e.timed_out:
+            raise ApiError(504, "timeout", TIMEOUT_MESSAGE, headers={"Retry-After": "10"})
+        raise ApiError(502, "upstream_unavailable", "The satellite tree cover data could not be read just now.", headers={"Retry-After": "10"})
     wc_block, disagree, note = _baseline_block(req, res)
     jrc_block = _jrc_block(req, res)
     nf_block = _natural_forest_block(req, res)
@@ -419,8 +482,8 @@ async def run_check(req: CheckRequest):
         "from_year": req.from_year,
         "to_year": req.to_year,
         "min_canopy": req.min_canopy,
-        **{k: (round(v, 3) if isinstance(v, float) else v) for k, v in res.items() if k != "loss_ha_by_year"},
-        "loss_ha_by_year": {str(y): round(v, 3) for y, v in res["loss_ha_by_year"].items()},
+        **{k: (_round_ha(v) if isinstance(v, float) else v) for k, v in res.items() if k != "loss_ha_by_year"},
+        "loss_ha_by_year": {str(y): _round_ha(v) for y, v in res["loss_ha_by_year"].items()},
         "datasets_disagree": disagree,
         "disagreement_note": note,
         "recent_activity": recent_block,
@@ -689,7 +752,62 @@ def api_catalog(request: Request):
     return JSONResponse(discovery.api_catalog(config.base_url(request), docs=not config.public_mode()), media_type="application/linkset+json")
 
 
+@app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
+def robots_txt(request: Request):
+    return PlainTextResponse(seo.robots_txt(config.base_url(request)), media_type="text/plain; charset=utf-8")
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def sitemap_xml(request: Request):
+    return Response(seo.sitemap_xml(config.base_url(request)), media_type="application/xml")
+
+
+@app.get("/.well-known/security.txt", response_class=PlainTextResponse, include_in_schema=False)
+def security_txt():
+    return PlainTextResponse(seo.security_txt(), media_type="text/plain; charset=utf-8")
+
+
 # The drawing page. Mounted last so the API routes above win.
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+
+
+def _home_page(request: Request):
+    """web/index.html with the head tags that need an absolute URL (canonical, Open Graph, JSON-LD) put in at the <!--seo--> marker."""
+    path = os.path.join(WEB_DIR, "index.html")
+    base = config.base_url(request)
+
+    def build():
+        with open(path, encoding="utf-8") as f:
+            html = f.read()
+        tags = seo.head(base, "/", seo.HOME_TITLE, seo.HOME_DESC, seo.site_graph(base), basic=False)
+        return html.replace("<!--seo-->", tags, 1)
+
+    return _page(request, ("home", base, os.stat(path).st_mtime_ns), build)
+
+
+def _allowed_methods(path):
+    """Methods of the API routes that match `path`, for an Allow header. The static mount at / would otherwise answer 404 for the
+    wrong method, because Starlette lets a later mount win over a route that matched the path but not the method."""
+    found = set()
+    for route in app.routes:
+        if hasattr(route, "path_regex") and getattr(route, "methods", None) and route.path_regex.match(path):
+            found |= set(route.methods)
+    return sorted(found)
+
+
+class _WebFiles(StaticFiles):
+    """StaticFiles that says 405 + Allow when the path is an API route used with the wrong method (GET on a POST endpoint)."""
+
+    async def get_response(self, path, scope):
+        full = scope.get("path", "")
+        methods = _allowed_methods(full)
+        if scope["method"] not in ("GET", "HEAD") or (methods and scope["method"] not in methods):
+            if methods:
+                raise StarletteHTTPException(405, "Method Not Allowed", headers={"Allow": ", ".join(methods)})
+        return await super().get_response(path, scope)
+
+
 if os.path.isdir(WEB_DIR):
-    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    app.get("/", include_in_schema=False)(_home_page)
+    app.get("/index.html", include_in_schema=False)(_home_page)
+    app.mount("/", _WebFiles(directory=WEB_DIR, html=True), name="web")

@@ -27,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, deadline
 
 BASE = os.environ.get("NATURAL_FOREST_BASE", "https://storage.googleapis.com/forest_typology/natural_forest_2020_v1_0")
 INDEX_PATH = Path(__file__).with_name("natural_forest_index.json")
@@ -212,9 +212,7 @@ def read_natural_fraction(origin_x, origin_y, rows, cols):
         with rasterio.Env(
             GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
             CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
-            GDAL_HTTP_TIMEOUT="30",
-            GDAL_HTTP_MAX_RETRY="2",
-            GDAL_HTTP_RETRY_DELAY="1",
+            **deadline.gdal_options(),
             GDAL_HTTP_MERGE_CONSECUTIVE_RANGES="YES",
             CPL_VSIL_CURL_CACHE_SIZE="67108864",
         ):

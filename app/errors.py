@@ -20,12 +20,18 @@ ERROR_CODES = {
     "server_busy": "The server is at its concurrency cap. Retry in a few seconds.",
     "disabled_in_public_mode": "This feature is switched off on this public server. Run your own copy, or ask the operator (PUBLIC_ALLOW_SHARED_KEYS, PUBLIC_ALLOW_GFW).",
     "too_many_concurrent": "You already have the maximum number of checks running. Wait for one to finish (see Retry-After) and retry.",
-    "timeout": "Use a smaller polygon or retry later.",
+    "timeout": "Try again in a few seconds: the data is cached after the first read, so a repeat is usually much faster. If it keeps happening, retry later.",
     "upstream_unavailable": "A data provider is down or refused the request. Retry later; the other parts of a check still work.",
     "credentials_missing": "This feature needs a server-side credential that is not configured. It is not something the caller can fix.",
     "not_found": "Check the path. Endpoints are listed at /llms.txt and /openapi.json.",
+    "internal_error": "This is a fault on the server, not in your request. Try again; if it keeps happening, open an issue with the request body.",
     "http_error": "See the message.",
 }
+
+# One wording for every 504 from a check: the cause is slow upstream satellite data or a busy server, not the size of the plot.
+TIMEOUT_MESSAGE = "The satellite data for this plot took too long to load, so the check did not finish. This is usually temporary and not caused by the plot."
+
+INTERNAL_MESSAGE = "The server hit an unexpected problem while handling this request."
 
 _STATUS_DEFAULT = {
     404: "not_found",

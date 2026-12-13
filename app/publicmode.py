@@ -1,10 +1,11 @@
 """ASGI middleware for the deployment switches in config.py. All of it reads the environment per request."""
 import json
+import logging
 
 from starlette.middleware.cors import CORSMiddleware
 
 from . import config
-from .errors import ERROR_CODES
+from .errors import ERROR_CODES, INTERNAL_MESSAGE
 
 
 class PublicModeHeader:
@@ -101,7 +102,7 @@ class DynamicCORS:
 class SecurityHeaders:
     """Browser hardening headers on every HTTP response.
 
-    nosniff and the referrer policy go on everything; HTML responses also get X-Frame-Options DENY; the drawing page gets its
+    nosniff and the referrer policy go on everything (and X-Robots-Tag noindex on /v1/); HTML responses also get X-Frame-Options DENY; the drawing page gets its
     Content-Security-Policy (config.page_csp). A response that already carries its own CSP (the report page, which is stricter) keeps it.
     """
 
@@ -126,6 +127,8 @@ class SecurityHeaders:
                 have = {k.lower(): v for k, v in headers}
                 is_html = have.get(b"content-type", b"").lower().startswith(b"text/html")
                 put(b"x-content-type-options", b"nosniff")
+                if path.startswith("/v1/"):
+                    put(b"x-robots-tag", b"noindex")  # API answers are data, not pages: keep them out of search results
                 put(b"referrer-policy", config.REFERRER_POLICY.encode())
                 if is_html:
                     put(b"x-frame-options", b"DENY")
@@ -135,3 +138,47 @@ class SecurityHeaders:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+def _json_error(status, code, message):
+    body = json.dumps({"detail": message, "error": {"code": code, "message": message, "hint": ERROR_CODES[code]}}).encode()
+    return body, [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+
+
+class ErrorGuard:
+    """The innermost middleware: it turns an unhandled exception into the usual JSON error body AS A NORMAL RESPONSE, so every
+    outer middleware (CORS, X-Public-Mode, security headers, compression) still wraps it. Starlette's own catch-all handler sits
+    outside all of them, so a 500 from there lacks those headers.
+
+    Also answers a path with a NUL byte (it can never name a file or route, and the static file mount raises ValueError for it) with 404.
+    The traceback is logged; the caller gets only a fixed message.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        if "\x00" in scope.get("path", ""):
+            body, headers = _json_error(404, "not_found", "Not Found")
+            await send({"type": "http.response.start", "status": 404, "headers": headers})
+            return await send({"type": "http.response.body", "body": body})
+        started = False
+
+        async def tracking_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:  # noqa: BLE001 - the safety net is the point
+            if started:
+                raise  # the response is already half sent: nothing honest can be added
+            logging.getLogger("uvicorn.error").error(
+                "unhandled %s on %s %s", type(exc).__name__, scope.get("method"), scope.get("path"), exc_info=exc)
+            body, headers = _json_error(500, "internal_error", INTERNAL_MESSAGE)
+            await send({"type": "http.response.start", "status": 500, "headers": headers})
+            await send({"type": "http.response.body", "body": body})

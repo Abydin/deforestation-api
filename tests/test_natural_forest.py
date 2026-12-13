@@ -614,7 +614,7 @@ def test_llms_txt_openapi_and_licences_document_the_block():
 def test_readme_and_web_page_carry_the_licence_warning_and_the_opt_out():
     readme = (ROOT / "README.md").read_text()
     assert "NATURAL_FOREST_ENABLED" in readme and "Public hosting needs the licence clarified with the authors first" in readme
-    assert readme.index("Licence notice: Natural Forests") < readme.index("## What it measures")
+    assert readme.index("## Public instance and self-hosting") < readme.index("Licence notice: Natural Forests") < readme.index("## For AI agents")
     html = page_source()
     assert 'id="nonf"' in html and html.count("natural_forest_baseline = false") == 2 and "natural_forest_2020" in html
     assert "licence terms unresolved" in html.lower()

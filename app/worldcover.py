@@ -10,6 +10,8 @@ import os
 
 import numpy as np
 
+from . import deadline
+
 WORLDCOVER_BASE = os.environ.get(
     "WORLDCOVER_BASE", "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v100/2020/map"
 )
@@ -77,8 +79,8 @@ def read_classes(origin_x, origin_y, rows, cols):
     with rasterio.Env(
         GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
         CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
-        GDAL_HTTP_TIMEOUT="60",
         AWS_NO_SIGN_REQUEST="YES",
+        **deadline.gdal_options(),
     ):
         for name in tiles_for_bbox(origin_x, miny, maxx, origin_y):
             tminx, tminy, tmaxx, tmaxy = tile_bounds(name)

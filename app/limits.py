@@ -20,12 +20,12 @@ from collections import defaultdict, deque
 from fastapi import Request
 
 from . import config
-from .errors import ApiError
+from .errors import TIMEOUT_MESSAGE, ApiError
 
 RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.check reads config live
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
-RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "60"))  # recent_activity is an extra, so it gets less time
+RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "30"))  # recent_activity (fires, alerts) is an extra and runs alongside Hansen, so it gets a short deadline and fails soft
 DEFAULT_MAX_INFLIGHT_PER_IP = 2
 WINDOW_S = 60.0
 BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
@@ -217,4 +217,4 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
     try:
         return await asyncio.wait_for(asyncio.shield(fut), REQUEST_TIMEOUT_S if timeout is None else timeout)
     except asyncio.TimeoutError:
-        raise ApiError(504, "timeout", "the analysis took too long; use a smaller polygon")
+        raise ApiError(504, "timeout", TIMEOUT_MESSAGE, headers={"Retry-After": "10"})

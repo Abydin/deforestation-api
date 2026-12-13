@@ -6,7 +6,7 @@ so the documents cannot drift from the code.
 """
 from pydantic import BaseModel, Field
 
-from . import batch, forest_typology, hansen, jrc, limits, nasa, natural_forest, worldcover
+from . import batch, config, forest_typology, hansen, jrc, limits, nasa, natural_forest, worldcover
 from .errors import ERROR_CODES
 
 REPO_NOTE = "Open source, AGPL-3.0 licence: https://github.com/Abydin/deforestation-api"
@@ -136,7 +136,7 @@ ERROR_RESPONSES = {
     429: {"model": ErrorResponse, "description": "rate_limited. Honour the Retry-After header."},
     502: {"model": ErrorResponse, "description": "upstream_unavailable."},
     503: {"model": ErrorResponse, "description": "server_busy or credentials_missing. server_busy sets Retry-After."},
-    504: {"model": ErrorResponse, "description": "timeout. Use a smaller polygon."},
+    504: {"model": ErrorResponse, "description": "timeout. The satellite data was slow to load (not a problem with the plot); try again, the repeat is usually much faster. Retry-After is set."},
 }
 
 _EXAMPLE_200 = {
@@ -153,7 +153,7 @@ _EXAMPLE_200 = {
     "method": {"measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss."},
 }
 CHECK_RESPONSES = {
-    200: {"description": "The check result. Fields listed in the description; `summary` is the quotable text.",
+    200: {"description": "The check result. Fields listed in the description; `summary` is the quotable text. `sub_pixel_plot` is present and true only when the plot is smaller than one 30 m pixel: its forest and loss status then come from the pixel(s) it touches while `area_ha` is the plot's own area.",
           "content": {"application/json": {"example": _EXAMPLE_200}}},
     **ERROR_RESPONSES,
 }
@@ -182,12 +182,13 @@ def render_llms_txt(base_url, docs=True):
 ## Endpoints
 
 - [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `natural_forest_2020`, `forest_typology`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
-- [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as ceil(plots / 5) requests toward the rate limit.
+- [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as one request per plot toward the rate limit (never more than the whole per-minute limit).
 - [POST {base_url}/v1/report]({base_url}/v1/report): a downloadable report. Same body as /v1/check (`geometry`) or /v1/check-batch (`geojson` or `csv`), plus `format`: "json" (default, a versioned document with plot geometry, years, results, the dataset-disagreement warning, recent activity with sources and freshest dates, data versions, licences and attributions, method, caveats, generated timestamp and an EUDR note) or "html" (a printable page, no external resources; Print then Save as PDF). The server computes the numbers itself.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.
 - [POST {base_url}/v1/dist-alerts]({base_url}/v1/dist-alerts): NASA DIST-ALERT, UNVERIFIED, needs a server Earthdata login.
 - [GET {base_url}/v1/overlays]({base_url}/v1/overlays): tile URLs, dataset versions and credit text for the web map layers (NASA GIBS satellite imagery, tree cover loss, forest alerts). For people building a map, not needed to check a plot.
 - [GET {base_url}/openapi.json]({base_url}/openapi.json): full OpenAPI schema with examples.
+- [GET {base_url}/api-docs]({base_url}/api-docs): human-readable API documentation (every field, examples, errors).
 {docs_line}- [GET {base_url}/.well-known/api-catalog]({base_url}/.well-known/api-catalog): RFC 9727 catalog.
 - GET {base_url}/health: liveness.
 
@@ -195,9 +196,9 @@ MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools
 
 ## Limits
 
-- Polygon bounding box at most {hansen.MAX_SIDE_DEG:g} degree wide and tall (about 110 km). Split bigger areas and check each piece.
+- Polygon bounding box at most {config.max_side_deg():g} degree wide and tall (about {config.max_side_deg() * 111.32:.0f} km at the equator). Split bigger areas and check each piece.
 - Latitudes -60 to 80, longitudes -180 to 180, lon/lat order (EPSG:4326). Years 2000 to {latest}, from_year < to_year.
-- {limits.RATE_LIMIT_PER_MIN} requests per minute per IP, {limits.MAX_CONCURRENT} analyses at once, {int(limits.REQUEST_TIMEOUT_S)} s timeout. 429 and 503 set Retry-After.
+- {config.rate_limit_per_min()} requests per minute per IP, {limits.MAX_CONCURRENT} analyses at once, {int(limits.REQUEST_TIMEOUT_S)} s timeout. 429, 502, 503 and 504 set Retry-After.
 - Disagreement rule (WorldCover, and the same rule for the JRC map in `jrc_gfc2020.datasets_disagree`): more than {int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} ha.
 
 ## Errors
@@ -217,7 +218,7 @@ def api_catalog(base_url, docs=True):
             {
                 "anchor": base_url + "/v1/check",
                 "service-desc": [{"href": base_url + "/openapi.json", "type": "application/json"}],
-                "service-doc": [{"href": base_url + "/llms.txt", "type": "text/plain"}] + ([{"href": base_url + "/docs", "type": "text/html"}] if docs else []),
+                "service-doc": [{"href": base_url + "/llms.txt", "type": "text/plain"}, {"href": base_url + "/api-docs", "type": "text/html"}] + ([{"href": base_url + "/docs", "type": "text/html"}] if docs else []),
                 "status": [{"href": base_url + "/health", "type": "application/json"}],
             }
         ]

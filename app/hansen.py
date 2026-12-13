@@ -12,8 +12,10 @@ import os
 from collections import defaultdict
 
 import numpy as np
+from shapely.geometry import box
 
-from . import config, tilecache
+from . import config, deadline, tilecache
+from .errors import ApiError
 
 HANSEN_BASE = os.environ.get(
     "HANSEN_BASE",
@@ -80,18 +82,63 @@ def pixel_area_ha(lat: float) -> float:
     return (PIXEL_DEG * M_PER_DEG) ** 2 * math.cos(math.radians(lat)) / 1e4
 
 
+class HansenUnavailable(Exception):
+    """The Hansen read failed or ran out of time even after one retry. `timed_out` says which. The message is safe to show."""
+
+    def __init__(self, message, timed_out=False):
+        super().__init__(message)
+        self.timed_out = timed_out
+
+
+def read_window_retry(tid, bbox, budget_end):
+    """read_window with a per-attempt deadline and ONE automatic retry (a cold or stalled connection is usually fine the second time).
+    Never waits past budget_end (a deadline.now() value). Raises HansenUnavailable."""
+    last_timeout = False
+    for attempt in (1, 2):
+        left = budget_end - deadline.now()
+        if left <= 0:
+            break
+        try:
+            return deadline.call(read_window, tid, bbox, seconds=min(deadline.HANSEN_ATTEMPT_S, left), core=True)
+        except deadline.DeadlineExceeded:
+            last_timeout = True
+        except OSError:  # includes rasterio's RasterioIOError
+            last_timeout = False
+    if last_timeout:
+        raise HansenUnavailable("the Hansen tree cover data server did not answer in time", timed_out=True)
+    raise HansenUnavailable("the Hansen tree cover data server could not be read", timed_out=False)
+
+
+def pixel_window(bbox, transform, width, height):
+    """The whole-pixel window covering bbox: floor the near edge, ceil the far edge, at least one pixel each way.
+
+    from_bounds().round_lengths() rounds each length separately, so a box narrower than about half a pixel came out
+    0 wide and the mask step crashed. Taking every pixel the box touches is also the only sound reading of a
+    sub-pixel plot. Clamped to the raster, and never empty for a box that overlaps it.
+    """
+    x0, y0 = (bbox[0] - transform.c) / transform.a, (bbox[3] - transform.f) / transform.e  # upper-left (north-up grid, no rotation)
+    x1, y1 = (bbox[2] - transform.c) / transform.a, (bbox[1] - transform.f) / transform.e  # lower-right
+    eps = 1e-6
+    c0 = min(max(int(math.floor(min(x0, x1) + eps)), 0), width - 1)
+    r0 = min(max(int(math.floor(min(y0, y1) + eps)), 0), height - 1)
+    c1 = min(max(int(math.ceil(max(x0, x1) - eps)), c0 + 1), width)
+    r1 = min(max(int(math.ceil(max(y0, y1) - eps)), r0 + 1), height)
+    from rasterio.windows import Window
+
+    return Window(c0, r0, c1 - c0, r1 - r0)
+
+
 def read_window(tid: str, bbox):
     """Return (loss, treecover, transform) for the bbox clipped to one tile."""
     import rasterio
-    from rasterio.windows import from_bounds
 
     with rasterio.Env(
         GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
         CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
-        GDAL_HTTP_TIMEOUT="120",
+        **deadline.gdal_options(core=True),  # per-request timeout, connect timeout, one GDAL retry, stalled-transfer abort
     ):
         with rasterio.open(layer_path("lossyear", tid)) as ds:
-            win = from_bounds(*bbox, transform=ds.transform).round_offsets().round_lengths()
+            win = pixel_window(bbox, ds.transform, ds.width, ds.height)
             loss = ds.read(1, window=win)
             transform = ds.window_transform(win)
         with rasterio.open(layer_path("treecover2000", tid)) as ds:
@@ -164,6 +211,8 @@ def combine(parts):
         for k, v in p.get("worldcover", {}).items():
             extra[k] += v
     total["loss_ha_by_year"] = dict(sorted(by_year.items()))
+    if any(p.get("sub_pixel_plot") for p in parts):
+        total["sub_pixel_plot"] = True  # smaller than one 30 m pixel: status comes from the pixel(s) it touches
     if wc_error:
         total["worldcover_error"] = wc_error  # partial WorldCover sums would be misleading, so drop them
     elif extra:
@@ -194,58 +243,102 @@ def analyse(geom, min_canopy=30, from_year=2020, to_year=LATEST_YEAR, baseline=N
 
     minx, miny, maxx, maxy = geom.bounds
     parts = []
+    budget_end = deadline.now() + deadline.BUDGET_S  # the whole analysis stops waiting here, before the request timeout fires
     for tid in tiles_for_bbox(minx, miny, maxx, maxy):
         tminx, tminy, tmaxx, tmaxy = tile_bounds(tid)
         bbox = (max(minx, tminx), max(miny, tminy), min(maxx, tmaxx), min(maxy, tmaxy))
         if bbox[0] >= bbox[2] or bbox[1] >= bbox[3]:
             continue
-        loss, tc, transform = read_window(tid, bbox)
+        loss, tc, transform = read_window_retry(tid, bbox, budget_end)
         mask = geometry_mask([geom], out_shape=loss.shape, transform=transform, invert=True)
         rows = np.arange(loss.shape[0])
         lats = transform.f + (rows + 0.5) * transform.e
         row_ha = np.array([pixel_area_ha(float(l)) for l in lats])
+        sub_pixel = False
+        piece = geom.intersection(box(*bbox))
+        piece_ha = 0.0 if piece.is_empty else piece.area * M_PER_DEG ** 2 * math.cos(math.radians(piece.centroid.y)) / 1e4
+        if not mask.any() or (0 < piece_ha < float(row_ha.min())):
+            # Smaller than one pixel, or a sliver holding no pixel centre. Use the pixels the plot touches for the forest
+            # and loss status, and scale their area down to the plot's true area, so the reported area stays honest.
+            touched = geometry_mask([geom], out_shape=loss.shape, transform=transform, invert=True, all_touched=True)
+            if not touched.any() and not piece.is_empty:
+                # so small that rasterio finds no pixel at all (for example 1e-8 degrees, on a pixel corner): take the pixel holding its centroid
+                c = piece.centroid
+                col = min(max(int((c.x - transform.c) / transform.a), 0), touched.shape[1] - 1)
+                row = min(max(int((c.y - transform.f) / transform.e), 0), touched.shape[0] - 1)
+                touched[row, col] = True
+            touched_ha = float((row_ha[:, None] * touched).sum())
+            if touched.any() and touched_ha > 0 and piece_ha > 0:
+                mask, row_ha, sub_pixel = touched, row_ha * (piece_ha / touched_ha), True
         part = summarize(loss, tc, mask, row_ha, min_canopy, from_year, to_year)
-        if baseline == "worldcover2020":
+        if sub_pixel:
+            part["sub_pixel_plot"] = True
+        n_rows, n_cols = loss.shape
+        jobs = {}  # layer -> (error field, label, future). Each runs in parallel and gets its own deadline.
+
+        def wc_layer():
             from . import worldcover
 
             try:  # the baseline is an extra: a failure here must not cost the Hansen result
-                wc = worldcover.read_classes(transform.c, transform.f, loss.shape[0], loss.shape[1])
-                part["worldcover"] = worldcover.summarize(loss, tc, wc, mask, row_ha, min_canopy, to_year)
+                wc = worldcover.read_classes(transform.c, transform.f, n_rows, n_cols)
+                return {"worldcover": worldcover.summarize(loss, tc, wc, mask, row_ha, min_canopy, to_year)}
             except worldcover.WorldCoverUnavailable as e:
-                part["worldcover_error"] = str(e)
+                return {"worldcover_error": str(e)}
             except Exception as e:  # noqa: BLE001
-                part["worldcover_error"] = f"WorldCover comparison failed ({type(e).__name__})"
-        if jrc_baseline:
+                return {"worldcover_error": f"WorldCover comparison failed ({type(e).__name__})"}
+
+        def jrc_layer():
             from . import jrc
 
             try:  # an extra, like WorldCover: a failure here must not cost the Hansen result
-                frac, decimated = jrc.read_forest_fraction(transform.c, transform.f, loss.shape[0], loss.shape[1])
-                part["jrc"] = jrc.summarize(loss, tc, frac, mask, row_ha, min_canopy, to_year)
-                part["jrc_decimated"] = decimated
+                frac, decimated = jrc.read_forest_fraction(transform.c, transform.f, n_rows, n_cols)
+                return {"jrc": jrc.summarize(loss, tc, frac, mask, row_ha, min_canopy, to_year), "jrc_decimated": decimated}
             except jrc.JrcUnavailable as e:
-                part["jrc_error"] = str(e)
+                return {"jrc_error": str(e)}
             except Exception as e:  # noqa: BLE001
-                part["jrc_error"] = f"EU JRC GFC2020 comparison failed ({type(e).__name__})"
-        if natural_forest:
+                return {"jrc_error": f"EU JRC GFC2020 comparison failed ({type(e).__name__})"}
+
+        def nf_layer():
             from . import natural_forest as nf
 
             try:  # an extra too: a failure here must not cost the Hansen result
-                natural, no_data, decimated = nf.read_natural_fraction(transform.c, transform.f, loss.shape[0], loss.shape[1])
-                part["natural_forest"] = nf.summarize(loss, tc, natural, no_data, mask, row_ha, min_canopy, to_year)
-                part["natural_forest_decimated"] = decimated
+                natural, no_data, decimated = nf.read_natural_fraction(transform.c, transform.f, n_rows, n_cols)
+                return {"natural_forest": nf.summarize(loss, tc, natural, no_data, mask, row_ha, min_canopy, to_year), "natural_forest_decimated": decimated}
             except nf.NaturalForestUnavailable as e:
-                part["natural_forest_error"] = str(e)
+                return {"natural_forest_error": str(e)}
             except Exception as e:  # noqa: BLE001
-                part["natural_forest_error"] = f"Natural Forests of the World comparison failed ({type(e).__name__})"
-        if typology:
+                return {"natural_forest_error": f"Natural Forests of the World comparison failed ({type(e).__name__})"}
+
+        def ft_layer():
             from . import forest_typology as ft
 
             try:  # an extra too: a failure here must not cost the Hansen result
-                part["forest_typology"], part["forest_typology_decimated"] = ft.analyse(
-                    typology, loss, tc, mask, row_ha, min_canopy, to_year, transform.c, transform.f)
+                res, decimated = ft.analyse(typology, loss, tc, mask, row_ha, min_canopy, to_year, transform.c, transform.f)
+                return {"forest_typology": res, "forest_typology_decimated": decimated}
             except ft.ForestTypologyUnavailable as e:
-                part["forest_typology_error"] = str(e)
+                return {"forest_typology_error": str(e)}
             except Exception as e:  # noqa: BLE001
-                part["forest_typology_error"] = f"Forest Typology comparison failed ({type(e).__name__})"
+                return {"forest_typology_error": f"Forest Typology comparison failed ({type(e).__name__})"}
+
+        def start(error_field, label, layer_fn):
+            try:
+                jobs[error_field] = (label, deadline.submit(layer_fn))
+            except ApiError:  # the reader pool is full: skip this comparison, keep the Hansen result
+                part[error_field] = f"{label} comparison skipped: the server is busy reading satellite data, retry shortly"
+
+        if baseline == "worldcover2020":
+            start("worldcover_error", "WorldCover", wc_layer)
+        if jrc_baseline:
+            start("jrc_error", "EU JRC GFC2020", jrc_layer)
+        if natural_forest:
+            start("natural_forest_error", "Natural Forests of the World", nf_layer)
+        if typology:
+            start("forest_typology_error", "Forest Typology", ft_layer)
+        layer_end = min(deadline.now() + deadline.LAYER_S, budget_end)  # one shared start, so the layers wait side by side, not in a row
+        for error_field, (label, fut) in jobs.items():
+            try:
+                part.update(deadline.wait(fut, layer_end - deadline.now()))
+            except deadline.DeadlineExceeded:
+                part[error_field] = f"{label} comparison timed out (the data server was slow); the Hansen result is complete, retry later for this comparison"
         parts.append(part)
     return combine(parts)

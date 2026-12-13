@@ -83,7 +83,7 @@ def _external_refs(html):
 def test_page_loads_no_third_party_script_or_stylesheet():
     page = client.get("/")
     assert page.status_code == 200
-    assert _external_refs(page.text) == []
+    assert [r for r in _external_refs(page.text) if "//testserver/" not in r] == []  # the canonical link points at this very server
     assert "unpkg.com" not in page.text and "jsdelivr" not in page.text
 
 

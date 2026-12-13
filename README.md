@@ -1,60 +1,84 @@
 # Global deforestation check API
 
-Give it a plot polygon anywhere between 60S and 80N and two years. One call to `/v1/check` returns the tree cover at the first year, the tree cover lost between the years and loss by year, an ESA WorldCover 2020 baseline, the EU JRC 2020 forest map (the EUDR reference map) a Natural Forests of the World 2020 plantation check and a Forest Typology (ForTy) v2 beta annual check next to it, a flag when the two datasets disagree, and recent activity for the same polygon: forest alerts (GFW integrated alerts, RADD, or DIST-ALERT as the last resort) and active fires.
+Send a plot polygon anywhere between 60°S and 80°N and two years. Get back how much tree cover was there, how much was lost, and where the satellite datasets disagree.
 
-> **Licence notice: Natural Forests of the World 2020 layer.** Its licence terms are **unresolved** (the authors' README says both "research and non-commercial use" and CC-BY). It is on by default for local use. **Public hosting needs the licence clarified with the authors first**; until then run public instances with `PUBLIC_MODE=true` (or `NATURAL_FOREST_ENABLED=false`). Details and the exact wording: [DATA-LICENCES.md](DATA-LICENCES.md).
+Free to call, no payment and no API key. One service, four ways in: a **website**, a **REST API**, an **MCP server** and **`/llms.txt`** for AI agents.
 
-> **Licence and status notice: Forest Typology (ForTy) v2 beta layer.** It is a **BETA**, no accuracy statement is published for the annual series, and its licence is **UNVERIFIED at source** (Google says only "open license"; the only licence text is a third-party mirror's metadata). It is on by default for local use. **Before public hosting, verify the licence with the producer**, or run with `PUBLIC_MODE=true` (or `FOREST_TYPOLOGY_ENABLED=false`). Details: [DATA-LICENCES.md](DATA-LICENCES.md).
+## Try it
 
-There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart, and which alert source answered and how fresh it is).
+- **Website (draw a plot):** https://deforestation-api.onrender.com/
+- **API docs (every field, examples, errors):** https://deforestation-api.onrender.com/api-docs
 
-### Satellite imagery and overlays on the page
+```bash
+curl -X POST https://deforestation-api.onrender.com/v1/check \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "geometry": {"type": "Polygon", "coordinates": [[
+      [-62.80, -10.20], [-62.79, -10.20], [-62.79, -10.19],
+      [-62.80, -10.19], [-62.80, -10.20]]]},
+    "from_year": 2020,
+    "to_year": 2025
+  }'
+```
 
-The layers button on the map switches the basemap between the street map and NASA GIBS satellite imagery (VIIRS NOAA-21 and MODIS Aqua daily true colour at about 250 m, and Sentinel-2 at 30 m through NASA HLS, which is patchy: only some dates and places have a tile), and toggles two overlays on top: **tree cover loss** (Hansen/UMD, painted for the years in the form) and **forest alerts** (GFW integrated alerts or RADD, last N days). The tiles are loaded by the browser straight from NASA and Global Forest Watch. Overlay tiles are encoded data, not pictures, so the page decodes them on a canvas (`web/overlays.js`). `GET /v1/overlays` returns the tile URLs, dataset versions and credit text the page uses.
+Trimmed response (a ~122 ha plot in Rondonia, Brazil, canopy 30 percent):
 
-Limits you should know. Imagery is coarse and cloudy, so it shows landscape, not single plots. The loss overlay is not filtered by canopy density (it shows loss wherever there was tree cover in 2000), so it can show more than the numbers count at your `min_canopy`. Alerts cover the tropics only and a blank alert layer is not a clean result. Licence checks for every imagery source, including the ones rejected, are in `DATA-LICENCES.md`.
+```json
+{
+  "summary": "Hansen detected 2.1 ha of tree cover loss between 2020 and 2025 in this 122.0 ha area, 11.6 percent of the 18.4 ha of tree cover (canopy 30 percent or more) present at 2020. ... This is tree cover loss from satellite data, not a legal finding of deforestation, and it is not enough on its own for EUDR or other due diligence.",
+  "from_year": 2020,
+  "to_year": 2025,
+  "min_canopy": 30,
+  "area_ha": 121.965,
+  "forest_ha_at_from_year": 18.371,
+  "loss_ha_between": 2.134,
+  "loss_ha_by_year": { "2022": 0.381, "2023": 0.152, "2024": 1.372, "2025": 0.229 },
+  "datasets_disagree": null
+}
+```
 
-## What it measures, and what it does not
+This example was produced with the comparison datasets switched off (`"baseline": "none"`, `"jrc_baseline": false`, and the other optional layers off), so `datasets_disagree` is `null`. On a default request the response also carries the WorldCover and EU JRC blocks, `datasets_disagree` becomes `true` or `false`, and `recent_activity` is added where available.
 
-- It measures **tree cover loss** (UMD/Hansen). It does **not** measure legal deforestation. Plantation harvest, fire and natural disturbance count as loss. Tree cover gain after 2000 is ignored.
+The live instance runs on a free host: the first request after it has been idle can take about a minute. See [the public instance](#public-instance-and-self-hosting) for its limits.
+
+## What it tells you, and what it does not
+
+**It tells you**
+
+- The tree cover at the first year, the tree cover lost between the two years, and the loss by year (UMD/Hansen Global Forest Change v1.13, 2000 to 2025).
+- A baseline from ESA WorldCover 2020 and the EU JRC 2020 forest map (the EUDR reference map), and a flag (`datasets_disagree`) when the datasets disagree about how much forest is there.
+- Where available: a Natural Forests of the World 2020 plantation check, a Forest Typology (ForTy) v2 beta annual check, recent forest alerts and active fires for the same polygon.
+
+**It does not tell you**
+
+- It measures **tree cover loss**. It does **not** measure legal deforestation. Plantation harvest, fire and natural disturbance count as loss. Tree cover gain after 2000 is ignored.
 - It is **not enough on its own for formal due diligence** such as EUDR. EUDR uses the FAO forest definition and the EU JRC 2020 forest map as reference. This API shows the JRC map next to Hansen (`jrc_gfc2020`) as a risk reference, not legal proof, and does not apply the FAO definition.
-- **Biome caveats.** Hansen canopy is weak in dry savanna, tree crops and agroforestry, anywhere in the world. The forest number swings hard with the canopy threshold (see the spot checks below). Check known plots before trusting a number, and do not read a single threshold as truth.
+- **Biome caveats.** Hansen canopy is weak in dry savanna, tree crops and agroforestry, anywhere in the world. The forest number swings hard with the canopy threshold (see the [spot checks](#spot-checks-on-real-plots)). Check known plots before trusting a number, and do not read a single threshold as truth.
 - **Alerts are tropical only.** GFW integrated alerts cover 30N to 30S, RADD the humid tropical forests of South America, Central America, sub-Saharan Africa and Southeast Asia. Outside that, no alert source returns data, and the response says so instead of reporting zero.
-- Polygon bounding boxes are capped at 1 degree per side.
-
-## Run
-
-    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-    .venv/bin/uvicorn app.main:app --port 8099
-    open http://127.0.0.1:8099/
-    .venv/bin/python -m pytest
-
-### Speed: local tile cache
-
-The public Hansen tiles are striped GeoTIFFs, so reading them live over HTTP is slow. The server therefore keeps a local cache of tiled, compressed Cloud Optimized GeoTIFFs in `HANSEN_CACHE` (default `data/hansen`, gitignored).
-
-- **Cache on first use.** The first request for a tile that is not cached is answered over plain HTTP, exactly as before. The server also queues that tile for a background download and conversion, so the next request for that area is fast. One tile is a pair of files, about 0.3 to 1 GB downloaded per tile. Any failure (full disk, unwritable folder, network fault) is logged and the server just keeps using HTTP. A tile that failed is not retried for 15 minutes.
-- **Bounded.** `HANSEN_CACHE_MAX_MB` (default 4096) caps the cache folder. When a new tile would not fit, it is not downloaded. Nothing is ever evicted, so a full cache stops growing instead of deleting tiles you fetched on purpose. `HANSEN_AUTOCACHE=0` turns the feature off.
-- **Pre-fetch.** `scripts/fetch_tiles.py` warms the cache ahead of time for any tiles, by name or by bounding box. Hansen tiles are 10 by 10 degrees, named by the upper-left corner:
-
-      .venv/bin/python -I scripts/fetch_tiles.py --tiles 10S_070W 10N_110E --workers 8
-      .venv/bin/python -I scripts/fetch_tiles.py --bbox -63 -11 -62 -10     # minx miny maxx maxy, lon/lat
-      .venv/bin/python -I scripts/fetch_tiles.py --bbox 95 -6 120 8 --dry-run   # just list the tiles
-
-`HANSEN_BASE` and `HANSEN_NAME` still point the fallback at another folder or mirror (a local folder is read as is and is never auto-cached).
-
-Measured on a 2 km plot in northern Nigeria (bbox 9.99,8.00,10.01,8.02, two tiles), same machine, same day:
-
-| Reads | Seconds |
-|---|---|
-| Live over HTTP, no cache | 19.3 s (an earlier run on a slower connection took about 98 s) |
-| Local COG cache | 0.1 s (same numbers) |
+- Polygon bounding boxes are capped at 1 degree per side (0.25 degree on the public instance).
+- A fire or an alert is a hint, not proof.
 
 ## Endpoints
 
 All `POST` endpoints take a GeoJSON `Polygon` or `MultiPolygon` in lon/lat.
 
-### POST /v1/check
+| Endpoint | What it does |
+|---|---|
+| `POST /v1/check` | One plot, two years. Hansen loss, baselines, disagreement flag, recent activity, plain-language `summary`. |
+| `POST /v1/check-batch` | Many plots in one call (GeoJSON FeatureCollection or CSV of points). Up to 50 plots, 10 on the public instance. |
+| `POST /v1/report` | A printable HTML or JSON report for one plot or a batch. |
+| `POST /v1/fires` | NASA FIRMS active fires inside a polygon, last 1 to 5 days. Needs a server-side key. |
+| `POST /v1/dist-alerts` | NASA OPERA DIST-ALERT. **Unverified** against live data, needs an Earthdata login. |
+| `GET /v1/overlays` | Tile URLs, dataset versions and credit text the website uses. |
+| `GET /health` | Liveness check. |
+| `GET /llms.txt` | Plain-text brief for AI agents. |
+| `GET /openapi.json` | OpenAPI description. |
+| `GET /api-docs` | Readable API documentation. |
+
+The full reference for each endpoint is in the collapsible sections below and at `/api-docs`.
+
+<details>
+<summary><strong>POST /v1/check: request, the seven result blocks, recent_activity</strong></summary>
 
     {"geometry": {...}, "from_year": 2020, "to_year": 2025, "min_canopy": 30}
 
@@ -107,7 +131,10 @@ Alerts are not limited to any country: you can send a plot anywhere between 60°
 - Live runs through `/v1/check` on small plots in Rondonia, central Amazon, the Congo basin, Borneo, Cote d'Ivoire and northern Nigeria all picked `gfw_integrated_alerts`.
 - Tropical places I did not probe are not claimed. A probe with no data means the tile showed no alerts at all; I cannot tell from here whether that is outside coverage or simply nothing flagged.
 
-### POST /v1/check-batch
+</details>
+
+<details>
+<summary><strong>POST /v1/check-batch: many plots in one call</strong></summary>
 
 Many plots in one call, up to 50 (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON FeatureCollection **or** a CSV of points. The same options as `/v1/check` (`from_year`, `to_year`, `min_canopy`, `baseline`, `recent_activity`, `alert_days` and the rest) apply to every plot.
 
@@ -123,7 +150,10 @@ Many plots in one call, up to 50 (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON 
 
 The drawing page has an upload box for this: pick a GeoJSON or CSV file, get the combined result, a results table, the plots drawn on the map and a CSV download of the table. The MCP tool `check_many` does the same for agents.
 
-### POST /v1/report
+</details>
+
+<details>
+<summary><strong>POST /v1/report: printable report for one plot or a batch</strong></summary>
 
 A downloadable report for one plot or a batch. The body is a `/v1/check` body (`geometry`) or a `/v1/check-batch` body (`geojson` or `csv`), plus `format`:
 
@@ -136,13 +166,18 @@ A downloadable report for one plot or a batch. The body is a `/v1/check` body (`
 
 The result panel and the batch panel on the drawing page have **Download report (printable)** and **Report as JSON** buttons that call this endpoint with the same inputs.
 
-### POST /v1/fires
+</details>
+
+<details>
+<summary><strong>POST /v1/fires and POST /v1/dist-alerts</strong></summary>
+
+#### POST /v1/fires
 
     {"geometry": {...}, "days": 5}
 
 NASA FIRMS active fire detections inside the polygon for the last 1 to 5 days (the FIRMS area API allows 1 to 5). Needs a free MAP_KEY in `FIRMS_MAP_KEY` (env or a gitignored `.env`). The default source is `VIIRS_NOAA21_NRT`, because `VIIRS_SNPP_NRT` stopped updating on 2026-11-02; override with `FIRMS_SOURCE`. A fire is a hint, not proof of clearing.
 
-### POST /v1/dist-alerts  (UNVERIFIED against live data)
+#### POST /v1/dist-alerts (UNVERIFIED against live data)
 
     {"geometry": {...}, "days": 30}
 
@@ -153,18 +188,114 @@ To enable it, as the account owner:
 1. Log in at https://urs.earthdata.nasa.gov, open Generate Token, and export it before starting the server: `export EARTHDATA_TOKEN=...`. Or add a line `machine urs.earthdata.nasa.gov login <username> password <password>` to `~/.netrc` and `chmod 600 ~/.netrc`.
 2. Call the endpoint on a plot you know and compare against the GFW map before trusting it.
 
-### Deploy
+</details>
 
-The repo has a `Dockerfile` for any container host. It uses a slim Python base pinned by patch tag and digest (`python:3.12.16-slim@sha256:...`, resolved from the Docker Hub registry API on 2026-12-13) and the manylinux wheels of rasterio and shapely (GDAL and GEOS come inside the wheels; the one apt package needed is `libexpat1`), runs as a non-root user (UID 1000), listens on `$PORT` (default 7860, the port Hugging Face Spaces expects), and has a healthcheck on `/health`. No secrets and no `.env` go into the image (`.dockerignore`), and `data/` is created empty. The MCP server is **not** in the image: it speaks stdio and runs on the caller's own machine, so shipping it would only add the `mcp` SDK. The image installs `requirements-docker.txt` (runtime only, no pytest): every direct and transitive dependency is pinned with hashes and installed with `--require-hashes`. `requirements-docker.in` holds the top-level pins and the `uv pip compile` command that regenerates the lock for Python 3.12; the pins are the versions the tests ran on. The app code in the image is owned by root and read-only for the app user, which can write only the tile cache; `LICENSE` and `DATA-LICENCES.md` are copied into the image.
+<details>
+<summary><strong>The website: satellite imagery and overlays</strong></summary>
+
+There is a drawing page at `/` (draw or paste a polygon, pick years, see the numbers and a loss chart, and which alert source answered and how fresh it is).
+
+The layers button on the map switches the basemap between the street map and NASA GIBS satellite imagery (VIIRS NOAA-21 and MODIS Aqua daily true colour at about 250 m, and Sentinel-2 at 30 m through NASA HLS, which is patchy: only some dates and places have a tile), and toggles two overlays on top: **tree cover loss** (Hansen/UMD, painted for the years in the form) and **forest alerts** (GFW integrated alerts or RADD, last N days). The tiles are loaded by the browser straight from NASA and Global Forest Watch. Overlay tiles are encoded data, not pictures, so the page decodes them on a canvas (`web/overlays.js`). `GET /v1/overlays` returns the tile URLs, dataset versions and credit text the page uses.
+
+Limits you should know. Imagery is coarse and cloudy, so it shows landscape, not single plots. The loss overlay is not filtered by canopy density (it shows loss wherever there was tree cover in 2000), so it can show more than the numbers count at your `min_canopy`. Alerts cover the tropics only and a blank alert layer is not a clean result. Licence checks for every imagery source, including the ones rejected, are in `DATA-LICENCES.md`.
+
+</details>
+
+## Public instance and self-hosting
+
+| | Public instance | Self-hosted |
+|---|---|---|
+| Where | https://deforestation-api.onrender.com (Render free tier) | your machine or container host |
+| Mode | `PUBLIC_MODE=true` | local run: off. Docker image: on by default (`-e PUBLIC_MODE=false` turns it off) |
+| Rate limit | 10 requests per minute per client | 30 per minute (tunable) |
+| Plots per batch | 10 | 50 (tunable) |
+| Polygon size | bounding box sides up to 0.25 degree | up to 1 degree (tunable) |
+| Natural Forests and Forest Typology layers | off, until their licences are resolved | on |
+| Alerts and fires | off, until licences or keys allow | on (fires need a free FIRMS key, DIST-ALERT an Earthdata login) |
+| Cold start | the first request after idle can take about a minute | none |
+
+The public instance leaves on Hansen tree cover loss, ESA WorldCover, the EU JRC map and NASA GIBS imagery. The exact list of what public mode switches off and why is in [Public mode](#public-mode-exactly-what-it-does) and in [DATA-LICENCES.md](DATA-LICENCES.md).
+
+> **Licence notice: Natural Forests of the World 2020 layer.** Its licence terms are **unresolved** (the authors' README says both "research and non-commercial use" and CC-BY). It is on by default for local use. **Public hosting needs the licence clarified with the authors first**; until then run public instances with `PUBLIC_MODE=true` (or `NATURAL_FOREST_ENABLED=false`). Details and the exact wording: [DATA-LICENCES.md](DATA-LICENCES.md).
+
+> **Licence and status notice: Forest Typology (ForTy) v2 beta layer.** It is a **BETA**, no accuracy statement is published for the annual series, and its licence is **UNVERIFIED at source** (Google says only "open license"; the only licence text is a third-party mirror's metadata). It is on by default for local use. **Before public hosting, verify the licence with the producer**, or run with `PUBLIC_MODE=true` (or `FOREST_TYPOLOGY_ENABLED=false`). Details: [DATA-LICENCES.md](DATA-LICENCES.md).
+
+### Run locally
+
+    python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+    .venv/bin/uvicorn app.main:app --port 8099
+    open http://127.0.0.1:8099/
+    .venv/bin/python -m pytest
+
+### Run with Docker
 
     docker build -t deforestation-api .
     docker run --rm -p 7860:7860 deforestation-api
     # optional server-side keys, passed at run time and never echoed by the API:
     docker run --rm -p 7860:7860 -e FIRMS_MAP_KEY=... -e EARTHDATA_TOKEN=... deforestation-api
 
-The image sets `PUBLIC_MODE=true` so a container starts with the switches below (it is not a security guarantee: read what it leaves on). Pass `-e PUBLIC_MODE=false` for a private copy that behaves like a local run. The image was built and smoke-tested on 2026-12-13 for `linux/amd64` (`docker build --platform linux/amd64 .`; the hash lock targets x86_64, so a plain build on an ARM machine fails because there is no matching rasterio wheel in the lock). In that container the page loads, `X-Public-Mode: 1` is set, `/docs` is 404 and a bad request returns the structured error. A first real-plot check failed with a 500 (`libexpat.so.1` missing from the slim image); after adding `libexpat1` the same 123 ha Cross River plot returned a full result with Hansen, WorldCover and JRC in the container.
+The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (it is not a security guarantee: read what it leaves on). Pass `-e PUBLIC_MODE=false` for a private copy that behaves like a local run. On an ARM machine build with `docker build --platform linux/amd64 .` (the hash lock targets x86_64).
 
-**Public mode.** `PUBLIC_MODE=true` (default off outside the image). Exactly what it does:
+### Deploy on Render (free)
+
+`render.yaml` in the repo describes the service: in Render choose New, Blueprint, connect this GitHub repo, and set `PUBLIC_BASE_URL` to the URL it gives you. It starts in public mode. The free web service needs no payment method.
+
+### Environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | 7860 | Port the container listens on |
+| `PUBLIC_MODE` | `true` in the image, off otherwise | The public switch above |
+| `BASEMAP_URL` | OpenFreeMap vector style in public mode, OpenStreetMap otherwise | Leaflet raster tile URL template, for example `https://tiles.example.org/{z}/{x}/{y}.png`; overrides either default |
+| `BASEMAP_ATTRIBUTION` | empty | Credit text for that provider, shown on the map. The map writes it into the page as HTML, so the server cuts it down first: plain text and `<a href="https://...">` links only (http or https; every other tag, every attribute but `href`, script and style content are dropped, and `rel="noopener noreferrer"` is set on each link). The built-in OpenFreeMap and OpenStreetMap credits keep their links |
+| `CORS_ORIGINS` | none in public mode, `*` otherwise | Comma separated allowed origins |
+| `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per plot (capped at this limit) |
+| `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
+| `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
+| `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |
+| `PUBLIC_BASE_URL` | unset | Absolute URL of this server, for example `https://deforestation.example.org`, used for the links in `/llms.txt` and `/.well-known/api-catalog`. Unset: the `Host` header is used only if it looks like a host name, else the links are relative |
+| `TRUST_PROXY` | off | Set to `1` only when your own proxy sits in front, so limits see the real client IP instead of the proxy's. Read the next two rows before turning it on |
+| `TRUSTED_PROXY_HOPS` | 1 | How many proxies you run in front of the app. The client IP is the Nth entry of `X-Forwarded-For` counted from the RIGHT, because each proxy appends the address it saw and everything to the left is written by the caller. A header with fewer entries, or an entry that is not an IP address, falls back to the socket peer (so everyone behind the proxy shares one bucket: fail closed) |
+| `CLIENT_IP_HEADER` | unset | Optional name of a header your platform sets to the client IP and overwrites if a caller sends it (for example `Fly-Client-IP`). Used only with `TRUST_PROXY=1`, checked before `X-Forwarded-For`; an invalid value is ignored. Leave unset unless the platform documents that it replaces the header |
+| `RECENT_TIMEOUT_S` | 30 | Seconds the recent-activity lookup (fires, alerts) may take before it is marked unavailable |
+| `HANSEN_ATTEMPT_S` | 40 | Seconds for one try at the core Hansen read (retried once) |
+| `LAYER_DEADLINE_S` | 25 | Seconds each comparison layer (WorldCover, JRC, natural forest, typology) may take, all in parallel |
+| `MAX_INFLIGHT_PER_IP` | 2 | Analyses one client may have running at once, never above half of `MAX_CONCURRENT`; more get 429 `too_many_concurrent` with `Retry-After` |
+| `PUBLIC_ALLOW_SHARED_KEYS` | false | Public mode only: allow FIRMS fires and DIST-ALERT, which use this server's own NASA credentials |
+| `PUBLIC_ALLOW_GFW` | false | Public mode only: allow reads of Global Forest Watch tiles (alert checks, loss and alert overlays) |
+| `FIRMS_MAP_KEY` | unset | Optional, NASA FIRMS fires |
+| `EARTHDATA_TOKEN` | unset | Optional, DIST-ALERT last-resort alerts |
+| `GFW_API_KEY` | unset | Not read by this version: the GFW sources used here need no key, so setting it does nothing |
+| `HANSEN_CACHE_MAX_MB` | 4096 | Cap on the local tile cache; `HANSEN_AUTOCACHE=0` turns the cache off |
+
+<details>
+<summary><strong>Speed: local Hansen tile cache</strong></summary>
+
+The public Hansen tiles are striped GeoTIFFs, so reading them live over HTTP is slow. The server therefore keeps a local cache of tiled, compressed Cloud Optimized GeoTIFFs in `HANSEN_CACHE` (default `data/hansen`, gitignored).
+
+- **Cache on first use.** The first request for a tile that is not cached is answered over plain HTTP, exactly as before. The server also queues that tile for a background download and conversion, so the next request for that area is fast. One tile is a pair of files, about 0.3 to 1 GB downloaded per tile. Any failure (full disk, unwritable folder, network fault) is logged and the server just keeps using HTTP. A tile that failed is not retried for 15 minutes.
+- **Bounded.** `HANSEN_CACHE_MAX_MB` (default 4096) caps the cache folder. When a new tile would not fit, it is not downloaded. Nothing is ever evicted, so a full cache stops growing instead of deleting tiles you fetched on purpose. `HANSEN_AUTOCACHE=0` turns the feature off.
+- **Pre-fetch.** `scripts/fetch_tiles.py` warms the cache ahead of time for any tiles, by name or by bounding box. Hansen tiles are 10 by 10 degrees, named by the upper-left corner:
+
+      .venv/bin/python -I scripts/fetch_tiles.py --tiles 10S_070W 10N_110E --workers 8
+      .venv/bin/python -I scripts/fetch_tiles.py --bbox -63 -11 -62 -10     # minx miny maxx maxy, lon/lat
+      .venv/bin/python -I scripts/fetch_tiles.py --bbox 95 -6 120 8 --dry-run   # just list the tiles
+
+`HANSEN_BASE` and `HANSEN_NAME` still point the fallback at another folder or mirror (a local folder is read as is and is never auto-cached).
+
+Measured on a 2 km plot in northern Nigeria (bbox 9.99,8.00,10.01,8.02, two tiles), same machine, same day:
+
+| Reads | Seconds |
+|---|---|
+| Live over HTTP, no cache | 19.3 s (an earlier run on a slower connection took about 98 s) |
+| Local COG cache | 0.1 s (same numbers) |
+
+</details>
+
+<details id="public-mode-exactly-what-it-does">
+<summary><strong>Public mode: exactly what it does</strong></summary>
+
+`PUBLIC_MODE=true` (default off outside the image).
 
 *Switched off by default*
 
@@ -189,61 +320,54 @@ The image sets `PUBLIC_MODE=true` so a container starts with the switches below 
 
 The per-layer table is in the "Public mode" section of DATA-LICENCES.md.
 
-**Browser security.** Every response carries `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`; HTML responses add `X-Frame-Options: DENY`. The referrer policy is the same one the map's tile layer sets, so tile requests still carry an origin `Referer` as OpenStreetMap's tile policy asks. The drawing page also gets a Content-Security-Policy: scripts only from this server (all page code is in files, none inline), images from this server, `data:` and `blob:`, NASA GIBS, the configured basemap origin and, when enabled, the GFW tile host; the report page keeps its own stricter policy. With the OpenFreeMap vector basemap (public mode default) it also allows `connect-src https://tiles.openfreemap.org` (the style, tiles, glyphs and sprite all come from that one host, read from the style JSON on 2026-12-13) and `worker-src blob:` plus `child-src blob:` for MapLibre's tile worker; there is no `unsafe-eval` and no inline script. Leaflet, Leaflet.draw, MapLibre GL JS and the MapLibre Leaflet plugin are served from `web/vendor/` (see its README for versions, licences and checksums), so the page makes no request to a script CDN. The page builds all text with `textContent` and hands Leaflet DOM nodes, never strings, for tooltips, so a plot id from an uploaded file cannot inject markup (a test scans the page for HTML sinks). Manual check: upload a CSV whose id is `<img src=x onerror=alert(1)>`, hover the plot on the map and read the results table; you should see the text, and no alert.
+</details>
 
-**Secret scanning.** `.gitleaks.toml` extends gitleaks' default rules and allowlists only the three fake token strings in `tests/test_public_mode.py` (path and string must both match); `gitleaks git .` runs clean.
+<details>
+<summary><strong>Docker image details</strong></summary>
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `PORT` | 7860 | Port the container listens on |
-| `PUBLIC_MODE` | `true` in the image, off otherwise | The public switch above |
-| `BASEMAP_URL` | OpenFreeMap vector style in public mode, OpenStreetMap otherwise | Leaflet raster tile URL template, for example `https://tiles.example.org/{z}/{x}/{y}.png`; overrides either default |
-| `BASEMAP_ATTRIBUTION` | empty | Credit text for that provider, shown on the map. The map writes it into the page as HTML, so the server cuts it down first: plain text and `<a href="https://...">` links only (http or https; every other tag, every attribute but `href`, script and style content are dropped, and `rel="noopener noreferrer"` is set on each link). The built-in OpenFreeMap and OpenStreetMap credits keep their links |
-| `CORS_ORIGINS` | none in public mode, `*` otherwise | Comma separated allowed origins |
-| `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per plot (capped at this limit) |
-| `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
-| `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
-| `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |
-| `PUBLIC_BASE_URL` | unset | Absolute URL of this server, for example `https://deforestation.example.org`, used for the links in `/llms.txt` and `/.well-known/api-catalog`. Unset: the `Host` header is used only if it looks like a host name, else the links are relative |
-| `TRUST_PROXY` | off | Set to `1` only when your own proxy sits in front, so limits see the real client IP instead of the proxy's. Read the next two rows before turning it on |
-| `TRUSTED_PROXY_HOPS` | 1 | How many proxies you run in front of the app. The client IP is the Nth entry of `X-Forwarded-For` counted from the RIGHT, because each proxy appends the address it saw and everything to the left is written by the caller. A header with fewer entries, or an entry that is not an IP address, falls back to the socket peer (so everyone behind the proxy shares one bucket: fail closed) |
-| `CLIENT_IP_HEADER` | unset | Optional name of a header your platform sets to the client IP and overwrites if a caller sends it (for example `Fly-Client-IP`). Used only with `TRUST_PROXY=1`, checked before `X-Forwarded-For`; an invalid value is ignored. Leave unset unless the platform documents that it replaces the header |
-| `MAX_INFLIGHT_PER_IP` | 2 | Analyses one client may have running at once, never above half of `MAX_CONCURRENT`; more get 429 `too_many_concurrent` with `Retry-After` |
-| `PUBLIC_ALLOW_SHARED_KEYS` | false | Public mode only: allow FIRMS fires and DIST-ALERT, which use this server's own NASA credentials |
-| `PUBLIC_ALLOW_GFW` | false | Public mode only: allow reads of Global Forest Watch tiles (alert checks, loss and alert overlays) |
-| `FIRMS_MAP_KEY` | unset | Optional, NASA FIRMS fires |
-| `EARTHDATA_TOKEN` | unset | Optional, DIST-ALERT last-resort alerts |
-| `GFW_API_KEY` | unset | Not read by this version: the GFW sources used here need no key, so setting it does nothing |
-| `HANSEN_CACHE_MAX_MB` | 4096 | Cap on the local tile cache; `HANSEN_AUTOCACHE=0` turns the cache off |
+The repo has a `Dockerfile` for any container host. It uses a slim Python base pinned by patch tag and digest (`python:3.12.16-slim@sha256:...`, resolved from the Docker Hub registry API on 2026-12-13) and the manylinux wheels of rasterio and shapely (GDAL and GEOS come inside the wheels; the one apt package needed is `libexpat1`), runs as a non-root user (UID 1000), listens on `$PORT` (default 7860, the port Hugging Face Spaces expects), and has a healthcheck on `/health`. No secrets and no `.env` go into the image (`.dockerignore`), and `data/` is created empty. The MCP server is **not** in the image: it speaks stdio and runs on the caller's own machine, so shipping it would only add the `mcp` SDK. The image installs `requirements-docker.txt` (runtime only, no pytest): every direct and transitive dependency is pinned with hashes and installed with `--require-hashes`. `requirements-docker.in` holds the top-level pins and the `uv pip compile` command that regenerates the lock for Python 3.12; the pins are the versions the tests ran on. The app code in the image is owned by root and read-only for the app user, which can write only the tile cache; `LICENSE` and `DATA-LICENCES.md` are copied into the image.
+
+The image was built and smoke-tested on 2026-12-13 for `linux/amd64` (`docker build --platform linux/amd64 .`; the hash lock targets x86_64, so a plain build on an ARM machine fails because there is no matching rasterio wheel in the lock). In that container the page loads, `X-Public-Mode: 1` is set, `/docs` is 404 and a bad request returns the structured error. A first real-plot check failed with a 500 (`libexpat.so.1` missing from the slim image); after adding `libexpat1` the same 123 ha Cross River plot returned a full result with Hansen, WorldCover and JRC in the container.
 
 **Slower first reads.** The image ships no tiles. The first request for an area reads Hansen over HTTP (about 20 s measured on a 2 km plot, see Speed above) and queues a background download to `/app/data/hansen`; later requests for that area are fast until the container is replaced. On a host with little disk, set `HANSEN_AUTOCACHE=0` or a small `HANSEN_CACHE_MAX_MB`. Run one worker only: the rate limit and concurrency cap are in memory.
 
-**Render (free), the route I chose.** Official pages (read 2026-12-13): the free web service needs no payment method, has 512 MB RAM and under one CPU, spins down after 15 minutes without traffic (the next request waits about a minute), and has an ephemeral disk. Render says it may suspend a free service that makes an uncommonly high volume of outbound traffic, with no figure given, and this app reads tiles from other servers, so watch it. I could not find Render's request timeout. `render.yaml` in the repo describes the service: in Render choose New, Blueprint, connect this GitHub repo, and set `PUBLIC_BASE_URL` to the URL it gives you. It starts in public mode. `TRUST_PROXY` is left off, so all callers share one rate-limit bucket (safe, strict) until you verify Render's proxy hop count the same way as described for Hugging Face below. Deployed on 2026-12-13 at https://deforestation-api.onrender.com (free plan, public mode): health OK, `/docs` 404, and a real 123 ha plot in Cross River returned a full result in about 8 seconds, measured from a cold-ish call. Per-user rate limiting is still in the shared-bucket state described here.
+</details>
 
-**Hugging Face Spaces.** Create a Docker Space and push this repo; the Space variables are the table above, and the keys go in as Secrets. The disk is ephemeral (about 50 GB), so the tile cache does not persist across restarts and every restart is a cold start again. The free tier may put a Space to sleep after about 48 hours idle and the first request then waits for a restart. **Hugging Face's own docs (read 2026-12-13) say creating a Docker Space requires a paid plan, so this is not a free route.** Spaces sits behind a proxy, so set `TRUST_PROXY=1` **and** `TRUSTED_PROXY_HOPS` to the number of proxies in front of the container. That number is a fact about the platform that I have not verified for Hugging Face: check it by sending a request with a forged `X-Forwarded-For: 1.2.3.4` and reading what the app logs or `limits.client_ip` returns (it must be your real address, not `1.2.3.4`). If you cannot confirm the hop count, leave `TRUST_PROXY` off: all callers then share one bucket, which is safe but strict.
+<details>
+<summary><strong>Hosting notes: Render, Hugging Face Spaces, home Mac, map tiles, GFW tiles</strong></summary>
+
+**Render (free), the route I chose.** Official pages (read 2026-12-13): the free web service needs no payment method, has 512 MB RAM and under one CPU, spins down after 15 minutes without traffic (the next request waits about a minute), and has an ephemeral disk. Render says it may suspend a free service that makes an uncommonly high volume of outbound traffic, with no figure given, and this app reads tiles from other servers, so watch it. I could not find Render's request timeout. `render.yaml` in the repo describes the service: in Render choose New, Blueprint, connect this GitHub repo, and set `PUBLIC_BASE_URL` to the URL it gives you. It starts in public mode. Deployed on 2026-12-13 at https://deforestation-api.onrender.com (free plan, public mode): health OK, `/docs` 404, and a real 123 ha plot in Cross River returned a full result in about 8 seconds, measured from a cold-ish call. `render.yaml` sets `TRUST_PROXY=1` and `CLIENT_IP_HEADER=CF-Connecting-IP`; its comment records that, with these two set, 14 requests with rotating forged `X-Forwarded-For` got 429 after 10 (the forged values were ignored) while a second client on another IP was unaffected, and a forged `CF-Connecting-IP` was rejected with 403 at the edge.
+
+**Hugging Face Spaces.** Create a Docker Space and push this repo; the Space variables are the environment table above, and the keys go in as Secrets. The disk is ephemeral (about 50 GB), so the tile cache does not persist across restarts and every restart is a cold start again. The free tier may put a Space to sleep after about 48 hours idle and the first request then waits for a restart. **Hugging Face's own docs (read 2026-12-13) say creating a Docker Space requires a paid plan, so this is not a free route.** Spaces sits behind a proxy, so set `TRUST_PROXY=1` **and** `TRUSTED_PROXY_HOPS` to the number of proxies in front of the container. That number is a fact about the platform that I have not verified for Hugging Face: check it by sending a request with a forged `X-Forwarded-For: 1.2.3.4` and reading what the app logs or `limits.client_ip` returns (it must be your real address, not `1.2.3.4`). If you cannot confirm the hop count, leave `TRUST_PROXY` off: all callers then share one bucket, which is safe but strict.
 
 **Home Mac behind a tunnel.** Tailscale Funnel has bandwidth limits that are not published, so it is not a fit for heavy traffic. Exposing a personal Mac to the internet has security implications: run the container as a non-admin user, keep `PUBLIC_MODE=true`, do not mount your home folder or `.env` into it, set `TRUST_PROXY=1` (with the right `TRUSTED_PROXY_HOPS`) only behind the tunnel, and keep the machine updated. This is a how-to note, not a security guarantee.
-
-### Hosting notes
 
 - **Map tiles in public mode: OpenFreeMap.** With `PUBLIC_MODE=true` the page draws the OpenFreeMap vector basemap (https://openfreemap.org, style `positron`; `liberty` and `bright` also exist). Its quick start and terms, read on 2026-12-13, say it is free, needs no registration or API key, has no view limits, and serves vector tiles only. The required credit is "OpenFreeMap © OpenMapTiles Data from OpenStreetMap" and MapLibre shows it on the map. Do not prefetch or bulk download its tiles (the page does not). **The service is run by volunteers and may be discontinued at any time**; if it goes away or blocks you, the page falls back to a plain background (satellite layers and your polygon keep working) and you should set `BASEMAP_URL` and `BASEMAP_ATTRIBUTION` to another provider. It needs WebGL in the visitor's browser. Positron was chosen because its pale grey base should keep the tree cover loss and forest alert overlays readable; `liberty` is more colourful. In public mode those overlays are off unless `PUBLIC_ALLOW_GFW=true`, so the choice was not visually tested against them.
 - **Map tiles in a local run.** Without `PUBLIC_MODE` the drawing page loads street tiles from `tile.openstreetmap.org`. OpenStreetMap's tile policy allows that for light use only: the browser sends its own User-Agent and a Referer (the page sets `referrerPolicy` on the tile layer to keep it), the attribution is shown on the map, nothing is prefetched or bulk downloaded, and the server may block heavy use without notice. **A public deployment should use a different tile provider (a hosted one under its own terms, or self-hosted tiles) or accept the risk of being blocked.** With `PUBLIC_MODE=true` the page does not call OpenStreetMap at all. A copy of the page opened from a `file:` address sends no Referer, which does not meet that policy; serve it over http or https.
 - **Data layers with open licence questions.** Set `NATURAL_FOREST_ENABLED=false` (licence unresolved) and `FOREST_TYPOLOGY_ENABLED=false` (licence unverified at source, and a beta) on any public instance until the producers have confirmed the terms. See DATA-LICENCES.md.
 - **GFW tiles.** The page and the alert code read `tiles.globalforestwatch.org`, which states no usage terms that I could find. That dependency is an unspecified-terms risk; prefer primary sources if traffic grows. In public mode these reads are off unless `PUBLIC_ALLOW_GFW=true`.
 
-### Public API guards
+</details>
 
-In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (default 30 per IP), `MAX_CONCURRENT` (4 running analyses, extra requests get 503), `REQUEST_TIMEOUT_S` (120, then 504), `RECENT_TIMEOUT_S` (60, then recent_activity is marked unavailable, the check still returns), `TRUST_PROXY=1` with `TRUSTED_PROXY_HOPS` to read the client IP from the right side of `X-Forwarded-For` (only behind a proxy you control; see the table above), `MAX_INFLIGHT_PER_IP` (2), `CORS_ORIGINS` (default `*`, none in public mode), and the public-mode switches in Deploy above. **Rate limits, the in-flight cap and the concurrency slots live in each process's memory, so the container must run exactly one worker** (the Dockerfile does: no `--workers`, no gunicorn; do not set `WEB_CONCURRENCY` above 1). With N workers every limit is N times looser, and a client's hits are split across them. The server logs this at startup, and logs a warning if `WEB_CONCURRENCY` is above 1. Put a shared limiter in front if you need global limits across several processes.
+<details>
+<summary><strong>Public API guards, browser security, secret scanning</strong></summary>
 
-## Use from agents and LLMs
+**Public API guards.** In-memory, per process, no paid service. Tunable by env: `RATE_LIMIT_PER_MIN` (10 per IP on a public server, 30 otherwise), `MAX_CONCURRENT` (4 running analyses, extra requests get 503), `REQUEST_TIMEOUT_S` (120, then 504), `RECENT_TIMEOUT_S` (30, then recent_activity is marked unavailable, the check still returns), `HANSEN_ATTEMPT_S` (40: one try at the core Hansen read; it is retried once, then the check answers 504 `timeout` or 502 `upstream_unavailable` with `Retry-After`), `LAYER_DEADLINE_S` (25: each comparison layer has this long, in parallel, then it is marked unavailable with a reason and the rest of the check still returns), `TRUST_PROXY=1` with `TRUSTED_PROXY_HOPS` to read the client IP from the right side of `X-Forwarded-For` (only behind a proxy you control; see the environment table above), `MAX_INFLIGHT_PER_IP` (2), `CORS_ORIGINS` (default `*`, none in public mode), and the public-mode switches above. **Rate limits, the in-flight cap and the concurrency slots live in each process's memory, so the container must run exactly one worker** (the Dockerfile does: no `--workers`, no gunicorn; do not set `WEB_CONCURRENCY` above 1). With N workers every limit is N times looser, and a client's hits are split across them. The server logs this at startup, and logs a warning if `WEB_CONCURRENCY` is above 1. Put a shared limiter in front if you need global limits across several processes.
+
+**Browser security.** Every response carries `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`; HTML responses add `X-Frame-Options: DENY`. The referrer policy is the same one the map's tile layer sets, so tile requests still carry an origin `Referer` as OpenStreetMap's tile policy asks. The drawing page also gets a Content-Security-Policy: scripts only from this server (all page code is in files, none inline), images from this server, `data:` and `blob:`, NASA GIBS, the configured basemap origin and, when enabled, the GFW tile host; the report page keeps its own stricter policy. With the OpenFreeMap vector basemap (public mode default) it also allows `connect-src https://tiles.openfreemap.org` (the style, tiles, glyphs and sprite all come from that one host, read from the style JSON on 2026-12-13) and `worker-src blob:` plus `child-src blob:` for MapLibre's tile worker; there is no `unsafe-eval` and no inline script. Leaflet, Leaflet.draw, MapLibre GL JS and the MapLibre Leaflet plugin are served from `web/vendor/` (see its README for versions, licences and checksums), so the page makes no request to a script CDN. The page builds all text with `textContent` and hands Leaflet DOM nodes, never strings, for tooltips, so a plot id from an uploaded file cannot inject markup (a test scans the page for HTML sinks). Manual check: upload a CSV whose id is `<img src=x onerror=alert(1)>`, hover the plot on the map and read the results table; you should see the text, and no alert.
+
+**Secret scanning.** `.gitleaks.toml` extends gitleaks' default rules and allowlists only the three fake token strings in `tests/test_public_mode.py` (path and string must both match); `gitleaks git .` runs clean.
+
+</details>
+
+## For AI agents
 
 The API is built to be read by machines as well as people.
 
-The web page at `/` links to `/docs` (not in public mode), `/openapi.json` and `/llms.txt` under "Use it from code".
-
 - **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
 - **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.
-- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `rate_limited`, `too_many_concurrent`, `server_busy`, `timeout`, `upstream_unavailable`, `credentials_missing`, `not_found`.
+- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `payload_too_large`, `rate_limited`, `too_many_concurrent`, `server_busy`, `disabled_in_public_mode`, `timeout`, `upstream_unavailable`, `credentials_missing`, `not_found`, `internal_error` (any unexpected server fault, always JSON) and `http_error` (other HTTP errors such as 405 with an `Allow` header).
+- The web page at `/` links to `/docs` (not in public mode), `/openapi.json` and `/llms.txt` under "Use it from code".
 
 ### MCP server
 
@@ -284,7 +408,41 @@ Optional keys (`FIRMS_MAP_KEY`, `EARTHDATA_TOKEN`) are read from the environment
 
 Example prompt: *"Use the deforestation tools on bbox [-62.80, -10.20, -62.79, -10.19] for tree cover loss since 2020. Quote the summary, tell me whether the two datasets agree, and say what this cannot tell me about EUDR."* A good answer reports hectares of tree cover loss, repeats the caveat that it is not legal deforestation, and does not call the plot compliant or clean.
 
-## Spot checks on real plots
+## Data sources and licences
+
+The code is AGPL-3.0-only. The data layers are not: each keeps its own licence. Per-layer wording, what was verified and what was not, and which layers are off on a public instance are in [DATA-LICENCES.md](DATA-LICENCES.md).
+
+| Layer | Source | Freshness |
+|---|---|---|
+| Tree cover and loss | UMD/Hansen Global Forest Change v1.13, 30 m, 80N to 60S | annual, 2000 to 2025 |
+| Forest baseline | ESA WorldCover 2020 v100, 10 m | one 2020 snapshot |
+| EUDR reference baseline | EU JRC Global Forest Cover 2020 v4 (GFC2020), about 9.3 m | one snapshot, 31 Dec 2020 cut-off |
+| Plantation vs natural forest | Natural Forests of the World 2020 v1.0 (Google DeepMind and WRI), 10 m, probability map, licence unresolved | one model estimate for 2020 |
+| Forest type by year (BETA) | Forest Typology (ForTy) v2 beta annual series (Nature Trace, Google DeepMind and WRI), 10 m, probability bands, licence unverified at source | one model estimate per year, 2017 to 2025 |
+| Forest alerts (first choice) | GFW integrated alerts (GLAD-L, GLAD-S2, RADD), 10 m, 30N to 30S | daily |
+| Forest alerts (second) | RADD radar alerts (WUR), 10 m, humid tropics | about weekly, 6 to 12 day radar revisit |
+| Forest alerts (last resort) | NASA OPERA DIST-ALERT (HLS), 30 m | days, needs Earthdata login, unverified |
+| Active fires | NASA FIRMS VIIRS NRT, 375 m | near real time (hours) |
+
+### Attribution
+
+- Hansen/UMD/Google/USGS/NASA. Hansen, M. C., et al. 2013. High-Resolution Global Maps of 21st-Century Forest Cover Change. Science 342: 850-53. CC BY 4.0. Changes: clipped to polygons, converted to hectares, re-encoded as COGs.
+- Optional baseline: ESA WorldCover 2020 v100. © ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium. Zanaga, D., et al., 2021, https://doi.org/10.5281/zenodo.5571936. CC BY 4.0.
+- EU JRC Global Forest Cover 2020 (on by default): Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0.
+- Natural Forests of the World 2020 (on by default, **licence terms unresolved, see DATA-LICENCES.md**): This dataset is produced by Google. Neumann, M., et al. (2025), Natural forests of the world, a 2020 baseline for deforestation and degradation monitoring, Scientific Data 12, 1715, doi:10.1038/s41597-025-06097-z (Google DeepMind and World Resources Institute).
+- Forest Typology v2 beta (on by default, **licence UNVERIFIED at source, see DATA-LICENCES.md**): This dataset is produced by Google. Neumann, M., et al. (2026), Global forest typology at 10-meter resolution for forest and land-use monitoring, Scientific Data 13, 1434, doi:10.1038/s41597-026-08299-5. Forest Typology (ForTy) v2 beta, with the year or years used.
+- RADD alerts. WUR, accessed through Global Nature Watch. Reiche, J., et al. 2021. Forest disturbance alerts for the Congo Basin using Sentinel-1. Environmental Research Letters, https://doi.org/10.1088/1748-9326/abd0a8. CC BY 4.0.
+- Integrated Deforestation Alerts. UMD/GLAD and WUR, accessed through Global Nature Watch. CC BY 4.0. Includes GLAD-L alerts (GLAD/UMD, Hansen et al. 2016, https://doi.org/10.1088/1748-9326/11/3/034008, CC BY 4.0) and GLAD-S2 alerts (GLAD/UMD, Pickens et al. 2020).
+- Fires: NASA FIRMS, https://firms.modaps.eosdis.nasa.gov/.
+- Last-resort alerts: NASA LP DAAC, OPERA DIST-ALERT-HLS V1, https://doi.org/10.5067/SNWG/OPERA_L3_DIST-ALERT-HLS_V1.001. Contains modified Copernicus Sentinel data (2020-2025).
+- Basemap on the drawing page: in public mode OpenFreeMap, © OpenMapTiles, data from OpenStreetMap (ODbL), no key needed, may be discontinued (see the hosting notes). In a local run, © OpenStreetMap contributors (ODbL), light use only.
+- Vendored browser libraries (`web/vendor/`): Leaflet 1.9.4 (BSD-2-Clause), Leaflet.draw 1.0.4 (MIT), MapLibre GL JS 5.24.1 (BSD-3-Clause), @maplibre/maplibre-gl-leaflet 0.1.4 (ISC).
+- Satellite imagery on the drawing page: NASA Global Imagery Browse Services (GIBS), "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." NASA does not endorse this project. Overlay tiles of tree cover loss and alerts come from Global Forest Watch (CC BY 4.0, credits above).
+
+`DATA-LICENCES.md` says exactly which licence statements I read on the official pages and which I could not verify (NASA's own data-use pages were unreachable).
+
+<details id="spot-checks-on-real-plots">
+<summary><strong>Spot checks on real plots</strong></summary>
 
 Small boxes (about 490 ha unless noted) picked by hand on four continents, canopy 30, 2020 to 2025, with the WorldCover baseline. Reproduce with `scripts/real_plots.py`. These show where the two datasets disagree. They are **not an accuracy measurement**: I have no ground truth for any of these plots. Nigeria is one example among several.
 
@@ -315,39 +473,10 @@ What the numbers say, and what they do not:
 - In most boxes the Hansen loss after 2020 sat inside WorldCover forest, so the WorldCover filter changed little. On a larger deforested Rondonia area (0.2 degree box) it split 545 ha inside and 19 ha outside WorldCover forest, so the filter does matter in some places.
 - The Rondonia numbers differ in both directions (Hansen only 13 ha, WorldCover only 20 ha), as expected from different sensors, dates and definitions.
 
-## Data sources and freshness
+</details>
 
-| Layer | Source | Freshness |
-|---|---|---|
-| Tree cover and loss | UMD/Hansen Global Forest Change v1.13, 30 m, 80N to 60S | annual, 2000 to 2025 |
-| Forest baseline | ESA WorldCover 2020 v100, 10 m | one 2020 snapshot |
-| EUDR reference baseline | EU JRC Global Forest Cover 2020 v4 (GFC2020), about 9.3 m | one snapshot, 31 Dec 2020 cut-off |
-| Plantation vs natural forest | Natural Forests of the World 2020 v1.0 (Google DeepMind and WRI), 10 m, probability map, licence unresolved | one model estimate for 2020 |
-| Forest type by year (BETA) | Forest Typology (ForTy) v2 beta annual series (Nature Trace, Google DeepMind and WRI), 10 m, probability bands, licence unverified at source | one model estimate per year, 2017 to 2025 |
-| Forest alerts (first choice) | GFW integrated alerts (GLAD-L, GLAD-S2, RADD), 10 m, 30N to 30S | daily |
-| Forest alerts (second) | RADD radar alerts (WUR), 10 m, humid tropics | about weekly, 6 to 12 day radar revisit |
-| Forest alerts (last resort) | NASA OPERA DIST-ALERT (HLS), 30 m | days, needs Earthdata login, unverified |
-| Active fires | NASA FIRMS VIIRS NRT, 375 m | near real time (hours) |
+## Contributing and licence
 
-## Attribution
+Improvements are welcome: bug reports, ground-truth checks in regions I have not tested, and pull requests. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
-- Hansen/UMD/Google/USGS/NASA. Hansen, M. C., et al. 2013. High-Resolution Global Maps of 21st-Century Forest Cover Change. Science 342: 850-53. CC BY 4.0. Changes: clipped to polygons, converted to hectares, re-encoded as COGs.
-- Optional baseline: ESA WorldCover 2020 v100. © ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium. Zanaga, D., et al., 2021, https://doi.org/10.5281/zenodo.5571936. CC BY 4.0.
-- EU JRC Global Forest Cover 2020 (on by default): Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0.
-- Natural Forests of the World 2020 (on by default, **licence terms unresolved, see DATA-LICENCES.md**): This dataset is produced by Google. Neumann, M., et al. (2025), Natural forests of the world, a 2020 baseline for deforestation and degradation monitoring, Scientific Data 12, 1715, doi:10.1038/s41597-025-06097-z (Google DeepMind and World Resources Institute).
-- Forest Typology v2 beta (on by default, **licence UNVERIFIED at source, see DATA-LICENCES.md**): This dataset is produced by Google. Neumann, M., et al. (2026), Global forest typology at 10-meter resolution for forest and land-use monitoring, Scientific Data 13, 1434, doi:10.1038/s41597-026-08299-5. Forest Typology (ForTy) v2 beta, with the year or years used.
-- RADD alerts. WUR, accessed through Global Nature Watch. Reiche, J., et al. 2021. Forest disturbance alerts for the Congo Basin using Sentinel-1. Environmental Research Letters, https://doi.org/10.1088/1748-9326/abd0a8. CC BY 4.0.
-- Integrated Deforestation Alerts. UMD/GLAD and WUR, accessed through Global Nature Watch. CC BY 4.0. Includes GLAD-L alerts (GLAD/UMD, Hansen et al. 2016, https://doi.org/10.1088/1748-9326/11/3/034008, CC BY 4.0) and GLAD-S2 alerts (GLAD/UMD, Pickens et al. 2020).
-- Fires: NASA FIRMS, https://firms.modaps.eosdis.nasa.gov/.
-- Last-resort alerts: NASA LP DAAC, OPERA DIST-ALERT-HLS V1, https://doi.org/10.5067/SNWG/OPERA_L3_DIST-ALERT-HLS_V1.001. Contains modified Copernicus Sentinel data (2020-2025).
-- Basemap on the drawing page: in public mode OpenFreeMap, © OpenMapTiles, data from OpenStreetMap (ODbL), no key needed, may be discontinued (see the hosting notes). In a local run, © OpenStreetMap contributors (ODbL), light use only.
-- Vendored browser libraries (`web/vendor/`): Leaflet 1.9.4 (BSD-2-Clause), Leaflet.draw 1.0.4 (MIT), MapLibre GL JS 5.24.1 (BSD-3-Clause), @maplibre/maplibre-gl-leaflet 0.1.4 (ISC).
-- Satellite imagery on the drawing page: NASA Global Imagery Browse Services (GIBS), "We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS)." NASA does not endorse this project. Overlay tiles of tree cover loss and alerts come from Global Forest Watch (CC BY 4.0, credits above).
-
-`DATA-LICENCES.md` says exactly which licence statements I read on the official pages and which I could not verify (NASA's own data-use pages were unreachable). Code: AGPL-3.0-only, see `LICENSE`.
-
-## Licence and contributing
-
-The code is AGPL-3.0-only (`LICENSE`), Copyright (c) 2026 Abideen Ayinde. Calling the hosted API is free. You can read, run, self-host and change the code. If you run a modified version as a network service, the AGPL requires you to offer your users the source of your changes under the same licence. The datasets keep their own licences (`DATA-LICENCES.md`).
-
-Improvements are welcome: bug reports, ground-truth checks in regions I have not tested, and pull requests. See `CONTRIBUTING.md`.
+The code is AGPL-3.0-only (`LICENSE`), Copyright (c) 2026 Abideen Ayinde. Calling the hosted API is free. You can read, run, self-host and change the code. If you run a modified version as a network service, the AGPL requires you to offer your users the source of your changes under the same licence. The datasets keep their own licences ([DATA-LICENCES.md](DATA-LICENCES.md)).

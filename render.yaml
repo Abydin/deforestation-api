@@ -17,4 +17,8 @@ services:
         value: "1"
       - key: CLIENT_IP_HEADER
         value: CF-Connecting-IP
+      # The free plan has an ephemeral disk that is wiped when the service sleeps, so a background download of whole 10x10 degree
+      # Hansen tiles is wasted bandwidth that also competes with the request being served. Read over HTTP only.
+      - key: HANSEN_AUTOCACHE
+        value: "0"
       # Optional keys: add them in the Render dashboard as secrets, never in this file.

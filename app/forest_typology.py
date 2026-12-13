@@ -37,7 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, deadline
 from .natural_forest import BANDS, _band_index, _zone, tile_epsg
 
 BASE = os.environ.get("FOREST_TYPOLOGY_BASE", "https://storage.googleapis.com/nature-trace/export_rasters/forest_typology/v2_beta")
@@ -265,9 +265,7 @@ def read_labels(year, origin_x, origin_y, rows, cols):
         with rasterio.Env(
             GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
             CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
-            GDAL_HTTP_TIMEOUT="30",
-            GDAL_HTTP_MAX_RETRY="2",
-            GDAL_HTTP_RETRY_DELAY="1",
+            **deadline.gdal_options(),
             GDAL_HTTP_MERGE_CONSECUTIVE_RANGES="YES",
             CPL_VSIL_CURL_CACHE_SIZE="67108864",
         ):

@@ -130,6 +130,24 @@ $('gj').addEventListener('change', () => {
 });
 $('clear').onclick = () => { drawn.clearLayers(); batchLayer.clearLayers(); $('batchresult').replaceChildren(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
 
+/* Read an API reply without ever surfacing a JSON parse error: a 5xx, or any body that is not JSON (a proxy or platform error page,
+   plain "Internal Server Error"), becomes one plain-language message with the HTTP status. Returns the parsed body on success. */
+async function readApi(r) {
+  let j = null;
+  try { j = await r.json(); } catch (e) { /* not JSON */ }
+  if (j === null || r.status >= 500) {
+    const detail = j && j.error && typeof j.error.message === 'string' ? ' (' + j.error.message + ')' : '';
+    throw new Error('The server hit a problem checking this plot. Try again, or try a slightly larger area. If it keeps happening, please open an issue. (HTTP ' + r.status + ')' + detail);
+  }
+  return j;
+}
+/* What went wrong and what to do, from the API's structured error (message + hint), never a bare status code. */
+function plainError(j, httpStatus) {
+  const e = j && j.error;
+  if (e && e.message) return e.hint && e.hint !== e.message ? e.message + '. ' + e.hint : e.message;
+  if (j && typeof j.detail === 'string') return j.detail;
+  return 'The request was rejected (HTTP ' + httpStatus + '). Check the years and the polygon.';
+}
 function status(msg, isErr) { const s = $('status'); s.textContent = msg; s.className = isErr ? 'err' : ''; }
 function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
 const fmt = (v) => Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -331,7 +349,7 @@ function reportButtons(body, say) {
     say('Building the report...');
     try {
       const r = await fetch(API + '/v1/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, format }) });
-      if (!r.ok) { const j = await r.json(); throw new Error(typeof j.detail === 'string' ? j.detail : 'The report could not be built.'); }
+      if (!r.ok) { const j = await readApi(r); throw new Error(typeof j.detail === 'string' ? j.detail : 'The report could not be built.'); }
       const text = await r.text();
       if (format === 'html' && w) w.location = URL.createObjectURL(new Blob([text], { type: 'text/html' }));
       else if (format === 'html') download('tree-cover-loss-report.html', text, 'text/html'); /* pop-up blocked: save the file instead */
@@ -408,7 +426,7 @@ $('gobatch').onclick = async () => {
   batchStatus('Checking every plot. A big file can take minutes; skipping recent activity makes it much faster.');
   try {
     const r = await fetch(API + '/v1/check-batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const j = await r.json();
+    const j = await readApi(r);
     if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : (j.error && j.error.message) || 'The request was rejected, check the file and years.');
     batchStatus(''); renderBatch(j);
   } catch (e) { batchStatus(e.message, true); }
@@ -429,9 +447,9 @@ $('go').onclick = async () => {
   $('go').disabled = true; status('Reading satellite tiles, this can take a while on a cold start...'); $('result').replaceChildren();
   try {
     const r = await fetch(API + '/v1/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const j = await r.json();
-    if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'The request was rejected, check the years and polygon.');
+    const j = await readApi(r);
+    if (!r.ok) throw new Error(plainError(j, r.status));
     status(''); render(j);
-  } catch (e) { status(e.message, true); }
+  } catch (e) { status(e instanceof TypeError ? 'Could not reach the server. Check your connection and try again.' : e.message, true); }
   finally { $('go').disabled = false; }
 };

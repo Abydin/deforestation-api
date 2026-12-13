@@ -20,6 +20,7 @@ import os
 
 import numpy as np
 
+from . import deadline
 from .worldcover import DISAGREE_ABS_HA, DISAGREE_REL  # one disagreement rule for both baselines
 
 JRC_URL = os.environ.get(
@@ -72,9 +73,7 @@ def read_forest_fraction(origin_x, origin_y, rows, cols):
         with rasterio.Env(
             GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
             CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
-            GDAL_HTTP_TIMEOUT="30",
-            GDAL_HTTP_MAX_RETRY="2",
-            GDAL_HTTP_RETRY_DELAY="1",
+            **deadline.gdal_options(),
             GDAL_HTTP_MERGE_CONSECUTIVE_RANGES="YES",
             CPL_VSIL_CURL_CACHE_SIZE="67108864",
         ):

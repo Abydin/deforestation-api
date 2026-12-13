@@ -36,6 +36,10 @@ PUBLIC_RATE_LIMIT_PER_MIN = 10
 PUBLIC_MAX_SIDE_DEG = 0.25
 PUBLIC_MAX_BATCH_PLOTS = 10
 PUBLIC_MAX_BODY_BYTES = 262144
+# Defaults of a self-hosted run (PUBLIC_MODE off), when the matching env var is not set.
+LOCAL_RATE_LIMIT_PER_MIN = 30
+LOCAL_MAX_SIDE_DEG = 1.0
+LOCAL_MAX_BATCH_PLOTS = 50
 # A batch stops STARTING plots after this many seconds: base + per_plot * plots, so a public batch is bounded by its size
 # (10 plots: 130 s) instead of the 600 s local default. A plot already started still ends within REQUEST_TIMEOUT_S.
 PUBLIC_BATCH_BASE_S = 30.0
@@ -80,15 +84,15 @@ def _number(name, cast, public_default, local_default):
 
 
 def rate_limit_per_min():
-    return _number("RATE_LIMIT_PER_MIN", int, PUBLIC_RATE_LIMIT_PER_MIN, 30)
+    return _number("RATE_LIMIT_PER_MIN", int, PUBLIC_RATE_LIMIT_PER_MIN, LOCAL_RATE_LIMIT_PER_MIN)
 
 
 def max_side_deg():
-    return _number("MAX_SIDE_DEG", float, PUBLIC_MAX_SIDE_DEG, 1.0)
+    return _number("MAX_SIDE_DEG", float, PUBLIC_MAX_SIDE_DEG, LOCAL_MAX_SIDE_DEG)
 
 
 def max_batch_plots():
-    return _number("MAX_BATCH_PLOTS", int, PUBLIC_MAX_BATCH_PLOTS, 50)
+    return _number("MAX_BATCH_PLOTS", int, PUBLIC_MAX_BATCH_PLOTS, LOCAL_MAX_BATCH_PLOTS)
 
 
 def max_body_bytes():
@@ -284,3 +288,10 @@ def page_csp():
         "connect-src " + " ".join(connect), *directives,
         "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'self'",
     ])
+
+
+# The /api-docs page runs one same-origin script (copy buttons, the "run it" button) and one same-origin stylesheet. Nothing inline, no third party.
+DOCS_CSP = "; ".join([
+    "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' data:", "connect-src 'self'",
+    "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'",
+])
