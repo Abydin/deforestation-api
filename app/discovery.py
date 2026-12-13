@@ -6,7 +6,7 @@ so the documents cannot drift from the code.
 """
 from pydantic import BaseModel, Field
 
-from . import batch, hansen, limits, nasa, worldcover
+from . import batch, hansen, jrc, limits, nasa, worldcover
 from .errors import ERROR_CODES
 
 REPO_NOTE = "Open source, MIT licence."
@@ -37,7 +37,8 @@ TESTED_ALERT_REGIONS = {
 
 OPENAPI_DESCRIPTION = f"""
 Check a plot polygon (worldwide, 60S to 80N) for **tree cover loss** between two years, with an ESA WorldCover 2020
-baseline, a flag when the two datasets disagree, and recent forest alerts and active fires. Built for people and for
+baseline, the EU JRC 2020 forest map (the EUDR reference map) with Hansen loss after 2020 split by it, flags when datasets disagree,
+and recent forest alerts and active fires. Built for people and for
 AI agents: see `/llms.txt` for a plain-text brief and the MCP server in the repository.
 
 **What this does not prove.** It measures satellite-detected tree cover loss (UMD/Hansen), not legal deforestation.
@@ -56,9 +57,11 @@ OPENAPI_TAGS = [
 ]
 
 CHECK_DESCRIPTION = f"""
-One call, four things: (1) Hansen tree cover loss (`loss_ha_between`, `loss_ha_by_year`), (2) an ESA WorldCover 2020
-baseline (`worldcover2020`), (3) `datasets_disagree` with a plain-language `disagreement_note`, (4) `recent_activity`
-(forest alerts and FIRMS fires). `summary` is a short paragraph that is safe to quote: it states only what the data
+One call, five things: (1) Hansen tree cover loss (`loss_ha_between`, `loss_ha_by_year`), (2) an ESA WorldCover 2020
+baseline (`worldcover2020`), (3) `datasets_disagree` with a plain-language `disagreement_note`, (4) the EU JRC Global Forest Cover 2020
+map, the EUDR reference map, in `jrc_gfc2020` (on by default, `jrc_baseline: false` skips it): JRC forest area, how it overlaps Hansen,
+and Hansen loss after 2020 on and outside JRC forest, with its own disagreement flag, attribution and known issues (it is a risk
+reference, not legal proof), (5) `recent_activity` (forest alerts and FIRMS fires). `summary` is a short paragraph that is safe to quote: it states only what the data
 measured.
 
 It measures **tree cover loss, not legal deforestation**, and is **not enough alone for EUDR** or similar due diligence.
@@ -134,6 +137,7 @@ _EXAMPLE_200 = {
     "loss_ha_by_year": {"2022": 1.2},
     "datasets_disagree": False, "disagreement_note": None,
     "worldcover2020": {"available": True, "worldcover_forest_ha_2020": 1.1, "hansen_forest_ha_2020": 1.2},
+    "jrc_gfc2020": {"available": True, "jrc_forest_ha_2020": 1.0, "hansen_forest_ha_2020": 1.2, "loss_ha_after_2020_on_jrc_forest": 1.0, "loss_ha_after_2020_outside_jrc_forest": 0.2, "datasets_disagree": False},
     "recent_activity": {"requested": True, "available": True, "alert_source": "gfw_integrated_alerts", "alert_freshest_date": "2026-12-02"},
     "method": {"measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss."},
 }
@@ -149,12 +153,13 @@ def render_llms_txt(base_url):
     latest = hansen.LATEST_YEAR
     return f"""# Global deforestation check API
 
-> Check a plot polygon anywhere between 60S and 80N for satellite-detected tree cover loss between two years, with an ESA WorldCover 2020 baseline, a dataset-disagreement flag, and recent forest alerts and active fires. It measures tree cover loss, NOT legal deforestation, and is NOT enough on its own for EUDR or other due diligence. {REPO_NOTE}
+> Check a plot polygon anywhere between 60S and 80N for satellite-detected tree cover loss between two years, with an ESA WorldCover 2020 baseline, the EU JRC 2020 forest map (the EUDR reference map), dataset-disagreement flags, and recent forest alerts and active fires. It measures tree cover loss, NOT legal deforestation, and is NOT enough on its own for EUDR or other due diligence. {REPO_NOTE}
 
 ## What the data does and does not prove
 
 - Tree cover loss (UMD/Hansen v1.13, 30 m, loss years 2001 to {latest}). Plantation harvest, fire and natural disturbance count as loss. Tree cover gain after 2000 is ignored. The newest loss year is partial evidence.
-- NOT legal deforestation. NOT enough alone for EUDR: EUDR uses the FAO forest definition and the EU JRC 2020 forest map, and this API uses neither.
+- NOT legal deforestation. NOT enough alone for EUDR: EUDR uses the FAO forest definition and the EU JRC 2020 forest map. This API shows the JRC map (`jrc_gfc2020`) as a risk reference next to Hansen, but does not apply the FAO definition and is not legal proof.
+- `jrc_gfc2020`: EU JRC Global Forest Cover 2020 v4 (about 9.3 m, the EUDR reference map). Gives JRC forest area, overlap with Hansen forest at 2020, and Hansen loss after 2020 on and outside JRC forest. Known issues: it overestimates forest in smallholder oil palm, cocoa agroforestry and coffee, can confuse plantations with forest, may miss recently burned or clear-cut forest, and is weaker in dry forest and on steep slopes. Absence of forest on it does not mean compliant. On by default; send `"jrc_baseline": false` to skip it.
 - Forest = canopy of at least `min_canopy` percent (default 30) in 2000. Results swing with that threshold, and Hansen is weak in dry savanna, tree crops and agroforestry.
 - `datasets_disagree` is a warning to look at the plot, not a verdict on which dataset is right.
 - Alerts (GFW integrated alerts, RADD) cover the tropics only. When no source has data the response says "unavailable"; that is not "checked and clean". An alert or a fire is a hint, and absence of either is not proof that nothing happened.
@@ -162,7 +167,7 @@ def render_llms_txt(base_url):
 
 ## Endpoints
 
-- [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
+- [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
 - [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as ceil(plots / 5) requests toward the rate limit.
 - [POST {base_url}/v1/report]({base_url}/v1/report): a downloadable report. Same body as /v1/check (`geometry`) or /v1/check-batch (`geojson` or `csv`), plus `format`: "json" (default, a versioned document with plot geometry, years, results, the dataset-disagreement warning, recent activity with sources and freshest dates, data versions, licences and attributions, method, caveats, generated timestamp and an EUDR note) or "html" (a printable page, no external resources; Print then Save as PDF). The server computes the numbers itself.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.
@@ -180,7 +185,7 @@ MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools
 - Polygon bounding box at most {hansen.MAX_SIDE_DEG:g} degree wide and tall (about 110 km). Split bigger areas and check each piece.
 - Latitudes -60 to 80, longitudes -180 to 180, lon/lat order (EPSG:4326). Years 2000 to {latest}, from_year < to_year.
 - {limits.RATE_LIMIT_PER_MIN} requests per minute per IP, {limits.MAX_CONCURRENT} analyses at once, {int(limits.REQUEST_TIMEOUT_S)} s timeout. 429 and 503 set Retry-After.
-- WorldCover disagreement rule: more than {int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} ha.
+- Disagreement rule (WorldCover, and the same rule for the JRC map in `jrc_gfc2020.datasets_disagree`): more than {int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} ha.
 
 ## Errors
 
@@ -188,7 +193,7 @@ Every error body is {{"detail": "...", "error": {{"code": "...", "message": "...
 
 ## Attribution
 
-Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). GFW integrated alerts (UMD/GLAD and WUR) and RADD (WUR), CC BY 4.0. NASA FIRMS. Web map satellite imagery: NASA GIBS, part of NASA ESDIS. Contains modified Copernicus Sentinel data. Full text and licence notes: README.md and DATA-LICENCES.md in the repository. If you show results to people, show the attribution.
+Hansen/UMD/Google/USGS/NASA (CC BY 4.0). ESA WorldCover 2020 v100 (CC BY 4.0). {jrc.ATTRIBUTION}. GFW integrated alerts (UMD/GLAD and WUR) and RADD (WUR), CC BY 4.0. NASA FIRMS. Web map satellite imagery: NASA GIBS, part of NASA ESDIS. Contains modified Copernicus Sentinel data. Full text and licence notes: README.md and DATA-LICENCES.md in the repository. If you show results to people, show the attribution.
 """
 
 

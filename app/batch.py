@@ -155,6 +155,9 @@ def summarize(items):
         "plots_failed": len(items) - len(ok),
         "plots_with_loss": sum(1 for i in ok if i["result"]["loss_ha_between"] > 0),
         "plots_datasets_disagree": sum(1 for i in ok if i["result"].get("datasets_disagree") is True),
+        "plots_jrc_datasets_disagree": sum(1 for i in ok if (i["result"].get("jrc_gfc2020") or {}).get("datasets_disagree") is True),
+        "plots_loss_on_jrc_forest": sum(1 for i in ok if (i["result"].get("jrc_gfc2020") or {}).get("loss_ha_after_2020_on_jrc_forest", 0) > 0),
+        "plots_jrc_available": sum(1 for i in ok if (i["result"].get("jrc_gfc2020") or {}).get("available") is True),
         "plots_datasets_comparison_unavailable": sum(1 for i in ok if i["result"].get("datasets_disagree") is None),
         "total_area_ha": round(sum(i["result"]["area_ha"] for i in ok), 3),
         "total_loss_ha": round(sum(i["result"]["loss_ha_between"] for i in ok), 3),
@@ -176,5 +179,12 @@ def summary_text(totals, from_year, to_year):
         if totals["plots_datasets_disagree"]:
             d = totals["plots_datasets_disagree"]
             parts.append(f"The Hansen and WorldCover forest figures disagree in {d} plot{'s' if d != 1 else ''}; inspect {'those' if d != 1 else 'it'} before relying on any number.")
+        if totals.get("plots_jrc_available"):
+            n_loss, n_dis = totals["plots_loss_on_jrc_forest"], totals["plots_jrc_datasets_disagree"]
+            parts.append(
+                f"Hansen loss after 2020 falls on pixels the EU JRC 2020 forest map calls forest in {n_loss} of {totals['plots_jrc_available']} plots with that map"
+                + (f", and Hansen and the JRC map disagree about the 2020 forest in {n_dis}" if n_dis else "")
+                + ". The JRC map has known errors in tree crops and is a risk reference, not legal proof."
+            )
     parts.append(CAVEAT)
     return " ".join(parts)

@@ -44,9 +44,10 @@ async def check_deforestation(
     to_year: Annotated[Optional[int], Field(description=f"End year, default {hansen.LATEST_YEAR} (latest Hansen year).", ge=2001, le=hansen.LATEST_YEAR)] = None,
     min_canopy: Annotated[int, Field(description="Canopy percent in 2000 that counts as forest. Results swing with this.", ge=1, le=100)] = 30,
     include_recent: Annotated[bool, Field(description="Also fetch recent alerts and fires (slower, needs network). false skips them.")] = True,
+    include_jrc: Annotated[bool, Field(description="Also compare with the EU JRC 2020 forest map (the EUDR reference map). false skips it.")] = True,
 ) -> Dict[str, Any]:
     try:
-        return await tools.check_deforestation(bbox, geometry, from_year, to_year, min_canopy, include_recent)
+        return await tools.check_deforestation(bbox, geometry, from_year, to_year, min_canopy, include_recent, include_jrc)
     except tools.ToolError as e:
         raise _wrap(e)
 

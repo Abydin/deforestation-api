@@ -55,6 +55,22 @@ def _baseline_sentence(out):
     return base
 
 
+def _jrc_sentence(out):
+    j = out.get("jrc_gfc2020")
+    if j is None:
+        return None
+    if not j.get("available"):
+        return f"The EU JRC 2020 forest map comparison was not available ({j.get('reason', 'no reason given')})."
+    on = j["loss_ha_after_2020_on_jrc_forest"]
+    s = (
+        f"The EU JRC 2020 forest map, the EUDR reference map, shows {_ha(j['jrc_forest_ha_2020'])} ha of forest here against "
+        f"Hansen's {_ha(j['hansen_forest_ha_2020'])} ha, and {_ha(on)} ha of the Hansen tree cover loss after 2020 falls on pixels it maps as forest"
+    )
+    if j.get("datasets_disagree"):
+        s += "; the two disagree by more than the warning threshold, so inspect this plot"
+    return s + " (that map overestimates forest in some tree crops and is a risk reference, not legal proof)."
+
+
 def _recent_sentences(out):
     ra = out.get("recent_activity") or {}
     if not ra.get("requested", False):
@@ -89,5 +105,5 @@ def _recent_sentences(out):
 
 def summarize_check(out):
     """One paragraph. `out` is the /v1/check response dict (before or after the summary key is added)."""
-    sentences = [_loss_sentence(out), _baseline_sentence(out), *_recent_sentences(out), CAVEAT]
+    sentences = [_loss_sentence(out), _baseline_sentence(out), _jrc_sentence(out), *_recent_sentences(out), CAVEAT]
     return " ".join(s for s in sentences if s)

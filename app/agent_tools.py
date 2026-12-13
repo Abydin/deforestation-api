@@ -9,7 +9,7 @@ import math
 
 from pydantic import ValidationError
 
-from . import batch, discovery, hansen, limits, main, nasa, recent, worldcover
+from . import batch, discovery, hansen, jrc, limits, main, nasa, recent, worldcover
 from .errors import ERROR_CODES, ApiError, error_block
 from .summary import CAVEAT
 
@@ -20,7 +20,7 @@ MAX_LOSS_YEARS = 26
 HONESTY = (
     "Measures satellite-detected TREE COVER LOSS (UMD/Hansen), not legal deforestation: plantation harvest, fire and "
     "natural disturbance count as loss. NOT enough on its own for EUDR or other due diligence (EUDR uses the FAO forest "
-    "definition and the EU JRC 2020 forest map). Alerts and fires are hints; absence of either is not proof of none. "
+    "definition and the EU JRC 2020 forest map; the JRC map is shown here as a risk reference, not legal proof). Alerts and fires are hints; absence of either is not proof of none. "
     "Never describe a result as deforestation-free or compliant."
 )
 
@@ -32,7 +32,7 @@ AREA_DOC = (
 
 CHECK_TOOL_DESCRIPTION = (
     "Check an area for tree cover loss between two years using UMD/Hansen satellite data (30 m), with an ESA WorldCover "
-    "2020 baseline, a flag when the two datasets disagree, and recent forest alerts and fires. Returns compact JSON plus "
+    "2020 baseline, the EU JRC 2020 forest map (EUDR reference) with Hansen loss after 2020 split by it, a flag when datasets disagree, and recent forest alerts and fires. Returns compact JSON plus "
     "a `summary` sentence block that is safe to quote. " + AREA_DOC + " Loss is counted after from_year up to to_year "
     f"(default 2020 to {hansen.LATEST_YEAR}). " + HONESTY
 )
@@ -159,7 +159,13 @@ def compact_check(res):
         wc = {k: v for k, v in wc.items() if k != "note"}
     elif wc:
         wc = {"available": False, "reason": wc.get("reason")}
-    return {
+    jrc_block = res.get("jrc_gfc2020")
+    if jrc_block and jrc_block.get("available"):
+        n = jrc_block["note"]
+        jrc_block = {**{k: v for k, v in jrc_block.items() if k not in ("note", "attribution")}, "known_issues": n["known_issues"], "not_legal_proof": n["not_legal_proof"]}
+    elif jrc_block:
+        jrc_block = {"available": False, "reason": jrc_block.get("reason")}
+    out = {
         "ok": True,
         "summary": res["summary"],
         "area_ha": res["area_ha"],
@@ -170,20 +176,24 @@ def compact_check(res):
         "loss_ha_between": res["loss_ha_between"],
         "loss_ha_by_year": res["loss_ha_by_year"],
         "worldcover2020": wc,
+        "jrc_gfc2020": jrc_block,
         "datasets_disagree": res["datasets_disagree"],
         "disagreement_note": res["disagreement_note"],
         "recent_activity": compact_recent(res.get("recent_activity")) if res.get("recent_activity", {}).get("requested") else {"requested": False},
         "measures": res["method"]["measures"],
         "not_for": res["method"]["not_for"],
-        "attribution": "Hansen/UMD/Google/USGS/NASA (CC BY 4.0); ESA WorldCover 2020 (CC BY 4.0); GFW/WUR alerts (CC BY 4.0); NASA FIRMS.",
+        "attribution": "Hansen/UMD/Google/USGS/NASA (CC BY 4.0); ESA WorldCover 2020 (CC BY 4.0); " + jrc.ATTRIBUTION + "; GFW/WUR alerts (CC BY 4.0); NASA FIRMS.",
     }
+    if jrc_block is None:
+        del out["jrc_gfc2020"]
+    return out
 
 
 def cap_output(obj, limit=MAX_OUTPUT_CHARS):
     """Shrink obj until its indent=2 JSON fits `limit` characters; flag it with `truncated` and say what was dropped.
 
     The summary and the honesty fields are never dropped. Drop order: fire detections, alert detail,
-    WorldCover detail, loss-by-year detail.
+    WorldCover detail, JRC detail, loss-by-year detail.
     """
 
     def size():
@@ -205,6 +215,9 @@ def cap_output(obj, limit=MAX_OUTPUT_CHARS):
     drop("fire detections", lambda: (ra["fires"].pop("detections"), ra["fires"].pop("detections_truncated", None)))
     drop("alert detail", lambda: ra.__setitem__("alerts", {k: v for k, v in ra["alerts"].items() if k in ("available", "source", "alert_ha_in_window", "freshest_alert_date")}))
     drop("worldcover detail", lambda: obj.__setitem__("worldcover2020", {k: v for k, v in obj["worldcover2020"].items() if k in ("available", "reason")}))
+    drop("jrc detail", lambda: obj.__setitem__("jrc_gfc2020", {k: v for k, v in obj["jrc_gfc2020"].items() if k in (
+        "available", "reason", "jrc_forest_ha_2020", "hansen_forest_ha_2020", "loss_ha_after_2020_on_jrc_forest", "loss_ha_after_2020_outside_jrc_forest",
+        "datasets_disagree", "known_issues", "not_legal_proof")}))
     drop("loss by year", lambda: obj.__setitem__("loss_ha_by_year", dict(sorted(obj["loss_ha_by_year"].items(), key=lambda kv: -kv[1])[:5])))
     obj["truncated"] = True
     obj["truncated_note"] = "Output was cut to fit the size cap; dropped: " + (", ".join(dropped) or "nothing recoverable") + ". Call recent_alerts for alert and fire detail."
@@ -213,11 +226,11 @@ def cap_output(obj, limit=MAX_OUTPUT_CHARS):
 
 # ---- the three tools ----
 
-async def check_deforestation(bbox=None, geometry=None, from_year=2020, to_year=None, min_canopy=30, include_recent=True):
+async def check_deforestation(bbox=None, geometry=None, from_year=2020, to_year=None, min_canopy=30, include_recent=True, include_jrc=True):
     geom, gj = area_to_geometry(bbox, geometry)
     from_year, to_year = _years(from_year, to_year)
     async def go():
-        req = main.CheckRequest(geometry=gj, from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent))
+        req = main.CheckRequest(geometry=gj, from_year=from_year, to_year=to_year, min_canopy=min_canopy, recent_activity=bool(include_recent), jrc_baseline=bool(include_jrc))
         return await main.run_check(req)
     return cap_output(compact_check(await _guard(go())))
 
@@ -233,6 +246,10 @@ def _many_row(item):
         "loss_pct_of_forest": round(100.0 * r["loss_ha_between"] / forest, 1) if forest > 0 else None,
         "datasets_disagree": r["datasets_disagree"],
     }
+    jb = r.get("jrc_gfc2020")
+    if jb and jb.get("available"):
+        row["jrc_loss_ha_after_2020_on_forest"] = jb["loss_ha_after_2020_on_jrc_forest"]
+        row["jrc_datasets_disagree"] = jb["datasets_disagree"]
     if ra.get("requested"):
         row["alert_source"], row["alert_freshest_date"] = ra.get("alert_source"), ra.get("alert_freshest_date")
     return row
@@ -308,6 +325,7 @@ def coverage_info():
         "datasets": {
             "tree_cover_loss": f"UMD/Hansen Global Forest Change v1.13, 30 m, loss years 2001 to {hansen.LATEST_YEAR} (newest year is partial evidence), latitudes -60 to 80",
             "baseline": "ESA WorldCover 2020 v100, 10 m, a single 2020 snapshot",
+            "jrc_baseline": "EU JRC Global Forest Cover 2020 v4 (GFC2020), about 9.3 m, the EUDR reference map; " + jrc.KNOWN_ISSUES + " " + jrc.NOT_LEGAL_PROOF,
             "alerts": "GFW integrated alerts (daily, 30N to 30S), then RADD (about weekly, humid tropics), then NASA DIST-ALERT (last resort, unverified, needs server login)",
             "fires": f"NASA FIRMS VIIRS 375 m, hours behind present, default source {nasa.FIRMS_SOURCE}",
         },
@@ -327,7 +345,7 @@ def coverage_info():
             "that the loss was illegal or was deforestation (harvest, fire and natural disturbance count as loss)",
             "EUDR compliance or non-compliance (needs FAO forest definition, EU JRC 2020 forest map, and supply-chain evidence)",
             "that an area is clean when nothing is reported (alerts are tropical only; unavailable is not zero)",
-            "which of Hansen and WorldCover is right when they disagree",
+            "which of Hansen, WorldCover and the EU JRC map is right when they disagree",
         ],
         "error_codes": sorted(ERROR_CODES),
         "summary": "Global tree cover loss check, 2000 to {y}. Alerts are tropical only and were tested in the listed regions only. Loss is not the same as deforestation, and this is not enough alone for EUDR.".format(y=hansen.LATEST_YEAR),
