@@ -72,7 +72,8 @@
     var entry = null;
     ((im && im.years) || []).forEach(function (y) { if (y.year === Number(year)) entry = y; });
     if (!entry) return null;
-    var layer = im.layers[entry.layer_id];
+    var layer = im.layers && im.layers[entry.layer_id];
+    if (!layer) return null;
     return {
       year: entry.year, available: true, layer_id: entry.layer_id, layer: layer.layer, name: layer.name, resolution_m: layer.resolution_m,
       max_native_zoom: layer.max_native_zoom, url_template: layer.url_template, attribution: layer.attribution,

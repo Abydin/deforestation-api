@@ -457,7 +457,7 @@ function imageryBox(im, geometry) {
       if (mode === 'swipe') { const t = ++ba.token; say(`Looking for the nearest day with imagery for ${np.year}...`); if (await load(side, np, t) && t === ba.token) say(`${label}: ${inp.value}.`); baLabel(); baClip(); }
     });
     inp.addEventListener('change', () => {
-      if (!inp.value || !ba.layers[side] || mode !== 'swipe') return;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.value) || !ba.layers[side] || mode !== 'swipe') return;
       ba.layers[side].options.date = inp.value; ba.layers[side].redraw(); say(`${label}: showing ${inp.value}.`); baLabel();
     });
   });
@@ -507,7 +507,7 @@ function imageryBox(im, geometry) {
   slider.addEventListener('change', () => showYear(Imagery.yearAt(years, +slider.value)));
   ysel.addEventListener('change', () => { if (ysel.value) showYear(+ysel.value); });
   inputs.year.addEventListener('change', () => {
-    if (!inputs.year.value || !ba.layers.after || mode !== 'year') return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(inputs.year.value) || !ba.layers.after || mode !== 'year') return;
     ba.layers.after.options.date = inputs.year.value; ba.layers.after.redraw(); say(`Year ${ysel.value}: showing ${inputs.year.value}.`); baLabel();
   });
   const yw = el('div'); yw.append(yl, ysel, sll, slider, shown, yd, inputs.year); box.append(yw);
