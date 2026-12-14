@@ -27,7 +27,14 @@ _IMAGERY = (
      "True colour, one day, about 250 m per pixel. Clouds are not removed. MODIS Terra is not offered: GIBS has no Terra imagery after 2026-12-02."),
     ("gibs_hls_s30", "HLS_S30_Nadir_BRDF_Adjusted_Reflectance", "Satellite: Sentinel-2 30 m (NASA HLS), patchy", "GoogleMapsCompatible_Level12", 12, "png",
      "Sentinel-2 at 30 m, but only where a satellite pass was processed on the chosen date, so most days show gaps. Try other dates."),
+    ("gibs_hls_l30", "HLS_L30_Nadir_BRDF_Adjusted_Reflectance", "Satellite: Landsat 8/9 30 m (NASA HLS), patchy", "GoogleMapsCompatible_Level12", 12, "png",
+     "Landsat 8 and 9 at 30 m, from 2013, but only where a pass was processed on the chosen date (about every 16 days at one spot), so most days show gaps. Try other dates."),
 )
+
+
+def imagery_layers():
+    """The dated GIBS layers by id (the same dicts GET /v1/overlays serves), so other modules never repeat a URL."""
+    return {i["id"]: i for i in _imagery()}
 
 
 def _imagery():

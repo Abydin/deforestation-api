@@ -128,7 +128,7 @@ $('gj').addEventListener('change', () => {
     status('');
   } catch (err) { status('That is not valid GeoJSON.', true); }
 });
-$('clear').onclick = () => { drawn.clearLayers(); batchLayer.clearLayers(); $('batchresult').replaceChildren(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
+$('clear').onclick = () => { baClear(); drawn.clearLayers(); batchLayer.clearLayers(); $('batchresult').replaceChildren(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
 
 /* Read an API reply without ever surfacing a JSON parse error: a 5xx, or any body that is not JSON (a proxy or platform error page,
    plain "Internal Server Error"), becomes one plain-language message with the HTTP status. Returns the parsed body on success. */
@@ -242,6 +242,7 @@ function recentBox(r) {
 }
 
 function render(j) {
+  baClear();
   const out = $('result'); out.replaceChildren();
   const a = el('div', undefined, 'box'); a.append(el('h2', `Result, ${j.from_year} to ${j.to_year}`));
   a.append(table([
@@ -330,6 +331,7 @@ function render(j) {
     c.append(el('p', `Not available: ${j.forest_typology.reason}. The Hansen numbers above are unaffected.`, 'note')); out.append(c);
   }
   if (j.recent_activity) out.append(recentBox(j.recent_activity));
+  if (j.imagery) out.append(imageryBox(j.imagery, lastBody.geometry));
   const rb = el('div', undefined, 'box'); rb.append(el('h2', 'Report'));
   rb.append(reportButtons(lastBody, status)); out.append(rb);
   const m = el('div', undefined, 'box'); m.append(el('h2', 'Method note'));
@@ -340,6 +342,116 @@ function render(j) {
 }
 
 
+
+/* Before and after satellite imagery (NASA GIBS, 30 m). The API suggests a layer and a dry-season date for each year (imagery block of /v1/check);
+   a layer has data on some days only, so the page looks for the nearest day that has a tile. Tiles load straight from NASA; the swipe is a CSS clip. */
+const ba = { token: 0, layers: {}, frac: 0.5, label: null };
+function baClear() {
+  ba.token++;
+  Object.keys(ba.layers).forEach((k) => { map.removeLayer(ba.layers[k]); delete ba.layers[k]; });
+  if (ba.label) { map.removeControl(ba.label); ba.label = null; }
+  map.off('move zoom resize', baClip);
+  ['baBefore', 'baAfter'].forEach((n) => { const p = map.getPane(n); if (p) p.style.clip = ''; });
+}
+function baClip() {
+  const b = map.getPane('baBefore'), a = map.getPane('baAfter');
+  if (!b || !a) return;
+  const both = ba.layers.before && ba.layers.after;
+  const size = map.getSize(), r = Imagery.clipRects(map.containerPointToLayerPoint([0, 0]), map.containerPointToLayerPoint(size), ba.frac);
+  b.style.clip = both ? r.before : ''; a.style.clip = both ? r.after : '';
+}
+function baMakeLayer(side, period, date) {
+  const pane = side === 'before' ? 'baBefore' : 'baAfter';
+  if (!map.getPane(pane)) { map.createPane(pane); map.getPane(pane).style.zIndex = side === 'before' ? 250 : 251; }
+  const l = L.tileLayer(period.url_template, { pane, date, maxNativeZoom: period.max_native_zoom, maxZoom: 19, attribution: period.attribution, crossOrigin: true });
+  if (ba.layers[side]) map.removeLayer(ba.layers[side]);
+  ba.layers[side] = l; l.addTo(map);
+}
+/* Does this layer have an image for the plot on this date? An empty GIBS day is a transparent tile. */
+function baProbe(period, date, centre) {
+  const z = Math.min(11, period.max_native_zoom), t = Imagery.tileForLatLon(centre.lat, centre.lng, z);
+  return new Promise((resolve) => {
+    const img = new Image(); img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+        const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 64, 64);
+        resolve(Imagery.hasData(ctx.getImageData(0, 0, 64, 64).data));
+      } catch (e) { resolve(false); }
+    };
+    img.onerror = () => resolve(false);
+    img.src = Imagery.fillTemplate(period.url_template, { date, z, x: t.x, y: t.y });
+  });
+}
+async function baFindDate(period, centre, token) {
+  const today = new Date().toISOString().slice(0, 10);
+  const cutoff = new Date(Date.parse(today + 'T00:00:00Z') - 3 * 864e5).toISOString().slice(0, 10);
+  const dates = Imagery.candidateDates(period.suggested_date, period.search_days, period.coverage_start, cutoff);
+  for (let i = 0; i < dates.length; i += 8) {
+    const batch = dates.slice(i, i + 8), hits = await Promise.all(batch.map((d) => baProbe(period, d, centre)));
+    if (token !== ba.token) return null;
+    const k = hits.indexOf(true);
+    if (k >= 0) return batch[k];
+  }
+  return undefined;
+}
+function imageryBox(im, geometry) {
+  const box = el('div', undefined, 'box'); box.append(el('h2', 'Before and after satellite imagery'));
+  const periods = [['before', 'Before', im.before], ['after', 'After', im.after]];
+  const usable = periods.filter((p) => p[2].available);
+  periods.forEach(([, label, p]) => { if (!p.available) box.append(el('p', Imagery.unavailableText(p, label), 'note bad')); });
+  box.append(el('p', 'Single-day images can be cloudy, and each day covers only part of the map, so a blank patch can mean no satellite pass that day. Try another date.', 'note'));
+  if (!usable.length) { box.append(el('p', im.note, 'note')); return box; }
+  const status2 = el('p', '', 'note'); status2.setAttribute('role', 'status');
+  const inputs = {}, labels = {};
+  periods.forEach(([side, label, p]) => {
+    if (!p.available) return;
+    const wrap = el('div'); const id = 'ba-date-' + side;
+    const lab = el('label', `${label} date (${p.year}, ${p.name})`); lab.htmlFor = id;
+    const inp = el('input'); inp.type = 'date'; inp.id = id; inp.value = p.suggested_date; inp.min = p.coverage_start; inp.max = new Date().toISOString().slice(0, 10);
+    inputs[side] = inp; labels[side] = lab; wrap.append(lab, inp); box.append(wrap);
+    inp.addEventListener('change', () => {
+      if (!inp.value || !ba.layers[side]) return;
+      ba.layers[side].options.date = inp.value; ba.layers[side].redraw(); status2.textContent = `${label}: showing ${inp.value}.`; baLabel(im);
+    });
+  });
+  const sw = el('input'); sw.type = 'range'; sw.min = 0; sw.max = 100; sw.value = 50; sw.id = 'ba-swipe'; sw.disabled = true;
+  const swl = el('label', 'Swipe: before on the left, after on the right'); swl.htmlFor = 'ba-swipe';
+  sw.addEventListener('input', () => { ba.frac = sw.value / 100; baClip(); });
+  if (usable.length === 2) box.append(swl, sw);
+  const btn = el('button', 'Show on the map'); btn.type = 'button';
+  function baLabel() {
+    if (ba.label) map.removeControl(ba.label);
+    const C = L.Control.extend({ onAdd() {
+      const d = el('div', undefined, 'ba-label');
+      d.append(el('span', usable.map(([side, label, p]) => `${label} ${p.year}: ${inputs[side].value}`).join('  |  ')));
+      return d;
+    } });
+    ba.label = new C({ position: 'bottomleft' }).addTo(map);
+  }
+  btn.onclick = async () => {
+    if (ba.layers.before || ba.layers.after) { baClear(); btn.textContent = 'Show on the map'; sw.disabled = true; status2.textContent = ''; return; }
+    const token = ++ba.token, bounds = L.geoJSON(geometry).getBounds(), centre = bounds.getCenter();
+    btn.disabled = true; status2.textContent = 'Looking for the nearest day with imagery for this plot...';
+    const found = {};
+    for (const [side, label, p] of usable) {
+      const d = await baFindDate(p, centre, token);
+      if (d === null) { btn.disabled = false; return; }
+      if (d === undefined) { status2.textContent = `No 30 m image of this plot within ${p.search_days} days of ${p.suggested_date} for ${label.toLowerCase()} (${p.year}). Pick another date by hand.`; found[side] = p.suggested_date; }
+      else found[side] = d;
+      inputs[side].value = found[side];
+    }
+    if (token !== ba.token) return;
+    usable.forEach(([side, , p]) => baMakeLayer(side, p, found[side]));
+    map.fitBounds(bounds, { maxZoom: 13 });
+    map.on('move zoom resize', baClip); baClip(); baLabel();
+    sw.disabled = false; btn.disabled = false; btn.textContent = 'Hide from the map';
+    if (!/^No 30 m/.test(status2.textContent)) status2.textContent = usable.map(([side, label]) => `${label}: ${found[side]}`).join('. ') + '.';
+  };
+  box.append(btn, status2);
+  box.append(el('p', im.note, 'note'), el('p', im.rule, 'note'), el('p', im.acknowledgement, 'note'));
+  return box;
+}
 
 /* Report buttons: the server re-runs (or reuses, within a few minutes) the same request and returns the report. */
 function reportButtons(body, say) {

@@ -6,7 +6,7 @@ so the documents cannot drift from the code.
 """
 from pydantic import BaseModel, Field
 
-from . import batch, config, forest_typology, hansen, jrc, limits, nasa, natural_forest, worldcover
+from . import batch, config, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, worldcover
 from .errors import ERROR_CODES
 
 REPO_NOTE = "Open source, AGPL-3.0 licence: https://github.com/Abydin/deforestation-api"
@@ -34,6 +34,20 @@ TESTED_ALERT_REGIONS = {
         "distinguish outside coverage from nothing flagged. Tropical regions not listed were not tested and are not claimed."
     ),
 }
+
+MIN_CANOPY_FIELD = (
+    "Canopy threshold, percent (1 to 100, default 30). A 30 m pixel counts as forest only if Hansen's tree cover in the year 2000 was at least this "
+    "high, and loss is counted only on those pixels. Higher is stricter (only dense forest, smaller forest_ha_2000 and usually less loss); lower also "
+    "counts sparse trees, savanna and tree crops. 30 is a common default, 10 or 15 are also used. Keep it the same when you compare plots and say which you used."
+)
+
+MIN_CANOPY_PARAGRAPH = (
+    "min_canopy is the tree canopy closure, in percent, that a 30 m pixel needed in the year 2000 (Hansen treecover2000) to count as forest. "
+    "Loss is counted only on pixels at or above it, so forest_ha_2000, forest_ha_at_from_year and loss_ha_between all change with it. "
+    "Higher is stricter: only dense forest counts. Lower also counts sparse tree cover, savanna and tree crops. 30 is the common default and other "
+    "values such as 10 or 15 are used too; this API applies no legal definition. Pick one value, use it for every plot you compare, and say which "
+    "you used. The map overlay on the web page is not filtered by canopy, and the result is gross tree cover loss, not deforestation."
+)
 
 OPENAPI_DESCRIPTION = f"""
 Check a plot polygon (worldwide, 60S to 80N) for **tree cover loss** between two years, with an ESA WorldCover 2020
@@ -69,7 +83,7 @@ definition. Its licence terms are unresolved, see DATA-LICENCES.md. (6) the Fore
 `forest_typology_baseline: false` skips it, `typology_years` opts in to a year-by-year table of up to 9 years): area by forest type (primary, naturally regenerating,
 planted, plantation, tree crops and agroforestry, other land) in `from_year` and `to_year` (clamped into 2017 to 2025), natural forest classed as plantation, tree crops or
 other land by `to_year` and the regrowth the other way, and Hansen loss on natural forest. It is a BETA (`beta: true`): no accuracy statement is published for the annual series, class
-changes between years are not validated change (`change_validated: false`), and its licence is UNVERIFIED at source, see DATA-LICENCES.md. (7) `recent_activity` (forest alerts and FIRMS fires). `summary` is a short paragraph that is safe to quote: it states only what the data
+changes between years are not validated change (`change_validated: false`), and its licence is UNVERIFIED at source, see DATA-LICENCES.md. (7) `recent_activity` (forest alerts and FIRMS fires). `imagery` is a suggestion for a before and after satellite view of the plot (NASA GIBS, 30 m): per period a layer, a tile URL template, credit text and a date in the local dry season, or a reason when a year has no imagery. Nothing is fetched or stored by the API; single-day images can be cloudy and the loss numbers are measured from Hansen, not from these images. `summary` is a short paragraph that is safe to quote: it states only what the data
 measured.
 
 It measures **tree cover loss, not legal deforestation**, and is **not enough alone for EUDR** or similar due diligence.
@@ -139,6 +153,15 @@ ERROR_RESPONSES = {
     504: {"model": ErrorResponse, "description": "timeout. The satellite data was slow to load (not a problem with the plot); try again, the repeat is usually much faster. Retry-After is set."},
 }
 
+def _imagery_example():
+    """The imagery block without the long tile URL and credit HTML: the docs page links no third party, and the field table says what they hold."""
+    block = imagery.suggest(-10.2, 2020, hansen.LATEST_YEAR)
+    for k in ("before", "after"):
+        block[k] = {f: v for f, v in block[k].items() if f not in ("url_template", "attribution")}
+    del block["acknowledgement"]
+    return block
+
+
 _EXAMPLE_200 = {
     "summary": "Hansen detected 1.2 ha of tree cover loss between 2020 and 2025 in this 1.2 ha area, ... This is tree cover loss from satellite data, not a legal finding of deforestation, and it is not enough on its own for EUDR or other due diligence.",
     "from_year": 2020, "to_year": hansen.LATEST_YEAR, "min_canopy": 30,
@@ -150,6 +173,7 @@ _EXAMPLE_200 = {
     "forest_typology": {"available": True, "beta": True, "change_validated": False, "licence_status": forest_typology.LICENCE_STATUS, "years": {"from_year_used": 2020, "to_year_used": hansen.LATEST_YEAR}, "transition": {"natural_forest_ha_at_from_year": 1.0, "natural_forest_to_planted_plantation_or_tree_crops_ha": 0.3}},
     "jrc_gfc2020": {"available": True, "jrc_forest_ha_2020": 1.0, "hansen_forest_ha_2020": 1.2, "loss_ha_after_2020_on_jrc_forest": 1.0, "loss_ha_after_2020_outside_jrc_forest": 0.2, "datasets_disagree": False},
     "recent_activity": {"requested": True, "available": True, "alert_source": "gfw_integrated_alerts", "alert_freshest_date": "2026-12-02"},
+    "imagery": _imagery_example(),
     "method": {"measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss."},
 }
 CHECK_RESPONSES = {
@@ -174,14 +198,15 @@ def render_llms_txt(base_url, docs=True):
 - `jrc_gfc2020`: EU JRC Global Forest Cover 2020 v4 (about 9.3 m, the EUDR reference map). Gives JRC forest area, overlap with Hansen forest at 2020, and Hansen loss after 2020 on and outside JRC forest. Known issues: it overestimates forest in smallholder oil palm, cocoa agroforestry and coffee, can confuse plantations with forest, may miss recently burned or clear-cut forest, and is weaker in dry forest and on steep slopes. Absence of forest on it does not mean compliant. On by default; send `"jrc_baseline": false` to skip it.
 - `natural_forest_2020`: Natural Forests of the World 2020 v1.0 (Google DeepMind and WRI, 10 m), a model-based probability map that separates natural forest from plantations and tree crops. Natural forest means probability {natural_forest.THRESHOLD} or more (the authors' most accurate threshold overall, 92 percent in their global validation); the threshold is fixed and reported. Gives natural forest area, Hansen forest at 2020 that is natural and that is not (`hansen_forest_not_natural_ha_2020`, possibly plantation, tree crop or other use, or a model miss), and Hansen loss after 2020 on and outside natural forest. A 2020 model estimate, accuracy varies by region, shaded tree crops and smallholder mosaics are hard cases, not legal proof and not an EUDR forest definition. On by default; send `"natural_forest_baseline": false` to skip it. Licence terms unresolved, see DATA-LICENCES.md; a server operator can switch it off with NATURAL_FOREST_ENABLED=false, and then the block says so.
 - `forest_typology`: Forest Typology (ForTy) v2 beta annual series 2017 to 2025 (Nature Trace, Google DeepMind and WRI, 10 m). On by default; `forest_typology_baseline: false` skips it; `typology_years` (list, max 9, 2017 to 2025) opts in to a year-by-year class table (default reads only `from_year` and `to_year`, clamped into 2017 to 2025, and says so); `FOREST_TYPOLOGY_ENABLED=false` on the server switches it off. Gives area by class (primary forest, naturally regenerating forest, planted forest, plantation forest, tree crops and agroforestry, other land, plus uncertain and no data), natural forest in the first year that is classed as planted, plantation, tree crops or other land in the second year, regrowth the other way, and Hansen loss on natural forest. A pixel gets a class only at probability 0.5 or more. It is a BETA (`beta: true`): no accuracy statement is published for the annual series (the 90.2 and 94.8 percent figures are for the 2020 map), planted forest was the weakest class (F1 58.2 percent in that validation), and a class change between two years is NOT validated change (`change_validated: false`). Not legal proof, not an EUDR forest definition. Licence {forest_typology.LICENCE_STATUS}, see DATA-LICENCES.md.
-- Forest = canopy of at least `min_canopy` percent (default 30) in 2000. Results swing with that threshold, and Hansen is weak in dry savanna, tree crops and agroforestry.
+- Forest = canopy of at least `min_canopy` percent (default 30) in 2000. Results swing with that threshold, and Hansen is weak in dry savanna, tree crops and agroforestry. {MIN_CANOPY_PARAGRAPH}
 - `datasets_disagree` is a warning to look at the plot, not a verdict on which dataset is right.
+- `imagery`: a suggestion for a before and after satellite view, NASA GIBS only (HLS Sentinel-2 from 2016 and Landsat from 2013-03-22, 30 m). For `from_year` and `to_year` it gives a layer id, a tile URL template with a `{{date}}` placeholder, credit text and a suggested date in the local dry or leaf-on season, picked from the latitude of the plot centre (above 23.5 N mid July, 0 to 23.5 N 1 February, 23.5 S to 0 1 August, below 23.5 S mid January), or `available: false` with a reason when the year is before 30 m coverage. The API fetches, renders and stores no image. Single-day images can be cloudy, each day covers only part of the map, 30 m cannot show small clearings, and tree cover loss is measured from Hansen, not from these images. Left out of `/v1/check-batch` and `/v1/report` to keep them small.
 - Alerts (GFW integrated alerts, RADD) cover the tropics only. When no source has data the response says "unavailable"; that is not "checked and clean". An alert or a fire is a hint, and absence of either is not proof that nothing happened.
 - Never turn a zero into "deforestation-free" or "compliant". Quote the `summary` field, which is written to claim no more than the data shows.
 
 ## Endpoints
 
-- [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `natural_forest_2020`, `forest_typology`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `method`.
+- [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `natural_forest_2020`, `forest_typology`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `imagery`, `method`.
 - [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as one request per plot toward the rate limit (never more than the whole per-minute limit).
 - [POST {base_url}/v1/report]({base_url}/v1/report): a downloadable report. Same body as /v1/check (`geometry`) or /v1/check-batch (`geojson` or `csv`), plus `format`: "json" (default, a versioned document with plot geometry, years, results, the dataset-disagreement warning, recent activity with sources and freshest dates, data versions, licences and attributions, method, caveats, generated timestamp and an EUDR note) or "html" (a printable page, no external resources; Print then Save as PDF). The server computes the numbers itself.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.

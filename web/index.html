@@ -48,6 +48,11 @@
   .check { display:flex; align-items:center; gap:8px; font-weight:400; margin:12px 0 0; }
   .check input { width:auto; }
   .check[hidden] { display:none; }
+  .ba-label { background:#fff; padding:4px 8px; border-radius:4px; font-size:12px; box-shadow:0 0 3px rgba(0,0,0,.4); }
+  #ba-swipe { padding:0; }
+  details.help { margin:6px 0 0; font-size:13.5px; color:var(--muted); }
+  details.help summary { cursor:pointer; color:var(--accent); font-weight:600; }
+  details.help p, details.help ul { margin:6px 0; }
   .docs-btn { display:inline-block; margin:2px 0 10px; padding:8px 14px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
   .docs-btn:hover { background:#17553a; }
   a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .docs-btn:focus-visible { outline:3px solid #0b5cad; outline-offset:2px; }
@@ -65,8 +70,20 @@
   <div class="row">
     <div><label for="from">From year</label><input id="from" type="number" min="2000" max="2024" value="2020"></div>
     <div><label for="to">To year</label><input id="to" type="number" min="2001" max="2025" value="2025"></div>
-    <div><label for="canopy">Min canopy %</label><input id="canopy" type="number" min="1" max="100" value="30"></div>
+    <div><label for="canopy">Min canopy %</label><input id="canopy" aria-describedby="canopyhelp" type="number" min="1" max="100" value="30"></div>
   </div>
+  <p class="note" id="canopyhelp">Min canopy %: how dense the tree cover had to be in 2000 for a 30 m pixel to count as forest. Higher counts only dense forest, lower also counts sparse trees and tree crops. Keep it the same when you compare plots.</p>
+  <details class="help" id="canopydetails">
+    <summary>What does Min canopy % do?</summary>
+    <p>Hansen gives each 30 m pixel a tree canopy percent for the year 2000. A pixel is forest here only if that percent is at least the number you set, and loss is counted only on those pixels. So the forest area and the loss both change with it.</p>
+    <ul>
+      <li>Higher (for example 60): only dense forest counts. A plot of scattered trees can look almost empty.</li>
+      <li>Lower (for example 10): sparse cover, savanna and tree crops count too, so the numbers grow.</li>
+      <li>30 is the common default. Other values such as 10 or 15 are used as well. This tool applies no legal definition.</li>
+    </ul>
+    <p>Example from a real ~490 ha box (Omo forest reserve, Nigeria, from the README spot checks): forest at 2020 was 489 ha at canopy 10, 402 at 30 and 12 at 50. Same plot, same years, only the threshold changed. Dense continuous forest changes much less than a mosaic of farmland.</p>
+    <p>The tree cover loss map layer is not filtered by canopy, so it can show more than the numbers count. The result is tree cover loss, not deforestation.</p>
+  </details>
   <div class="row">
     <div><label for="imgdate">Satellite imagery date</label><input id="imgdate" type="date"></div>
     <div id="alertdaysrow"><label for="alertdays">Alert layer: last N days</label><input id="alertdays" type="number" min="1" max="365" value="30"></div>
@@ -100,7 +117,7 @@
 
   <section class="about" aria-labelledby="about-h">
     <h2 id="about-h">About this tool</h2>
-    <p>Global deforestation check is a free tool and API that measures satellite-detected tree cover loss inside any plot of land between 60&deg;S and 80&deg;N, between two years you choose, and compares it with other forest maps. It is made for land managers, supply-chain and compliance analysts, researchers, developers and AI agents. It reports tree cover loss, not legal deforestation. Read the <a href="/api-docs">API docs</a> to call it from code.</p>
+    <p>Global deforestation check is a free tool and API that measures satellite-detected tree cover loss inside any plot of land between 60&deg;S and 80&deg;N, between two years you choose, and compares it with other forest maps. It is made for land managers, supply-chain and compliance analysts, researchers, developers and AI agents. It reports tree cover loss, not legal deforestation. Read the <a href="/api-docs">API docs</a> to call it from code. After a check, a before and after satellite view of the plot (NASA imagery, 30 m, single days can be cloudy) is offered on the map; it needs JavaScript and is context only, the loss figures come from the Hansen data, not from these images.</p>
   </section>
 
   <p class="note">Source code (AGPL-3.0): <a href="https://github.com/Abydin/deforestation-api" rel="noopener">github.com/Abydin/deforestation-api</a>. The API is free to call.</p>
@@ -115,6 +132,7 @@
 <script src="vendor/maplibre-gl/maplibre-gl.js"></script>
 <script src="vendor/maplibre-gl-leaflet/leaflet-maplibre-gl.js"></script>
 <script src="overlays.js"></script>
+<script src="imagery.js"></script>
 <script src="batch.js"></script>
 <script src="app.js"></script>
 </body>

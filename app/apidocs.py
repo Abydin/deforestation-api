@@ -55,6 +55,12 @@ CHECK_FIELDS = [
     ("forest_ha_at_from_year", "number", "That forest minus the loss up to and including from_year: the forest left at your baseline."),
     ("loss_ha_between", "number", "Hectares of tree cover loss after from_year, up to and including to_year. 0 means none was detected, not that none happened."),
     ("loss_ha_by_year", "object", "Year (as a string) to hectares lost that year. Years with no loss are left out. The newest year is partial evidence."),
+    ("imagery", "object", "A suggestion for a before and after satellite view of the plot, from NASA GIBS only. Nothing is fetched, rendered or stored by the API. Left out of /v1/check-batch and /v1/report."),
+    ("imagery.before", "object", "For from_year. available true with layer_id, layer, name, resolution_m (30), max_native_zoom, url_template (a GIBS tile URL with a {date} placeholder), attribution, suggested_date, season, coverage_start, date_is_newest_available and search_days. available false with a reason when the year has no 30 m imagery."),
+    ("imagery.after", "object", "The same for to_year. When this year's dry season has not happened yet, suggested_date is the newest date GIBS can have and date_is_newest_available is true."),
+    ("imagery.suggested_date", "string", "Inside the local dry or leaf-on season, from the latitude of the plot centre. Only a starting point: a layer has data on some days only (look up to search_days either side), and single-day images can be cloudy."),
+    ("imagery.season_rule", "string", "Which season rule applied, for example 23.5 S to 0 means 1 August. The full rule is in imagery.rule."),
+    ("imagery.note", "string", "The honest limits: clouds, 30 m, and that tree cover loss is measured from Hansen, not from these images."),
     ("datasets_disagree", "boolean or null", "true when Hansen and WorldCover forest at 2020 differ by more than the disagreement rule. null when the WorldCover comparison was not run or not available."),
     ("disagreement_note", "string or null", "The reason in plain words when datasets_disagree is true, otherwise null."),
     ("worldcover2020", "object", "ESA WorldCover 2020 comparison. Absent when you sent baseline none."),
@@ -533,8 +539,19 @@ def render(base_url, models):
         _heading(3, "opt-years", "Years and canopy")
         + f"<p><code>from_year</code> is your baseline and loss is counted <em>after</em> it, up to and including <code>to_year</code>. Use 2020 for the EUDR cut-off date (31 December 2020). "
           f"Allowed: 2000 &le; <code>from_year</code> &lt; <code>to_year</code> &le; {latest}. The newest year is partial evidence, so treat a loss there as provisional.</p>"
-          "<p><code>min_canopy</code> (1 to 100, default 30) is the tree canopy percent in 2000 that counts as forest. A lower value counts sparse trees as forest and raises the numbers; "
-          "a higher one counts only dense forest. Results swing with it, so keep it the same when you compare plots, and say which one you used.</p>"
+          "<p><code>min_canopy</code> is explained in the next subsection. Keep it the same when you compare plots, and say which value you used.</p>"
+        + _heading(3, "opt-canopy", "Canopy threshold (min_canopy)")
+        + "<p>" + e(discovery.MIN_CANOPY_PARAGRAPH) + "</p>"
+          "<p><strong>Effect on results.</strong> <code>forest_ha_2000</code> is the area of pixels at or above the threshold, and loss is counted only inside it. "
+          "Raising the threshold shrinks both, and a stricter value can make a plot of scattered trees or tree crops look almost empty of forest. "
+          "Lowering it grows both, and starts to count savanna, farmland trees and plantations. A plot of dense continuous forest barely changes; "
+          "a mosaic changes a lot.</p>"
+          "<p><strong>Real example, from the README spot checks.</strong> In one real box of about 490 ha (Omo, Nigeria) the forest at 2020 was 489 ha at canopy 10, 402 at 30 and 12 at 50. "
+          "In another (Osun, Nigeria) it was 339, 12 and 1. Same box, same years, only <code>min_canopy</code> changed. These are examples, not accuracy measurements.</p>"
+          "<p><strong>How to choose.</strong> Use the default 30 unless you have a reason. Use a lower value (10 or 15) if the definition you work to counts sparse cover, "
+          "and a higher one to look at dense forest only. Run the same plot at two values if you are unsure: a big gap means the answer depends on the definition, so look at the plot before trusting any number. "
+          "This API applies no legal forest definition. The loss layer on the web map is not filtered by canopy, so it can show more than the numbers count, and the result is tree cover loss, not deforestation.</p>"
+        + post("/v1/check", {"geometry": polygon, "from_year": 2020, "to_year": latest, "min_canopy": 10})
         + _heading(3, "opt-baselines", "Comparison switches")
         + "<ul><li><code>baseline</code>: <code>\"worldcover2020\"</code> (default) or <code>\"none\"</code>/<code>null</code> to skip the ESA WorldCover comparison. Asking for it explicitly needs <code>to_year</code> after 2020 (else <code>invalid_baseline</code>).</li>"
           "<li><code>jrc_baseline</code>: the EU JRC 2020 forest map, the EUDR reference map. On by default; <code>false</code> skips it.</li>"

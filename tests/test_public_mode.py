@@ -325,7 +325,7 @@ def test_one_source_enabled_reports_the_other_as_disabled_with_the_operator_swit
 def test_overlays_offer_only_nasa_imagery_in_public_mode(public, net):
     body = client.get("/v1/overlays")
     j = body.json()
-    assert body.status_code == 200 and j["loss"] is None and j["alerts"] == [] and len(j["imagery"]) == 3
+    assert body.status_code == 200 and j["loss"] is None and j["alerts"] == [] and len(j["imagery"]) == 4
     assert "globalforestwatch" not in body.text and "DATA-LICENCES.md" in j["gfw_disabled"]
     assert net == []
 

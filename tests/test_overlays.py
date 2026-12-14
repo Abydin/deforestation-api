@@ -29,7 +29,7 @@ def test_overlays_config_lists_imagery_loss_and_alert_layers(monkeypatch):
     monkeypatch.setattr(gfwalerts, "latest", fake_latest)
     j = client.get("/v1/overlays").json()
     ids = [i["id"] for i in j["imagery"]]
-    assert ids == ["gibs_viirs_noaa21", "gibs_modis_aqua", "gibs_hls_s30"]
+    assert ids == ["gibs_viirs_noaa21", "gibs_modis_aqua", "gibs_hls_s30", "gibs_hls_l30"]
     for i in j["imagery"]:
         assert "{date}" in i["url"] and i["url"].startswith("https://gibs.earthdata.nasa.gov/")
         assert "NASA" in i["attribution"] and "GIBS" in i["attribution"]

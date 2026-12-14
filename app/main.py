@@ -18,7 +18,7 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import apidocs, batch, config, discovery, forest_typology, hansen, jrc, limits, nasa, natural_forest, overlays, recent, report, seo, worldcover
+from . import apidocs, batch, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
@@ -153,7 +153,7 @@ class CheckRequest(BaseModel):
     )
     from_year: int = Field(2020, ge=2000, description="Baseline year, e.g. 2020 for the EUDR cut-off. Loss is counted AFTER this year.", examples=[2020])
     to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description="End year, at most the latest Hansen year.", examples=[hansen.LATEST_YEAR])
-    min_canopy: int = Field(30, ge=1, le=100, description="Canopy percent in 2000 that counts as forest. Results swing with this threshold.", examples=[30])
+    min_canopy: int = Field(30, ge=1, le=100, description=discovery.MIN_CANOPY_FIELD, examples=[30])
     baseline: Optional[Literal["worldcover2020", "none"]] = Field(
         "worldcover2020",
         description='ESA WorldCover 2020 tree-cover baseline, on by default. Send "none" or null to skip it. '
@@ -451,7 +451,9 @@ def _round_ha(v):
 
 
 async def run_check(req: CheckRequest):
-    """The whole /v1/check pipeline. The HTTP route and the MCP tools both call this one function."""
+    """The whole /v1/check pipeline. The HTTP route and the MCP tools both call this one function.
+
+    The `imagery` block is added here; the batch and the report drop it to keep their payloads small."""
     _check_options(req)
     geom = parse_geometry(req.geometry)
     use_baseline = req.baseline == "worldcover2020" and req.to_year > 2020
@@ -497,6 +499,7 @@ async def run_check(req: CheckRequest):
         out["natural_forest_2020"] = nf_block
     if ft_block is not None:
         out["forest_typology"] = ft_block
+    out["imagery"] = imagery.suggest(geom.centroid.y, req.from_year, req.to_year)
     return {"summary": summarize_check(out), **out}
 
 
@@ -529,7 +532,7 @@ class BatchRequest(BaseModel):
     default_radius_m: float = Field(batch.DEFAULT_RADIUS_M, ge=batch.MIN_RADIUS_M, le=batch.MAX_RADIUS_M, description="Radius in metres for points that carry none")
     from_year: int = Field(2020, ge=2000, description="Baseline year. Loss is counted AFTER this year.")
     to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description="End year, at most the latest Hansen year.")
-    min_canopy: int = Field(30, ge=1, le=100, description="Canopy percent in 2000 that counts as forest.")
+    min_canopy: int = Field(30, ge=1, le=100, description=discovery.MIN_CANOPY_FIELD)
     baseline: Optional[Literal["worldcover2020", "none"]] = Field("worldcover2020", description='ESA WorldCover 2020 baseline per plot, on by default. "none" skips it.')
     jrc_baseline: bool = Field(True, description="EU JRC GFC2020 (EUDR reference map) comparison per plot, on by default. false skips it.")
     natural_forest_baseline: bool = Field(True, description="Natural Forests of the World 2020 plantation check per plot, on by default. false skips it. Licence terms unresolved, see DATA-LICENCES.md.")
@@ -625,6 +628,7 @@ async def run_batch(req: BatchRequest, plots=None):
             for attempt in range(3):
                 try:
                     res = await run_check(_plot_request(req, plot["geometry"]))
+                    res.pop("imagery", None)  # one plot's suggested dates are for the web map, not for a batch table
                     res.pop("method", None)  # identical for every plot, sent once at the top
                     return {"index": plot["index"], "id": plot["id"], "ok": True, "geometry": plot["geometry"], "input": plot["input"], "result": res}
                 except ApiError as e:
@@ -700,6 +704,7 @@ async def _report_document(req: ReportRequest, request: Request):
         if req.geometry is not None:
             _check_options(req)
             res = await run_check(_plot_request(req, req.geometry))
+            res.pop("imagery", None)  # the report is a record of the numbers; the suggested image dates are for the web map
             method = res.pop("method")
             plots = [{"id": "plot", "ok": True, "geometry": req.geometry, "input": None, "result": res}]
             doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
