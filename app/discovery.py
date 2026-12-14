@@ -80,6 +80,16 @@ Loss years run 2001 to {hansen.LATEST_YEAR}; the newest year is partial evidence
 alert source has data the block says so rather than reporting zero.
 """
 
+IMAGERY_EXAMPLE_REQUEST = {"geometry": EXAMPLE_POLYGON, "from_year": 2020, "to_year": hansen.LATEST_YEAR}
+
+IMAGERY_DESCRIPTION = """
+Just the `imagery` block that `/v1/check` returns, for a polygon you send: for `from_year` and `to_year` a NASA GIBS layer, a tile URL template with a `{date}`
+placeholder, credit text and a suggested date in the local dry or leaf-on season (chosen from the latitude of the plot centre), plus `years` and `layers` for
+every year with 30 m coverage so a page can step through any year. It reads no satellite raster, so it is fast, but it validates the geometry and counts against
+the rate limit like every other call. The API fetches, renders and stores no image. Single-day images can be cloudy and 30 m cannot show small clearings;
+tree cover loss is measured from the Hansen data, not from these images. Used by the web page to offer imagery for each plot of an uploaded batch.
+""".strip()
+
 BATCH_EXAMPLE_REQUEST = {
     "csv": "id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150\nfarm-b,4.20,9.50,200",
     "from_year": 2020, "to_year": hansen.LATEST_YEAR, "min_canopy": 30, "recent_activity": False,
@@ -168,6 +178,12 @@ _EXAMPLE_200 = {
     "imagery": _imagery_example(),
     "method": {"measures": "tree cover loss, not legal deforestation. Plantation harvest and fire count as loss."},
 }
+IMAGERY_RESPONSES = {
+    200: {"description": "The imagery block, the same object `/v1/check` returns as `imagery`.",
+          "content": {"application/json": {"example": _imagery_example()}}},
+    **ERROR_RESPONSES,
+}
+
 CHECK_RESPONSES = {
     200: {"description": "The check result. Fields listed in the description; `summary` is the quotable text. `sub_pixel_plot` is present and true only when the plot is smaller than one 30 m pixel: its forest and loss status then come from the pixel(s) it touches while `area_ha` is the plot's own area.",
           "content": {"application/json": {"example": _EXAMPLE_200}}},
@@ -215,6 +231,7 @@ def render_llms_txt(base_url, docs=True):
 ## Endpoints
 
 - [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `natural_forest_2020`, `forest_typology`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `imagery`, `method`.
+- [POST {base_url}/v1/imagery]({base_url}/v1/imagery): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}}}. Returns only the `imagery` block of /v1/check (NASA GIBS layers, tile URL templates, dry-season dates, `years`, `layers`), with no tree cover reads, so it is fast. For people building a map; imagery is context, not evidence.
 - [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as one request per plot toward the rate limit (never more than the whole per-minute limit).
 - [POST {base_url}/v1/report]({base_url}/v1/report): a downloadable report. Same body as /v1/check (`geometry`) or /v1/check-batch (`geojson` or `csv`), plus `format`: "json" (default, a versioned document with plot geometry, years, results, the dataset-disagreement warning, recent activity with sources and freshest dates, data versions, licences and attributions, method, caveats, generated timestamp and an EUDR note) or "html" (a printable page, no external resources; Print then Save as PDF). The server computes the numbers itself.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.

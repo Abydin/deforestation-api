@@ -248,7 +248,7 @@ def test_apidocs_internal_error_example_is_the_real_message():
     assert message == errors.INTERNAL_MESSAGE and status == 500
 
 
-@pytest.mark.parametrize("path", ["/v1/check", "/v1/check-batch", "/v1/report", "/v1/fires", "/v1/dist-alerts"])
+@pytest.mark.parametrize("path", ["/v1/check", "/v1/check-batch", "/v1/imagery", "/v1/report", "/v1/fires", "/v1/dist-alerts"])
 def test_get_on_a_post_endpoint_is_405_with_allow(path):
     r = client.get(path)
     assert r.status_code == 405 and r.headers.get("allow") == "POST"

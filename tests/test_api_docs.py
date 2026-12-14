@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import apidocs, config, discovery, forest_typology, hansen, limits, nasa
 from app.errors import ERROR_CODES
-from app.main import BatchRequest, CheckRequest, DistRequest, FiresRequest, ReportRequest, app
+from app.main import BatchRequest, CheckRequest, DistRequest, FiresRequest, ImageryRequest, ReportRequest, app
 from test_api import SQUARE, fake_read
 from webpage import WEB
 
@@ -17,7 +17,7 @@ client = TestClient(app)
 ENV = ("PUBLIC_MODE", "PUBLIC_BASE_URL", "RATE_LIMIT_PER_MIN", "MAX_SIDE_DEG", "MAX_BATCH_PLOTS", "MAX_BODY_BYTES", "PUBLIC_ALLOW_GFW", "PUBLIC_ALLOW_SHARED_KEYS")
 SITE = "https://docs.example.org"
 EM_DASH = chr(0x2014)
-MODELS = {"/v1/check": CheckRequest, "/v1/check-batch": BatchRequest, "/v1/report": ReportRequest, "/v1/fires": FiresRequest, "/v1/dist-alerts": DistRequest}
+MODELS = {"/v1/check": CheckRequest, "/v1/check-batch": BatchRequest, "/v1/report": ReportRequest, "/v1/fires": FiresRequest, "/v1/dist-alerts": DistRequest, "/v1/imagery": ImageryRequest}
 
 
 @pytest.fixture(autouse=True)
@@ -235,7 +235,7 @@ def test_it_says_what_it_does_and_does_not_do_and_stays_global(monkeypatch):
 
 
 @pytest.mark.parametrize("needle", [
-    "POST /v1/check", "POST /v1/check-batch", "POST /v1/report", "POST /v1/fires", "POST /v1/dist-alerts", "GET /health",
+    "POST /v1/check", "POST /v1/check-batch", "POST /v1/imagery", "POST /v1/report", "POST /v1/fires", "POST /v1/dist-alerts", "GET /health",
     "loss_ha_by_year", "datasets_disagree", "recent_activity", "/llms.txt", "/openapi.json", "python -m mcp_server", "check_deforestation",
     "curl ", "import requests", "fetch(", "MultiPolygon", "id,lat,lon,radius_m", "Retry-After", "X-Public-Mode", "disabled_in_public_mode",
     "id=\"try-it\"", "id=\"summary\"",

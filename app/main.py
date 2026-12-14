@@ -164,6 +164,14 @@ class CheckRequest(BaseModel):
     fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(None, description=optiondocs.text("fires_source"))
 
 
+class ImageryRequest(BaseModel):
+    model_config = {"json_schema_extra": {"examples": [discovery.IMAGERY_EXAMPLE_REQUEST]}}
+
+    geometry: dict = Field(..., description=optiondocs.text("geometry"), examples=[discovery.EXAMPLE_POLYGON])
+    from_year: int = Field(2020, ge=2000, description=optiondocs.text("from_year"), examples=[2020])
+    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description=optiondocs.text("to_year"), examples=[hansen.LATEST_YEAR])
+
+
 def parse_geometry(geometry: dict):
     """Validate a GeoJSON Polygon/MultiPolygon and the bbox cap. Raises ApiError (HTTP 422)."""
     if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
@@ -227,6 +235,19 @@ async def dist_alerts(req: DistRequest):
     return {**{k: (round(v, 3) if isinstance(v, float) else v) for k, v in res.items()}, "method": DIST_NOTE}
 
 
+@app.post(
+    "/v1/imagery", dependencies=[Depends(limits.rate_limit)], tags=["check"],
+    summary="Before and after satellite imagery suggestions for a polygon (NASA GIBS), no tree cover reads",
+    description=discovery.IMAGERY_DESCRIPTION, responses=discovery.IMAGERY_RESPONSES,
+)
+def imagery_for_plot(req: ImageryRequest):
+    """Just the `imagery` block of /v1/check. It reads no raster, so it is fast and takes no worker slot; it still counts against the rate limit."""
+    if not (2000 <= req.from_year < req.to_year <= hansen.LATEST_YEAR):
+        raise ApiError(422, "invalid_years", f"need 2000 <= from_year < to_year <= {hansen.LATEST_YEAR}")
+    geom = parse_geometry(req.geometry)
+    return imagery.suggest(geom.centroid.y, req.from_year, req.to_year)
+
+
 def _interactive_docs_off():
     """The Swagger and ReDoc pages load scripts from a public CDN, so they are not served in public mode (/openapi.json stays)."""
     if config.public_mode():
@@ -280,7 +301,7 @@ def api_docs(request: Request):
     """The human-readable API documentation, built from the models and modules that own the numbers (so it works in public mode)."""
     base = config.base_url(request)
     return _page(request, ("api-docs", base, _live_config()), lambda: apidocs.render(
-        base, {"check": CheckRequest, "batch": BatchRequest, "report": ReportRequest, "fires": FiresRequest, "dist": DistRequest}),
+        base, {"check": CheckRequest, "batch": BatchRequest, "report": ReportRequest, "fires": FiresRequest, "dist": DistRequest, "imagery": ImageryRequest}),
         {"Content-Security-Policy": config.DOCS_CSP})
 
 

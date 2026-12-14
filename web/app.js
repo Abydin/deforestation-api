@@ -128,7 +128,7 @@ $('gj').addEventListener('change', () => {
     status('');
   } catch (err) { status('That is not valid GeoJSON.', true); }
 });
-$('clear').onclick = () => { baClear(); drawn.clearLayers(); batchLayer.clearLayers(); $('batchresult').replaceChildren(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
+$('clear').onclick = () => { batchImgToken++; baClear(); drawn.clearLayers(); batchLayer.clearLayers(); $('batchresult').replaceChildren(); $('gj').value = ''; $('result').replaceChildren(); status(''); };
 
 /* Read an API reply without ever surfacing a JSON parse error: a 5xx, or any body that is not JSON (a proxy or platform error page,
    plain "Internal Server Error"), becomes one plain-language message with the HTTP status. Returns the parsed body on success. */
@@ -675,9 +675,10 @@ function renderBatch(j) {
   ]));
   box.append(el('p', j.summary_text, 'note')); out.append(box);
   const wrap = el('div', undefined, 'scroll'), t = el('table', undefined, 'batch');
-  const head = el('tr'); ['Plot', 'Loss (ha)', 'of forest', 'Datasets', 'Alerts up to'].forEach((h, i) => head.append(el('th', h, i ? 'n' : '')));
+  const head = el('tr'); ['Plot', 'Loss (ha)', 'of forest', 'Datasets', 'Alerts up to', 'Imagery'].forEach((h, i) => head.append(el('th', h, i && i < 5 ? 'n' : '')));
   t.append(head);
   batchLayer.clearLayers();
+  const plotLayers = new Map(), holder = el('div', undefined, 'batch-imagery');
   j.plots.forEach((p) => {
     const tr = el('tr'), r = p.result;
     if (p.ok) {
@@ -688,19 +689,43 @@ function renderBatch(j) {
     } else {
       const c = el('td', `${p.error.code}: ${p.error.message}`, 'bad'); c.colSpan = 4; tr.append(el('td', p.id), c);
     }
-    t.append(tr);
+    const cell = el('td');
+    if (p.geometry) { const b = el('button', 'Compare imagery', 'secondary'); b.type = 'button'; b.setAttribute('aria-label', `Compare imagery for plot ${p.id}`); b.onclick = () => compareImagery(p, plotLayers, holder, b); cell.append(b); }
+    tr.append(cell); t.append(tr);
     if (p.geometry) {
       const color = !p.ok ? '#8a3b12' : r.loss_ha_between > 0 ? '#c0392b' : '#1f6b45';
       const layer = L.geoJSON(p.geometry, { style: { color, weight: 2, fillOpacity: 0.25 } });
-      layer.bindTooltip(BatchTools.tooltipNode(document, p.id)); batchLayer.addLayer(layer);
+      layer.bindTooltip(BatchTools.tooltipNode(document, p.id)); batchLayer.addLayer(layer); plotLayers.set(p.index, { layer, color });
     }
   });
-  wrap.append(t); out.append(wrap);
+  wrap.append(t); out.append(wrap, holder);
   const dl = el('button', 'Download results (CSV)'); dl.type = 'button';
   dl.onclick = () => download('deforestation-check-results.csv', BatchTools.resultsToCsv(j.plots), 'text/csv');
   out.append(dl);
   out.append(reportButtons(lastBatchBody, batchStatus));
   if (batchLayer.getLayers().length) map.fitBounds(batchLayer.getBounds(), { maxZoom: 14 });
+}
+/* Imagery for one plot of an uploaded batch. The batch response leaves the imagery block out, so ask the small POST /v1/imagery (no raster reads),
+   zoom to the plot, highlight its outline and open the same box as after a single check. Another row replaces the box; Clear removes it. */
+let batchImgToken = 0;
+async function compareImagery(p, plotLayers, holder, button) {
+  const token = ++batchImgToken, body = lastBatchBody || {};
+  plotLayers.forEach((v) => v.layer.setStyle({ color: v.color, weight: 2, fillOpacity: 0.25 }));
+  const hit = plotLayers.get(p.index);
+  if (hit) { hit.layer.setStyle({ color: '#0b5cad', weight: 5, fillOpacity: 0.1 }); hit.layer.bringToFront(); map.fitBounds(hit.layer.getBounds(), { maxZoom: 14 }); }
+  baClear(); holder.replaceChildren();
+  button.disabled = true; batchStatus(`Loading imagery for plot ${p.id}...`);
+  try {
+    const r = await fetch(API + '/v1/imagery', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ geometry: p.geometry, from_year: body.from_year || +$('from').value, to_year: body.to_year || +$('to').value }) });
+    const j = await readApi(r);
+    if (token !== batchImgToken) return;
+    if (!r.ok) throw new Error(plainError(j, r.status));
+    batchStatus('');
+    const heading = el('p', `Imagery for plot ${p.id}`, 'note'); heading.setAttribute('role', 'status');
+    holder.replaceChildren(heading, imageryBox(j, p.geometry));
+    holder.scrollIntoView({ block: 'nearest' });
+  } catch (e) { if (token === batchImgToken) batchStatus(e instanceof TypeError ? 'Could not reach the server. Check your connection and try again.' : e.message, true); }
+  finally { button.disabled = false; }
 }
 $('gobatch').onclick = async () => {
   const f = $('file').files[0];

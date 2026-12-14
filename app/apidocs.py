@@ -102,6 +102,8 @@ CHECK_FIELDS = [
     ("method", "object", "What the numbers are and are not: dataset, forest definition, disagreement rules, freshness of each source. Quote it with the numbers."),
 ]
 
+IMAGERY_FIELDS = [(n[len("imagery."):], t, d) for n, t, d in CHECK_FIELDS if n.startswith("imagery.")]
+
 BATCH_FIELDS = [
     ("summary", "object", "Combined numbers over the plots that were checked: plots_submitted, plots_checked, plots_failed, plots_with_loss, plots_datasets_disagree, total_area_ha, total_loss_ha and more. A failed plot is counted only in plots_failed."),
     ("summary_text", "string", "One quotable paragraph for the whole batch."),
@@ -503,6 +505,17 @@ def render(base_url, models):
           "<code>format: \"json\"</code> (the default) returns a versioned document and sends <code>Content-Disposition: attachment</code>. Both are sent with <code>Cache-Control: no-store</code>.</p>"
         + _fields_table("Top-level fields of the JSON report", REPORT_FIELDS),
     )
+    ref_imagery = ref(
+        "ref-v1-imagery", "POST /v1/imagery",
+        "<p>Just the <code>imagery</code> block of <code>/v1/check</code> for one polygon: NASA GIBS layers, tile URL templates, suggested dry-season dates and the list of years with 30 m coverage. "
+        "It reads no tree cover data, so it answers fast, but the geometry is validated like a check and it counts as one request against the rate limit. "
+        "The web page calls it for each plot of an uploaded batch (the batch response leaves <code>imagery</code> out to stay small). "
+        "Imagery is context, not evidence: single-day images can be cloudy, 30 m cannot show small clearings, and the loss numbers are measured from Hansen, not from these images.</p>",
+        field_table(models["imagery"], "Request fields for POST /v1/imagery", geom_override),
+        post("/v1/imagery", discovery.IMAGERY_EXAMPLE_REQUEST)
+        + _sample("Response 200 (the imagery block, URLs left out here)", _json(discovery._imagery_example()))
+        + _fields_table("Response fields for POST /v1/imagery (same as imagery.* in the check response)", IMAGERY_FIELDS),
+    )
     ref_fires = ref(
         "ref-v1-fires", "POST /v1/fires",
         "<p>NASA FIRMS active fire detections inside the polygon for the last few days. A fire is a hint, not proof of clearing, and clearing without fire is not seen. "
@@ -542,7 +555,7 @@ def render(base_url, models):
             "<p>Blocks you switch off with a <code>*_baseline: false</code> flag are left out. Blocks that are on but cannot be computed are still present with "
             "<code>available: false</code> and a <code>reason</code>. Numbers are rounded to 3 decimals. New fields can appear at any time, so ignore fields you do not know.</p>"
             + _fields_table("Response fields for POST /v1/check", CHECK_FIELDS)))
-        + ref_batch + ref_report + ref_fires + ref_dist + ref_health + ref_other
+        + ref_batch + ref_imagery + ref_report + ref_fires + ref_dist + ref_health + ref_other
     )
 
     choosing = _section("choosing", 2, "Choosing your options", (
@@ -633,7 +646,7 @@ def render(base_url, models):
     toc_items = [
         ("summary", "Overview"), ("what-it-does", "What it does"), ("quickstart", "Quick start"), ("try-it", "Try it"),
         ("reference", "Endpoint reference"), ("ref-v1-check", "POST /v1/check"), ("response-check", "Check response"), ("ref-v1-check-batch", "POST /v1/check-batch"),
-        ("ref-v1-report", "POST /v1/report"), ("ref-v1-fires", "POST /v1/fires"), ("ref-v1-dist-alerts", "POST /v1/dist-alerts"), ("ref-health", "GET /health"),
+        ("ref-v1-imagery", "POST /v1/imagery"), ("ref-v1-report", "POST /v1/report"), ("ref-v1-fires", "POST /v1/fires"), ("ref-v1-dist-alerts", "POST /v1/dist-alerts"), ("ref-health", "GET /health"),
         ("choosing", "Choosing options"), ("options-explained", "Every option"), ("result-fields", "Every result field"), ("reading-results", "Reading results"), ("this-server", "Limits (live)"), ("errors", "Errors"),
         ("headers", "Headers"), ("agents", "AI agents and MCP"), ("faq", "FAQ"), ("links", "Licence and source"),
     ]
