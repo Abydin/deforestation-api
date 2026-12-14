@@ -345,9 +345,11 @@ function render(j) {
 
 /* Before and after satellite imagery (NASA GIBS, 30 m). The API suggests a layer and a dry-season date for each year (imagery block of /v1/check);
    a layer has data on some days only, so the page looks for the nearest day that has a tile. Tiles load straight from NASA; the swipe is a CSS clip. */
-const ba = { token: 0, layers: {}, frac: 0.5, label: null };
+const ba = { token: 0, layers: {}, frac: 0.5, label: null, cmp: null };
+const probeLimit = Imagery.makeLimiter(6); /* at most 6 tile probes at once, however many panes are loading */
 function baClear() {
   ba.token++;
+  if (ba.cmp) ba.cmp.close();
   Object.keys(ba.layers).forEach((k) => { map.removeLayer(ba.layers[k]); delete ba.layers[k]; });
   if (ba.label) { map.removeControl(ba.label); ba.label = null; }
   map.off('move zoom resize', baClip);
@@ -363,14 +365,15 @@ function baClip() {
 function baMakeLayer(side, period, date) {
   const pane = side === 'before' ? 'baBefore' : 'baAfter';
   if (!map.getPane(pane)) { map.createPane(pane); map.getPane(pane).style.zIndex = side === 'before' ? 250 : 251; }
-  const l = L.tileLayer(period.url_template, { pane, date, maxNativeZoom: period.max_native_zoom, maxZoom: 19, attribution: period.attribution, crossOrigin: true });
+  const l = L.tileLayer(period.url_template, { pane, date: Imagery.safeDate(date) || period.suggested_date, maxNativeZoom: period.max_native_zoom, maxZoom: 19, attribution: period.attribution, crossOrigin: true });
   if (ba.layers[side]) map.removeLayer(ba.layers[side]);
   ba.layers[side] = l; l.addTo(map);
 }
 /* Does this layer have an image for the plot on this date? An empty GIBS day is a transparent tile. */
 function baProbe(period, date, centre) {
+  if (!Imagery.safeDate(date)) return Promise.resolve(false); /* only a real YYYY-MM-DD ever reaches a tile URL */
   const z = Math.min(11, period.max_native_zoom), t = Imagery.tileForLatLon(centre.lat, centre.lng, z);
-  return new Promise((resolve) => {
+  return probeLimit(() => new Promise((resolve) => {
     const img = new Image(); img.crossOrigin = 'anonymous';
     img.onload = () => {
       try {
@@ -381,15 +384,16 @@ function baProbe(period, date, centre) {
     };
     img.onerror = () => resolve(false);
     img.src = Imagery.fillTemplate(period.url_template, { date, z, x: t.x, y: t.y });
-  });
+  }));
 }
-async function baFindDate(period, centre, token) {
+async function baFindDate(period, centre, token, current) {
+  const stale = () => token !== (current ? current() : ba.token);
   const today = new Date().toISOString().slice(0, 10);
   const cutoff = new Date(Date.parse(today + 'T00:00:00Z') - 3 * 864e5).toISOString().slice(0, 10);
   const dates = Imagery.candidateDates(period.suggested_date, period.search_days, period.coverage_start, cutoff);
   for (let i = 0; i < dates.length; i += 8) {
     const batch = dates.slice(i, i + 8), hits = await Promise.all(batch.map((d) => baProbe(period, d, centre)));
-    if (token !== ba.token) return null;
+    if (stale()) return null;
     const k = hits.indexOf(true);
     if (k >= 0) return batch[k];
   }
@@ -458,7 +462,7 @@ function imageryBox(im, geometry) {
     });
     inp.addEventListener('change', () => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.value) || !ba.layers[side] || mode !== 'swipe') return;
-      ba.layers[side].options.date = inp.value; ba.layers[side].redraw(); say(`${label}: showing ${inp.value}.`); baLabel();
+      ba.layers[side].options.date = Imagery.safeDate(inp.value) || ba.layers[side].options.date; ba.layers[side].redraw(); say(`${label}: showing ${inp.value}.`); baLabel();
     });
   });
   const sw = el('input'); sw.type = 'range'; sw.min = 0; sw.max = 100; sw.value = 50; sw.id = 'ba-swipe'; sw.disabled = true;
@@ -477,6 +481,113 @@ function imageryBox(im, geometry) {
   };
   hide.onclick = () => { stopAll(); say(''); };
   box.append(show, hide);
+
+  /* ---- compare years side by side: 2 to 4 small synced maps in a panel over the page, each with its own year and date ---- */
+  const cmpBtn = el('button', 'Compare years side by side', 'secondary'); cmpBtn.type = 'button';
+  const cmpCount = el('select'); cmpCount.id = 'ba-panes';
+  [2, 3, 4].forEach((n) => { const o = el('option', String(n)); o.value = String(n); cmpCount.append(o); });
+  cmpCount.value = String(Imagery.clampPanes());
+  const cmpLabel = el('label', 'Panes'); cmpLabel.htmlFor = 'ba-panes';
+  box.append(cmpLabel, cmpCount, cmpBtn);
+  cmpBtn.onclick = () => openCompare(+cmpCount.value);
+
+  function openCompare(count) {
+    stopAll(); say(''); mode = 'compare';
+    const panel = el('div', undefined, 'cmp-panel'); panel.id = 'cmp-panel'; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Compare years side by side');
+    const bar = el('div', undefined, 'cmp-bar');
+    const pl = el('label', 'Panes'); pl.htmlFor = 'cmp-count';
+    const csel = el('select'); csel.id = 'cmp-count';
+    [2, 3, 4].forEach((n) => { const o = el('option', String(n)); o.value = String(n); csel.append(o); });
+    const full = el('button', 'Full width', 'secondary'); full.type = 'button'; full.setAttribute('aria-pressed', 'false');
+    const back = el('button', 'Back to swipe'); back.type = 'button';
+    const closeBtn = el('button', 'Close', 'secondary'); closeBtn.type = 'button';
+    const cstatus = el('span', '', 'note'); cstatus.setAttribute('role', 'status'); cstatus.setAttribute('aria-live', 'polite');
+    bar.append(pl, csel, full, back, closeBtn, cstatus);
+    const grid = el('div', undefined, 'cmp-grid');
+    const foot = el('p', `${im.note} ${im.acknowledgement}`, 'note cmp-foot');
+    panel.append(bar, grid, foot); document.body.append(panel);
+    let panes = [], syncing = false, closed = false;
+
+    function layout() {
+      const aside = document.querySelector('aside').getBoundingClientRect();
+      const wide = !panel.classList.contains('full') && window.innerWidth > 800;
+      panel.style.left = (wide ? Math.round(aside.right) : 0) + 'px';
+      grid.style.gridTemplateColumns = `repeat(${Imagery.gridColumns(panes.length, panel.clientWidth, 320)}, minmax(0, 1fr))`;
+      panes.forEach((p) => p.map.invalidateSize());
+    }
+    function view(m) { const c = m.getCenter(); return { lat: c.lat, lng: c.lng, zoom: m.getZoom() }; }
+    function follow(src) { /* every other pane copies the one the user moved; the guard and needsSync stop the panes echoing each other */
+      if (syncing) return;
+      syncing = true;
+      const v = view(src);
+      panes.forEach((p) => { if (p.map !== src && Imagery.needsSync(v, view(p.map))) p.map.setView([v.lat, v.lng], v.zoom, { animate: false }); });
+      syncing = false;
+    }
+    function paneLayer(p, period, date) {
+      const d = Imagery.safeDate(date) || period.suggested_date;
+      if (p.layer) p.map.removeLayer(p.layer);
+      p.layer = L.tileLayer(period.url_template, { date: d, maxNativeZoom: period.max_native_zoom, maxZoom: 19, crossOrigin: true }).addTo(p.map);
+      p.date.value = d; p.tag.textContent = Imagery.paneLabel(period.year, d);
+    }
+    async function loadPane(p) {
+      const period = Imagery.periodForYear(im, p.year);
+      if (!period) { p.note.textContent = `${p.year}: no 30 m imagery listed for this year.`; return; }
+      const t = ++p.tok;
+      p.date.min = period.coverage_start; p.date.max = today; p.note.textContent = 'Looking for the nearest day with imagery...';
+      const found = await baFindDate(period, centre, t, () => p.tok);
+      if (found === null || closed) return;
+      if (found === undefined) {
+        p.note.textContent = `${p.year}: no tile found within ${period.search_days} days of ${period.suggested_date}, try another date.`;
+        cstatus.textContent = p.note.textContent;
+      } else p.note.textContent = '';
+      paneLayer(p, period, found === undefined ? period.suggested_date : found);
+    }
+    function build(n) {
+      panes.forEach((p) => { p.tok++; p.map.remove(); }); panes = []; grid.replaceChildren();
+      const ys = Imagery.spreadYears(years, n, im.before.year, im.after.year);
+      ys.forEach((year, i) => {
+        const cell = el('div', undefined, 'cmp-pane');
+        const head = el('div', undefined, 'cmp-head');
+        const sel = yearSelect('cmp-year-' + i, year), sl = el('label', `Pane ${i + 1} year`); sl.htmlFor = sel.id;
+        const dt = dateInput('cmp-date-' + i, null), dl = el('label', `Pane ${i + 1} date`); dl.htmlFor = dt.id;
+        const note = el('p', '', 'note cmp-note');
+        const mapDiv = el('div', undefined, 'cmp-map');
+        head.append(sl, sel, dl, dt); cell.append(head, mapDiv, note); grid.append(cell);
+        const m = L.map(mapDiv, { attributionControl: false, zoomSnap: 1, scrollWheelZoom: true });
+        L.geoJSON(geometry, { style: { color: '#ffd400', weight: 2, fill: false } }).addTo(m);
+        m.fitBounds(bounds, { maxZoom: 13 });
+        const tag = el('span'), C = L.Control.extend({ onAdd() { const d = el('div', undefined, 'ba-label'); d.append(tag); return d; } });
+        new C({ position: 'topright' }).addTo(m);
+        const p = { year, map: m, layer: null, tok: 0, date: dt, note, tag, sel };
+        tag.textContent = `Year ${year}`;
+        m.on('moveend', () => follow(m));
+        sel.addEventListener('change', () => { if (!sel.value) return; p.year = +sel.value; loadPane(p); });
+        dt.addEventListener('change', () => {
+          const d = Imagery.safeDate(dt.value), period = Imagery.periodForYear(im, p.year);
+          if (!d || !p.layer || !period) return;
+          p.layer.options.date = d; p.layer.redraw(); p.tag.textContent = Imagery.paneLabel(p.year, d); cstatus.textContent = `Pane ${i + 1}: showing ${d}.`;
+        });
+        panes.push(p);
+      });
+      layout();
+      cstatus.textContent = 'Looking for the nearest day with imagery for each pane...';
+      Promise.all(panes.map(loadPane)).then(() => { if (!closed && !/no tile found/.test(cstatus.textContent)) cstatus.textContent = panes.map((p, i) => `Pane ${i + 1}: ${Imagery.paneLabel(p.year, p.date.value)}`).join('. ') + '.'; });
+    }
+    function close() {
+      if (closed) return;
+      closed = true; ba.token++; panes.forEach((p) => { p.tok++; p.map.remove(); }); panes = [];
+      window.removeEventListener('resize', layout); document.removeEventListener('keydown', onKey);
+      panel.remove(); ba.cmp = null; if (mode === 'compare') mode = null;
+    }
+    function onKey(e) { if (e.key === 'Escape') { close(); cmpBtn.focus(); } }
+    ba.cmp = { close };
+    csel.value = String(Imagery.clampPanes(count)); csel.addEventListener('change', () => build(Imagery.clampPanes(csel.value)));
+    full.onclick = () => { const on = panel.classList.toggle('full'); full.setAttribute('aria-pressed', String(on)); layout(); };
+    closeBtn.onclick = () => { close(); cmpBtn.focus(); };
+    back.onclick = () => { close(); show.click(); };
+    window.addEventListener('resize', layout); document.addEventListener('keydown', onKey);
+    build(Imagery.clampPanes(count)); closeBtn.focus();
+  }
 
   /* ---- any year: a dropdown and a slider that stay in sync ---- */
   const yh = el('h3', 'Step through any year'); yh.style.fontSize = '14px'; box.append(yh);
@@ -508,7 +619,7 @@ function imageryBox(im, geometry) {
   ysel.addEventListener('change', () => { if (ysel.value) showYear(+ysel.value); });
   inputs.year.addEventListener('change', () => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(inputs.year.value) || !ba.layers.after || mode !== 'year') return;
-    ba.layers.after.options.date = inputs.year.value; ba.layers.after.redraw(); say(`Year ${ysel.value}: showing ${inputs.year.value}.`); baLabel();
+    ba.layers.after.options.date = Imagery.safeDate(inputs.year.value) || ba.layers.after.options.date; ba.layers.after.redraw(); say(`Year ${ysel.value}: showing ${inputs.year.value}.`); baLabel();
   });
   const yw = el('div'); yw.append(yl, ysel, sll, slider, shown, yd, inputs.year); box.append(yw);
   syncYear(startYear);

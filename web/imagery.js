@@ -102,7 +102,62 @@
     return 'no tile found within ' + days + ' days of ' + date + ', try another date.';
   }
 
+  /* ---- compare years side by side ---- */
+  var MIN_PANES = 2, MAX_PANES = 4, DEFAULT_PANES = 3;
+
+  /* How many panes: a whole number from 2 to 4, 3 when the input is not a number. */
+  function clampPanes(n) {
+    var v = Math.round(Number(n));
+    if (!isFinite(v)) return DEFAULT_PANES;
+    return Math.max(MIN_PANES, Math.min(MAX_PANES, v));
+  }
+
+  /* Default years for `count` panes, spread evenly over the listed years from the one nearest `fromYear` to the one nearest `toYear`.
+     Works on positions in the list, so a year with no coverage is never picked. */
+  function spreadYears(years, count, fromYear, toYear) {
+    var n = clampPanes(count), out = [];
+    if (!years.length) return out;
+    var a = indexOfYear(years, fromYear), b = indexOfYear(years, toYear);
+    for (var i = 0; i < n; i++) out.push(years[Math.round(a + (b - a) * i / (n - 1))]);
+    return out;
+  }
+
+  /* Columns of the pane grid for a panel `widthPx` wide: as many as fit at minPaneWidth, never a lopsided 3 + 1 for four panes. */
+  function gridColumns(count, widthPx, minPaneWidth) {
+    var n = clampPanes(count), cols = Math.max(1, Math.min(n, Math.floor(widthPx / (minPaneWidth || 300))));
+    if (n === 4 && cols === 3) cols = 2;
+    return cols;
+  }
+
+  /* A date string that is safe to put in a tile URL: exactly YYYY-MM-DD and a real calendar day, otherwise null. */
+  function safeDate(iso) {
+    if (typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+    var ms = Date.parse(iso + 'T00:00:00Z');
+    return isFinite(ms) && toIso(ms) === iso ? iso : null;
+  }
+
+  /* The text in a pane corner. */
+  function paneLabel(year, date) { return 'Year ' + year + ': ' + date; }
+
+  /* True when two views differ enough that one pane must follow the other. Stops the panes from calling each other forever. */
+  function needsSync(a, b) {
+    return a.zoom !== b.zoom || Math.abs(a.lat - b.lat) > 1e-7 || Math.abs(a.lng - b.lng) > 1e-7;
+  }
+
+  /* At most `max` calls to fn at once; the rest wait their turn. Keeps four panes from sending a burst of tile probes to GIBS. */
+  function makeLimiter(max) {
+    var active = 0, queue = [];
+    function next() {
+      if (active >= max || !queue.length) return;
+      var job = queue.shift();
+      active++;
+      Promise.resolve().then(job.fn).then(job.resolve, job.reject).then(function () { active--; next(); });
+    }
+    return function (fn) { return new Promise(function (resolve, reject) { queue.push({ fn: fn, resolve: resolve, reject: reject }); next(); }); };
+  }
+
   var api = {
+    clampPanes: clampPanes, spreadYears: spreadYears, gridColumns: gridColumns, safeDate: safeDate, paneLabel: paneLabel, needsSync: needsSync, makeLimiter: makeLimiter,
     yearList: yearList, periodForYear: periodForYear, yearAt: yearAt, indexOfYear: indexOfYear, yearValueText: yearValueText, noTileText: noTileText, candidateDates: candidateDates, tileForLatLon: tileForLatLon, fillTemplate: fillTemplate, hasData: hasData, clipRects: clipRects, unavailableText: unavailableText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Imagery = api;
 })(typeof window !== 'undefined' ? window : this);

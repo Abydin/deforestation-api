@@ -284,3 +284,59 @@ def test_js_year_helpers_build_periods_and_keep_the_slider_on_listed_years():
     assert r["at"] == [2014, 2016, 2017] and r["idx"] == [1, 0, 0, 2]
     assert r["vt"] == ["2016, starting from 2016-02-01", "2016"]
     assert r["nt"] == "no tile found within 15 days of 2016-02-01, try another date."
+
+
+# ---- compare years side by side ----
+
+YEARS_14 = "[2014,2015,2016,2017,2018,2019,2020,2021,2022,2023,2024,2025,2026]"
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_js_compare_helpers_default_years_pane_count_grid_and_dates():
+    r = run_node(f"""
+      const m = require('./imagery.js'); const Y = {YEARS_14};
+      console.log(JSON.stringify({{
+        panes: [m.clampPanes(undefined), m.clampPanes('x'), m.clampPanes(1), m.clampPanes(9), m.clampPanes(2), m.clampPanes('4'), m.clampPanes(3.4)],
+        s2: m.spreadYears(Y, 2, 2020, 2025), s3: m.spreadYears(Y, 3, 2020, 2025), s4: m.spreadYears(Y, 4, 2014, 2026),
+        outside: m.spreadYears(Y, 3, 1990, 2090), gap: m.spreadYears([2014, 2016, 2017], 3, 2015, 2017), none: m.spreadYears([], 3, 2020, 2025),
+        cols: [m.gridColumns(3, 280, 320), m.gridColumns(3, 700, 320), m.gridColumns(3, 1100, 320), m.gridColumns(4, 700, 320), m.gridColumns(4, 1000, 320), m.gridColumns(4, 1400, 320), m.gridColumns(2, 900, 320), m.gridColumns(4, 0, 320)],
+        dates: [m.safeDate('2020-08-01'), m.safeDate('2020-02-30'), m.safeDate('2020-8-1'), m.safeDate("2020-08-01'><x"), m.safeDate(''), m.safeDate(null), m.safeDate('2020-08-01T00:00')],
+        label: m.paneLabel(2020, '2020-08-01'),
+        sync: [m.needsSync({{lat: 1, lng: 2, zoom: 9}}, {{lat: 1, lng: 2, zoom: 9}}), m.needsSync({{lat: 1, lng: 2, zoom: 9}}, {{lat: 1, lng: 2, zoom: 10}}), m.needsSync({{lat: 1, lng: 2, zoom: 9}}, {{lat: 1.001, lng: 2, zoom: 9}})],
+      }}));""")
+    assert r["panes"] == [3, 3, 2, 4, 2, 4, 3]  # 2 to 4, three by default
+    assert r["s2"] == [2020, 2025] and r["s3"] == [2020, 2023, 2025]  # from_year, a middle year, to_year
+    assert r["s4"][0] == 2014 and r["s4"][-1] == 2026 and r["s4"] == sorted(r["s4"]) and len(set(r["s4"])) == 4
+    assert r["outside"] == [2014, 2020, 2026]  # a from or to year outside coverage snaps to the nearest listed year
+    assert r["gap"] == [2014, 2016, 2017] and r["none"] == []  # only listed years are ever chosen
+    assert r["cols"] == [1, 2, 3, 2, 3 - 1, 4, 2, 1]  # one column when narrow, never a lopsided 3 + 1 for four panes
+    assert r["dates"] == ["2020-08-01", None, None, None, None, None, None]  # nothing but a real YYYY-MM-DD reaches a tile URL
+    assert r["label"] == "Year 2020: 2020-08-01" and r["sync"] == [False, True, True]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_js_limiter_never_runs_more_than_max_at_once_and_finishes_everything():
+    r = run_node("""
+      const m = require('./imagery.js'); const limit = m.makeLimiter(6);
+      let active = 0, peak = 0, done = 0;
+      const job = () => limit(() => new Promise((res) => { active++; peak = Math.max(peak, active); setTimeout(() => { active--; done++; res(done); }, 5); }));
+      Promise.all(Array.from({length: 32}, job)).then((r) => console.log(JSON.stringify({ peak, done, last: r.length })));""")
+    assert r == {"peak": 6, "done": 32, "last": 32}
+
+
+def test_compare_mode_is_wired_accessibly_and_csp_safe(client):
+    js = open(os.path.join(WEB, "app.js"), encoding="utf-8").read()
+    for needle in ("Compare years side by side", "openCompare", "Imagery.spreadYears", "Imagery.gridColumns", "Imagery.needsSync", "Imagery.safeDate", "Imagery.makeLimiter(6)",
+                   "Back to swipe", "'Full width'", "aria-pressed", "role', 'dialog'", "aria-live", "'cmp-year-' + i", "'cmp-date-' + i", "e.key === 'Escape'",
+                   "no tile found within", "p.tok", "invalidateSize"):
+        assert needle in js, needle
+    assert "innerHTML" not in js and "outerHTML" not in js
+    page = client.get("/").text
+    assert ".cmp-panel" in page and "grid-auto-rows:minmax(300px" in page and "min-height:260px" in page  # at least 260 px per pane
+    assert "<script>" not in page and "onclick=" not in page
+    csp = client.get("/").headers["content-security-policy"]
+    assert "script-src 'self'" in csp and "connect-src 'self'" in csp  # no new origin for the panel: its tiles are images from GIBS
+    readme = open(os.path.join(os.path.dirname(WEB), "README.md"), encoding="utf-8").read()
+    assert "Compare years side by side" in readme and "at most 6 tile probes" in readme and "Back to swipe" in readme
+    assert "compare up to four years side by side" in client.get("/llms.txt").text
+    assert "compare 2 to 4 years side by side panel" in client.get("/api-docs").text

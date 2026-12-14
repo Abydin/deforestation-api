@@ -48,6 +48,14 @@
   .check { display:flex; align-items:center; gap:8px; font-weight:400; margin:12px 0 0; }
   .check input { width:auto; }
   .check[hidden] { display:none; }
+  .cmp-panel { position:fixed; top:0; right:0; bottom:0; left:420px; z-index:2000; background:#fff; display:flex; flex-direction:column; box-shadow:-2px 0 8px rgba(0,0,0,.3); }
+  .cmp-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px; border-bottom:1px solid var(--line); }
+  .cmp-bar label { margin:0; } .cmp-bar select { width:auto; } .cmp-bar button { margin:0; }
+  .cmp-grid { flex:1; overflow:auto; display:grid; gap:8px; padding:8px; grid-auto-rows:minmax(300px, 1fr); }
+  .cmp-pane { display:flex; flex-direction:column; min-height:260px; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .cmp-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:4px 8px; font-size:13px; }
+  .cmp-head label { margin:0; font-weight:600; } .cmp-head select, .cmp-head input { width:auto; padding:3px 4px; }
+  .cmp-map { flex:1; min-height:200px; } .cmp-note { margin:2px 8px; min-height:1.2em; } .cmp-foot { margin:0; padding:4px 12px; }
   .ba-label { background:#fff; padding:4px 8px; border-radius:4px; font-size:12px; box-shadow:0 0 3px rgba(0,0,0,.4); }
   #ba-swipe { padding:0; }
   details.help { margin:6px 0 0; font-size:13.5px; color:var(--muted); }
