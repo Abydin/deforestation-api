@@ -100,6 +100,12 @@ Public mode is a set of defaults, not a legal opinion: ON means "not known to be
 - EU law gives free, full and open access to Copernicus Sentinel data and service information without warranty. Where you communicate or distribute it, you must name the source: "Contains modified Copernicus Sentinel data [Year]". **Verified**, European Commission legal notice: https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice (published 2016, the page itself is old; I did not check for a newer notice).
 - OPERA DIST-ALERT metadata says the product "contains modified Copernicus Sentinel data (2020-2025)". **Verified**, NASA CMR collection record.
 
+## Global Nature Watch (formerly Global Forest Watch), checked 2026-12-14
+
+- **Rename.** Global Forest Watch is becoming Global Nature Watch (globalnaturewatch.org). The GFW data API and tile hosts used here still answer under the old names.
+- **Horizon / Zeno API** (`api.globalnaturewatch.org`, an AI agent in preview): **not used** by this project. Its terms for automated use were not read, and its summaries are model-written. Only linked from the web page.
+- **Drivers of tree cover loss** (`wri_google_tree_cover_loss_drivers` v20241224, CC BY 4.0, 1 km resolution): **not added**. The raster bucket (`gfw-data-lake`) returned HTTP 403 for anonymous reads and the SQL query endpoint needs a GFW API key. Revisit if a keyless route appears or the operator creates a key. The credit text asks for "Accessed from Global Nature Watch".
+
 ## GFW integrated alerts, RADD, GLAD-L and GLAD-S2 (forest alerts, no login)
 
 Read from the public Global Forest Watch tile cache (`tiles.globalforestwatch.org`) and data API (`data-api.globalforestwatch.org`), without a key or an account. Licence and credit text below are from the GFW data API metadata for each dataset, read on 2026-12-12 (`/dataset/<name>`). **Verified** that the metadata says so; I did not read a separate terms page.
