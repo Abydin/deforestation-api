@@ -365,7 +365,9 @@ function baClip() {
 function baMakeLayer(side, period, date) {
   const pane = side === 'before' ? 'baBefore' : 'baAfter';
   if (!map.getPane(pane)) { map.createPane(pane); map.getPane(pane).style.zIndex = side === 'before' ? 250 : 251; }
-  const l = L.tileLayer(period.url_template, { pane, date: Imagery.safeDate(date) || period.suggested_date, maxNativeZoom: period.max_native_zoom, maxZoom: 19, attribution: period.attribution, crossOrigin: true });
+  const useDate = Imagery.safeDate(date) || Imagery.safeDate(period.suggested_date);
+  if (!useDate) return;
+  const l = L.tileLayer(period.url_template, { pane, date: useDate, maxNativeZoom: period.max_native_zoom, maxZoom: 19, attribution: period.attribution, crossOrigin: true });
   if (ba.layers[side]) map.removeLayer(ba.layers[side]);
   ba.layers[side] = l; l.addTo(map);
 }
@@ -375,14 +377,16 @@ function baProbe(period, date, centre) {
   const z = Math.min(11, period.max_native_zoom), t = Imagery.tileForLatLon(centre.lat, centre.lng, z);
   return probeLimit(() => new Promise((resolve) => {
     const img = new Image(); img.crossOrigin = 'anonymous';
+    const timer = setTimeout(() => { img.onload = img.onerror = null; img.src = ''; resolve(false); }, 8000); /* a stalled request must not hold a probe slot */
     img.onload = () => {
+      clearTimeout(timer);
       try {
         const c = document.createElement('canvas'); c.width = 64; c.height = 64;
         const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, 64, 64);
         resolve(Imagery.hasData(ctx.getImageData(0, 0, 64, 64).data));
       } catch (e) { resolve(false); }
     };
-    img.onerror = () => resolve(false);
+    img.onerror = () => { clearTimeout(timer); resolve(false); };
     img.src = Imagery.fillTemplate(period.url_template, { date, z, x: t.x, y: t.y });
   }));
 }
@@ -524,7 +528,8 @@ function imageryBox(im, geometry) {
       syncing = false;
     }
     function paneLayer(p, period, date) {
-      const d = Imagery.safeDate(date) || period.suggested_date;
+      const d = Imagery.safeDate(date) || Imagery.safeDate(period.suggested_date);
+      if (!d) return;
       if (p.layer) p.map.removeLayer(p.layer);
       p.layer = L.tileLayer(period.url_template, { date: d, maxNativeZoom: period.max_native_zoom, maxZoom: 19, crossOrigin: true }).addTo(p.map);
       p.date.value = d; p.tag.textContent = Imagery.paneLabel(period.year, d);
