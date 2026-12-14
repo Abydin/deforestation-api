@@ -15,7 +15,7 @@ import pprint
 import re
 from html import escape
 
-from . import batch, config, discovery, forest_typology, hansen, limits, nasa, natural_forest, recent, seo, worldcover
+from . import batch, config, discovery, forest_typology, hansen, limits, nasa, natural_forest, optiondocs, recent, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE
 
 REPO = "https://github.com/Abydin/deforestation-api"
@@ -572,6 +572,21 @@ def render(base_url, models):
           "<code>format</code> is <code>html</code> to print or <code>json</code> to store.</p>"
     ))
 
+    options_explained = _section("options-explained", 2, "Every option in plain words", (
+        f"<p>{e(optiondocs.OPTIONS_INTRO)} The same wording is in the request tables above, in <code>/openapi.json</code>, in <code>/llms.txt</code> and on the web form.</p>"
+        + _table("Request options", ["Option", "What it is", "When to change it", "What it changes in the result"],
+                 [[f'<code class="field">{e(n)}</code>', e(w), e(when), e(ch)] for n, w, when, ch in optiondocs.rows()], "options")
+        + "<p>On the web form the <em>Skip ...</em> tick boxes send the matching switch as <code>false</code> (<code>baseline: \"none\"</code> for WorldCover). "
+          "The date and the alert days under the layers button only change the map, not the result.</p>"
+    ))
+
+    result_fields = _section("result-fields", 2, "What each result field means, and what it does not", (
+        "<p>Read this table with the results. The left column is what the field is; the right column is the mistake people make with it. "
+        "Fields inside a block are listed in the response tables above.</p>"
+        + _table("Result fields of POST /v1/check", ["Field", "What it means", "What it does NOT mean"],
+                 [[f'<code class="field">{e(n)}</code>', e(m), e(no)] for n, m, no in optiondocs.RESULT_MEANINGS], "results")
+    ))
+
     reading = _section("reading-results", 2, "How to read the results", (
         "<ul><li><strong>Loss is not deforestation.</strong> It includes plantation harvest, fire and storm damage, and ignores regrowth. Quote the <code>summary</code>, which claims no more than the data shows.</li>"
         "<li><strong>Disagreement flags.</strong> <code>datasets_disagree</code> (Hansen against WorldCover) and <code>jrc_gfc2020.datasets_disagree</code> are true when the forest areas differ by more than " + f"{int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} hectare(s). "
@@ -609,7 +624,7 @@ def render(base_url, models):
         ("summary", "Overview"), ("what-it-does", "What it does"), ("quickstart", "Quick start"), ("try-it", "Try it"),
         ("reference", "Endpoint reference"), ("ref-v1-check", "POST /v1/check"), ("response-check", "Check response"), ("ref-v1-check-batch", "POST /v1/check-batch"),
         ("ref-v1-report", "POST /v1/report"), ("ref-v1-fires", "POST /v1/fires"), ("ref-v1-dist-alerts", "POST /v1/dist-alerts"), ("ref-health", "GET /health"),
-        ("choosing", "Choosing options"), ("reading-results", "Reading results"), ("this-server", "Limits (live)"), ("errors", "Errors"),
+        ("choosing", "Choosing options"), ("options-explained", "Every option"), ("result-fields", "Every result field"), ("reading-results", "Reading results"), ("this-server", "Limits (live)"), ("errors", "Errors"),
         ("headers", "Headers"), ("agents", "AI agents and MCP"), ("faq", "FAQ"), ("links", "Licence and source"),
     ]
     toc = "".join(f'<li><a href="#{i}">{e(t)}</a></li>' for i, t in toc_items)
@@ -623,7 +638,7 @@ def render(base_url, models):
         '<header class="top"><a class="brand" href="/">Global deforestation check</a><span class="spacer"></span><a href="/">Map and form</a><a href="/openapi.json">OpenAPI</a>'
         f'<a href="{REPO}">GitHub</a></header>\n'
         f'<div class="page"><nav class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ol>{toc}</ol></nav>\n'
-        f'<main id="main">{summary}{what}{quick}{try_it}{reference}{choosing}{reading}{limits_sec}{_error_section()}{headers}{agents}{_faq_section()}{links}'
+        f'<main id="main">{summary}{what}{quick}{try_it}{reference}{choosing}{options_explained}{result_fields}{reading}{limits_sec}{_error_section()}{headers}{agents}{_faq_section()}{links}'
         '<footer><p>Tree cover loss from satellite data, not a legal finding of deforestation, and not enough on its own for EUDR or other due diligence.</p></footer></main></div>\n'
         '</body>\n</html>\n'
     )

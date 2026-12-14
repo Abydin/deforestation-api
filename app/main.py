@@ -18,7 +18,7 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import apidocs, batch, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, overlays, recent, report, seo, worldcover
+from . import apidocs, batch, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
@@ -147,54 +147,21 @@ DIST_NOTE = {
 class CheckRequest(BaseModel):
     model_config = {"json_schema_extra": {"examples": [discovery.CHECK_EXAMPLE_REQUEST]}}
 
-    geometry: dict = Field(
-        ..., description="GeoJSON Polygon or MultiPolygon in lon/lat (EPSG:4326). Bounding box at most 1 degree per side, latitudes -60 to 80.",
-        examples=[discovery.EXAMPLE_POLYGON],
-    )
-    from_year: int = Field(2020, ge=2000, description="Baseline year, e.g. 2020 for the EUDR cut-off. Loss is counted AFTER this year.", examples=[2020])
-    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description="End year, at most the latest Hansen year.", examples=[hansen.LATEST_YEAR])
-    min_canopy: int = Field(30, ge=1, le=100, description=discovery.MIN_CANOPY_FIELD, examples=[30])
-    baseline: Optional[Literal["worldcover2020", "none"]] = Field(
-        "worldcover2020",
-        description='ESA WorldCover 2020 tree-cover baseline, on by default. Send "none" or null to skip it. '
-        "Asking for it explicitly needs to_year > 2020; left on by default with an earlier to_year it is skipped.",
-    )
-    jrc_baseline: bool = Field(
-        True,
-        description="EU JRC Global Forest Cover 2020 (GFC2020 v4, the EUDR reference map) comparison in the jrc_gfc2020 block, on by default. "
-        "false skips it. Skipped when to_year is not after 2020.",
-    )
-    natural_forest_baseline: bool = Field(
-        True,
-        description="Natural Forests of the World 2020 (Google DeepMind and WRI) plantation-versus-natural-forest check in the natural_forest_2020 block, "
-        "on by default. false skips it. Skipped when to_year is not after 2020, and unavailable when the server operator has switched it off "
-        "(licence terms unresolved, see DATA-LICENCES.md).",
-    )
-    forest_typology_baseline: bool = Field(
-        True,
-        description="Forest Typology (ForTy) v2 beta annual check in the forest_typology block, on by default: area by forest type in from_year and to_year "
-        "(clamped into 2017 to 2025) and natural forest classed as plantation, tree crops or other land by to_year. A BETA with no published accuracy for the "
-        "series; class changes are not validated change. false skips it. Unavailable when the operator has switched it off (FOREST_TYPOLOGY_ENABLED), "
-        "because its licence is unverified at source (see DATA-LICENCES.md).",
-    )
-    typology_years: Optional[List[int]] = Field(
-        None, max_length=forest_typology.MAX_YEARS,
-        description="Opt in to a year-by-year table of area per forest type: a list of years from 2017 to 2025 (at most 9, no repeats). Each extra year is one more "
-        "set of tiles to read, so it is slower. By default only from_year and to_year are read.",
-        examples=[[2017, 2020, 2025]],
-    )
-    recent_activity: bool = Field(True, description="Include forest alerts and FIRMS fires for the polygon. false skips them.")
-    alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365, description="Look-back window in days for GFW integrated and RADD alerts")
-    alert_source: Literal[recent.ALERT_SOURCES] = Field(
-        "auto", description="auto tries gfw_integrated_alerts, then wur_radd_alerts, then opera_dist_alert, and uses the first that returns data. Name one to use only that source."
-    )
-    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90, description="DIST-ALERT look-back window in days (used only when it is the alert source)")
-    fires_days: int = Field(
-        recent.DEFAULT_FIRES_DAYS, ge=1, le=nasa.RECENT_FIRES_MAX_DAYS, description="FIRMS fires look-back window in days"
-    )
-    fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(
-        None, description=f"FIRMS source; default {nasa.FIRMS_SOURCE} (server FIRMS_SOURCE)"
-    )
+    geometry: dict = Field(..., description=optiondocs.text("geometry"), examples=[discovery.EXAMPLE_POLYGON])
+    from_year: int = Field(2020, ge=2000, description=optiondocs.text("from_year"), examples=[2020])
+    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description=optiondocs.text("to_year"), examples=[hansen.LATEST_YEAR])
+    min_canopy: int = Field(30, ge=1, le=100, description=optiondocs.text("min_canopy"), examples=[30])
+    baseline: Optional[Literal["worldcover2020", "none"]] = Field("worldcover2020", description=optiondocs.text("baseline"))
+    jrc_baseline: bool = Field(True, description=optiondocs.text("jrc_baseline"))
+    natural_forest_baseline: bool = Field(True, description=optiondocs.text("natural_forest_baseline"))
+    forest_typology_baseline: bool = Field(True, description=optiondocs.text("forest_typology_baseline"))
+    typology_years: Optional[List[int]] = Field(None, max_length=forest_typology.MAX_YEARS, description=optiondocs.text("typology_years"), examples=[[2017, 2020, 2025]])
+    recent_activity: bool = Field(True, description=optiondocs.text("recent_activity"))
+    alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365, description=optiondocs.text("alert_days"))
+    alert_source: Literal[recent.ALERT_SOURCES] = Field("auto", description=optiondocs.text("alert_source"))
+    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90, description=optiondocs.text("dist_days"))
+    fires_days: int = Field(recent.DEFAULT_FIRES_DAYS, ge=1, le=nasa.RECENT_FIRES_MAX_DAYS, description=optiondocs.text("fires_days"))
+    fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(None, description=optiondocs.text("fires_source"))
 
 
 def parse_geometry(geometry: dict):
@@ -518,32 +485,24 @@ async def check(req: CheckRequest):
 class BatchRequest(BaseModel):
     model_config = {"json_schema_extra": {"examples": [discovery.BATCH_EXAMPLE_REQUEST]}}
 
-    geojson: Optional[dict] = Field(
-        None,
-        description=f"GeoJSON FeatureCollection, at most {batch.MAX_PLOTS} features. Polygon and MultiPolygon features are used as drawn; "
-        "Point features become a circle or square of properties.radius_m (default default_radius_m). Feature id or properties.id/name is the plot id. Use this OR csv.",
-    )
-    csv: Optional[str] = Field(
-        None,
-        description=f"CSV text with columns id,lat,lon and an optional radius_m (header row optional, latitude BEFORE longitude), at most {batch.MAX_PLOTS} rows. Each row becomes a circle or square around the point. Use this OR geojson.",
-        examples=["id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150"],
-    )
-    shape: Literal[batch.SHAPES] = Field("circle", description="Shape made around a point: circle (radius) or square (half side = radius)")
-    default_radius_m: float = Field(batch.DEFAULT_RADIUS_M, ge=batch.MIN_RADIUS_M, le=batch.MAX_RADIUS_M, description="Radius in metres for points that carry none")
-    from_year: int = Field(2020, ge=2000, description="Baseline year. Loss is counted AFTER this year.")
-    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description="End year, at most the latest Hansen year.")
-    min_canopy: int = Field(30, ge=1, le=100, description=discovery.MIN_CANOPY_FIELD)
-    baseline: Optional[Literal["worldcover2020", "none"]] = Field("worldcover2020", description='ESA WorldCover 2020 baseline per plot, on by default. "none" skips it.')
-    jrc_baseline: bool = Field(True, description="EU JRC GFC2020 (EUDR reference map) comparison per plot, on by default. false skips it.")
-    natural_forest_baseline: bool = Field(True, description="Natural Forests of the World 2020 plantation check per plot, on by default. false skips it. Licence terms unresolved, see DATA-LICENCES.md.")
-    forest_typology_baseline: bool = Field(True, description="Forest Typology (ForTy) v2 beta annual check per plot, on by default. false skips it. A BETA, licence unverified at source, see DATA-LICENCES.md.")
-    typology_years: Optional[List[int]] = Field(None, max_length=forest_typology.MAX_YEARS, description="Opt in to a year-by-year class table per plot (years 2017 to 2025, at most 9). Slower: one more tile set per year.")
-    recent_activity: bool = Field(True, description="Include alerts and fires for each plot. false is much faster for a big batch.")
-    alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365)
-    alert_source: Literal[recent.ALERT_SOURCES] = Field("auto")
-    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90)
-    fires_days: int = Field(recent.DEFAULT_FIRES_DAYS, ge=1, le=nasa.RECENT_FIRES_MAX_DAYS)
-    fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(None)
+    geojson: Optional[dict] = Field(None, description=optiondocs.text("geojson"))
+    csv: Optional[str] = Field(None, description=optiondocs.text("csv"), examples=["id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150"])
+    shape: Literal[batch.SHAPES] = Field("circle", description=optiondocs.text("shape"))
+    default_radius_m: float = Field(batch.DEFAULT_RADIUS_M, ge=batch.MIN_RADIUS_M, le=batch.MAX_RADIUS_M, description=optiondocs.text("default_radius_m"))
+    from_year: int = Field(2020, ge=2000, description=optiondocs.text("from_year"))
+    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description=optiondocs.text("to_year"))
+    min_canopy: int = Field(30, ge=1, le=100, description=optiondocs.text("min_canopy"))
+    baseline: Optional[Literal["worldcover2020", "none"]] = Field("worldcover2020", description=optiondocs.text("baseline"))
+    jrc_baseline: bool = Field(True, description=optiondocs.text("jrc_baseline"))
+    natural_forest_baseline: bool = Field(True, description=optiondocs.text("natural_forest_baseline"))
+    forest_typology_baseline: bool = Field(True, description=optiondocs.text("forest_typology_baseline"))
+    typology_years: Optional[List[int]] = Field(None, max_length=forest_typology.MAX_YEARS, description=optiondocs.text("typology_years"))
+    recent_activity: bool = Field(True, description=optiondocs.text("recent_activity"))
+    alert_days: int = Field(recent.DEFAULT_ALERT_DAYS, ge=1, le=365, description=optiondocs.text("alert_days"))
+    alert_source: Literal[recent.ALERT_SOURCES] = Field("auto", description=optiondocs.text("alert_source"))
+    dist_days: int = Field(recent.DEFAULT_DIST_DAYS, ge=1, le=90, description=optiondocs.text("dist_days"))
+    fires_days: int = Field(recent.DEFAULT_FIRES_DAYS, ge=1, le=nasa.RECENT_FIRES_MAX_DAYS, description=optiondocs.text("fires_days"))
+    fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(None, description=optiondocs.text("fires_source"))
 
 
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
@@ -785,7 +744,7 @@ def _home_page(request: Request):
         with open(path, encoding="utf-8") as f:
             html = f.read()
         tags = seo.head(base, "/", seo.HOME_TITLE, seo.HOME_DESC, seo.site_graph(base), basic=False)
-        return html.replace("<!--seo-->", tags, 1)
+        return optiondocs.web_markers(html.replace("<!--seo-->", tags, 1))
 
     return _page(request, ("home", base, os.stat(path).st_mtime_ns), build)
 

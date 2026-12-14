@@ -6,7 +6,7 @@ so the documents cannot drift from the code.
 """
 from pydantic import BaseModel, Field
 
-from . import batch, config, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, worldcover
+from . import batch, config, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, worldcover
 from .errors import ERROR_CODES
 
 REPO_NOTE = "Open source, AGPL-3.0 licence: https://github.com/Abydin/deforestation-api"
@@ -35,19 +35,8 @@ TESTED_ALERT_REGIONS = {
     ),
 }
 
-MIN_CANOPY_FIELD = (
-    "Canopy threshold, percent (1 to 100, default 30). A 30 m pixel counts as forest only if Hansen's tree cover in the year 2000 was at least this "
-    "high, and loss is counted only on those pixels. Higher is stricter (only dense forest, smaller forest_ha_2000 and usually less loss); lower also "
-    "counts sparse trees, savanna and tree crops. 30 is a common default, 10 or 15 are also used. Keep it the same when you compare plots and say which you used."
-)
-
-MIN_CANOPY_PARAGRAPH = (
-    "min_canopy is the tree canopy closure, in percent, that a 30 m pixel needed in the year 2000 (Hansen treecover2000) to count as forest. "
-    "Loss is counted only on pixels at or above it, so forest_ha_2000, forest_ha_at_from_year and loss_ha_between all change with it. "
-    "Higher is stricter: only dense forest counts. Lower also counts sparse tree cover, savanna and tree crops. 30 is the common default and other "
-    "values such as 10 or 15 are used too; this API applies no legal definition. Pick one value, use it for every plot you compare, and say which "
-    "you used. The map overlay on the web page is not filtered by canopy, and the result is gross tree cover loss, not deforestation."
-)
+MIN_CANOPY_FIELD = optiondocs.MIN_CANOPY_FIELD
+MIN_CANOPY_PARAGRAPH = optiondocs.MIN_CANOPY_PARAGRAPH
 
 OPENAPI_DESCRIPTION = f"""
 Check a plot polygon (worldwide, 60S to 80N) for **tree cover loss** between two years, with an ESA WorldCover 2020
@@ -183,6 +172,14 @@ CHECK_RESPONSES = {
 }
 
 
+def _options_llms():
+    return "\n".join(f"- `{n}`: {w} Change it when: {when} Changes: {ch}" for n, w, when, ch in optiondocs.rows())
+
+
+def _results_llms():
+    return "\n".join(f"- `{n}`: {m} It does NOT mean: {no}" for n, m, no in optiondocs.RESULT_MEANINGS)
+
+
 def render_llms_txt(base_url, docs=True):
     """The /llms.txt body (llmstxt.org layout: H1, blockquote summary, sections of links)."""
     latest = hansen.LATEST_YEAR
@@ -203,6 +200,14 @@ def render_llms_txt(base_url, docs=True):
 - `imagery`: a suggestion for a before and after satellite view, NASA GIBS only (HLS Sentinel-2 from 2016 and Landsat from 2013-03-22, 30 m). For `from_year` and `to_year` it gives a layer id, a tile URL template with a `{{date}}` placeholder, credit text and a suggested date in the local dry or leaf-on season, picked from the latitude of the plot centre (above 23.5 N mid July, 0 to 23.5 N 1 February, 23.5 S to 0 1 August, below 23.5 S mid January), or `available: false` with a reason when the year is before 30 m coverage. The API fetches, renders and stores no image. Single-day images can be cloudy, each day covers only part of the map, 30 m cannot show small clearings, and tree cover loss is measured from Hansen, not from these images. Left out of `/v1/check-batch` and `/v1/report` to keep them small.
 - Alerts (GFW integrated alerts, RADD) cover the tropics only. When no source has data the response says "unavailable"; that is not "checked and clean". An alert or a fire is a hint, and absence of either is not proof that nothing happened.
 - Never turn a zero into "deforestation-free" or "compliant". Quote the `summary` field, which is written to claim no more than the data shows.
+
+## Options in plain words
+
+{_options_llms()}
+
+## What each result field means, and what it does not
+
+{_results_llms()}
 
 ## Endpoints
 
