@@ -8,7 +8,7 @@ Facts checked live against the GIBS WMTS capabilities (https://gibs.earthdata.na
 and by fetching tiles on 2026-12-14:
 - HLS_S30_Nadir_BRDF_Adjusted_Reflectance (Sentinel-2, 30 m): dates 2015-11-28 to the present, daily dimension. Tiles exist only where a pass
   was processed that day. In 30-day dry-season samples of three 10 km tiles, 2015 had no data, 2016 had 2 to 5 days with data, 2020 and 2025 had
-  6 to 14. So it is dependable from 2016 only.
+  6 to 14. So, in those samples, it was usable from 2016 only (a small sample, not a coverage guarantee).
 - HLS_L30_Nadir_BRDF_Adjusted_Reflectance (Landsat 8 and 9, 30 m): dates 2013-03-22 to the present, same daily dimension, 2 to 8 days with data
   in 30 (about one pass in 16 days per path).
 An empty day is served as a small transparent PNG, so a missing day looks like a blank map, not an error. That is why the suggested date is only

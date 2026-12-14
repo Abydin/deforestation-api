@@ -411,7 +411,7 @@ function imageryBox(im, geometry) {
     const inp = el('input'); inp.type = 'date'; inp.id = id; inp.value = p.suggested_date; inp.min = p.coverage_start; inp.max = new Date().toISOString().slice(0, 10);
     inputs[side] = inp; labels[side] = lab; wrap.append(lab, inp); box.append(wrap);
     inp.addEventListener('change', () => {
-      if (!inp.value || !ba.layers[side]) return;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.value) || inp.value < p.coverage_start || !ba.layers[side]) return;
       ba.layers[side].options.date = inp.value; ba.layers[side].redraw(); status2.textContent = `${label}: showing ${inp.value}.`; baLabel(im);
     });
   });
