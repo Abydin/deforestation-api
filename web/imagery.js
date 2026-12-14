@@ -59,6 +59,49 @@
     return label + ' (' + period.year + '): ' + (period.reason || 'no imagery for this year') + '.';
   }
 
-  var api = { candidateDates: candidateDates, tileForLatLon: tileForLatLon, fillTemplate: fillTemplate, hasData: hasData, clipRects: clipRects, unavailableText: unavailableText };
+  /* The list of years the page can offer, from the imagery block (one source of truth: app/imagery.py). */
+  function yearList(im) {
+    var out = [];
+    ((im && im.years) || []).forEach(function (y) { out.push(y.year); });
+    return out;
+  }
+
+  /* A period object (same shape as imagery.before and imagery.after) for any listed year, built from imagery.years and imagery.layers.
+     Returns null for a year with no coverage, so the caller can say so instead of showing an empty map. */
+  function periodForYear(im, year) {
+    var entry = null;
+    ((im && im.years) || []).forEach(function (y) { if (y.year === Number(year)) entry = y; });
+    if (!entry) return null;
+    var layer = im.layers[entry.layer_id];
+    return {
+      year: entry.year, available: true, layer_id: entry.layer_id, layer: layer.layer, name: layer.name, resolution_m: layer.resolution_m,
+      max_native_zoom: layer.max_native_zoom, url_template: layer.url_template, attribution: layer.attribution,
+      suggested_date: entry.suggested_date, date_is_newest_available: entry.date_is_newest_available,
+      coverage_start: layer.coverage_start, search_days: im.search_days
+    };
+  }
+
+  /* The slider holds positions, not years, so a year missing from the list can never be chosen. */
+  function yearAt(years, index) { return years[Math.max(0, Math.min(years.length - 1, index))]; }
+  function indexOfYear(years, year) {
+    var i = years.indexOf(Number(year));
+    if (i >= 0) return i;
+    var best = 0;
+    years.forEach(function (y, k) { if (Math.abs(y - year) < Math.abs(years[best] - year)) best = k; });
+    return best;
+  }
+
+  /* Text a screen reader speaks for the slider: the year and, if there is one, the date the page will start from. */
+  function yearValueText(year, suggestedDate) {
+    return suggestedDate ? year + ', starting from ' + suggestedDate : String(year);
+  }
+
+  /* The sentence shown when no tile is found near a date. */
+  function noTileText(days, date) {
+    return 'no tile found within ' + days + ' days of ' + date + ', try another date.';
+  }
+
+  var api = {
+    yearList: yearList, periodForYear: periodForYear, yearAt: yearAt, indexOfYear: indexOfYear, yearValueText: yearValueText, noTileText: noTileText, candidateDates: candidateDates, tileForLatLon: tileForLatLon, fillTemplate: fillTemplate, hasData: hasData, clipRects: clipRects, unavailableText: unavailableText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Imagery = api;
 })(typeof window !== 'undefined' ? window : this);

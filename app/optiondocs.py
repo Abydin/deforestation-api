@@ -178,7 +178,7 @@ RESULT_MEANINGS = (
      "Validated change. A class change between two years can be model noise, and no accuracy is published for the annual series."),
     ("recent_activity", "Forest alerts and active fires for the plot over the look-back windows, with the source used and the freshest alert date.",
      "Proof of clearing, or of nothing. An alert or fire is a hint, alerts exist for the tropics only, and available: false means unknown, not clean."),
-    ("imagery", "Suggested layers, tile URLs and dry-season dates for a before and after satellite view (NASA GIBS, 30 m), or a reason when a year has no imagery.",
+    ("imagery", "Suggested layers, tile URLs and dry-season dates for a before and after satellite view (NASA GIBS, 30 m), plus the same suggestion for every year with coverage (imagery.years) so a page can step through any year, or a reason when a year has no imagery.",
      "Evidence. Single-day images can be cloudy and 30 m cannot show small clearings. The loss numbers come from Hansen, not from these images."),
     ("method", "What the numbers are and are not: dataset, forest definition, disagreement rules.", "Optional reading. Quote it with the numbers."),
 )

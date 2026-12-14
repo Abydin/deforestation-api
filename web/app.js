@@ -397,58 +397,122 @@ async function baFindDate(period, centre, token) {
 }
 function imageryBox(im, geometry) {
   const box = el('div', undefined, 'box'); box.append(el('h2', 'Before and after satellite imagery'));
-  const periods = [['before', 'Before', im.before], ['after', 'After', im.after]];
-  const usable = periods.filter((p) => p[2].available);
-  periods.forEach(([, label, p]) => { if (!p.available) box.append(el('p', Imagery.unavailableText(p, label), 'note bad')); });
+  const years = Imagery.yearList(im);
+  const sides = [['before', 'Before', im.before], ['after', 'After', im.after]];
+  const cur = { before: im.before.available ? im.before : null, after: im.after.available ? im.after : null }; /* the period each side shows */
+  sides.forEach(([, label, p]) => { if (!p.available) box.append(el('p', Imagery.unavailableText(p, label), 'note bad')); });
   box.append(el('p', 'Single-day images can be cloudy, and each day covers only part of the map, so a blank patch can mean no satellite pass that day. Try another date.', 'note'));
-  if (!usable.length) { box.append(el('p', im.note, 'note')); return box; }
+  if (!years.length) { box.append(el('p', im.note, 'note')); return box; }
+  const bounds = L.geoJSON(geometry).getBounds(), centre = bounds.getCenter();
   const status2 = el('p', '', 'note'); status2.setAttribute('role', 'status');
-  const inputs = {}, labels = {};
-  periods.forEach(([side, label, p]) => {
-    if (!p.available) return;
-    const wrap = el('div'); const id = 'ba-date-' + side;
-    const lab = el('label', `${label} date (${p.year}, ${p.name})`); lab.htmlFor = id;
-    const inp = el('input'); inp.type = 'date'; inp.id = id; inp.value = p.suggested_date; inp.min = p.coverage_start; inp.max = new Date().toISOString().slice(0, 10);
-    inputs[side] = inp; labels[side] = lab; wrap.append(lab, inp); box.append(wrap);
+  const inputs = {}, selects = {};
+  let mode = null; /* 'swipe', 'year' or null (nothing on the map) */
+  const today = new Date().toISOString().slice(0, 10);
+
+  function yearSelect(id, value) {
+    const sel = el('select'); sel.id = id;
+    if (value === null) { const o = el('option', 'choose a year'); o.value = ''; sel.append(o); }
+    years.forEach((y) => { const o = el('option', String(y)); o.value = String(y); sel.append(o); });
+    sel.value = value === null ? '' : String(value);
+    return sel;
+  }
+  function dateInput(id, period) {
+    const inp = el('input'); inp.type = 'date'; inp.id = id; inp.max = today;
+    if (period) { inp.value = period.suggested_date; inp.min = period.coverage_start; }
+    return inp;
+  }
+  function baLabel() {
+    if (ba.label) { map.removeControl(ba.label); ba.label = null; }
+    const parts = mode === 'year' ? [`Year ${ysel.value}: ${inputs.year.value}`] : sides.filter(([side]) => ba.layers[side]).map(([side, label]) => `${label} ${cur[side].year}: ${inputs[side].value}`);
+    const C = L.Control.extend({ onAdd() { const d = el('div', undefined, 'ba-label'); d.append(el('span', parts.join('  |  '))); return d; } });
+    ba.label = new C({ position: 'bottomleft' }).addTo(map);
+  }
+  function say(msg) { status2.textContent = msg; }
+  /* Find the nearest day with a tile for a period and show it on the given side (side 'year' uses the after pane, unclipped). */
+  async function load(side, period, token) {
+    const key = side === 'year' ? 'after' : side, input = inputs[side];
+    input.min = period.coverage_start;
+    const found = await baFindDate(period, centre, token);
+    if (found === null) return false; /* a newer request replaced this one */
+    let date = found;
+    if (found === undefined) { date = period.suggested_date; say(`${period.year}: ${Imagery.noTileText(period.search_days, date)}`); }
+    input.value = date;
+    baMakeLayer(key, period, date);
+    return found !== undefined;
+  }
+  function stopAll() { baClear(); mode = null; sw.disabled = true; }
+
+  /* ---- before and after, each with its own year dropdown and an editable date ---- */
+  sides.forEach(([side, label]) => {
+    const wrap = el('div'), p = cur[side];
+    const sel = yearSelect('ba-year-' + side, p ? p.year : null), inp = dateInput('ba-date-' + side, p);
+    const sl = el('label', `${label} year`); sl.htmlFor = sel.id;
+    const dl = el('label', `${label} date (fine adjustment)`); dl.htmlFor = inp.id;
+    selects[side] = sel; inputs[side] = inp;
+    wrap.append(sl, sel, dl, inp); box.append(wrap);
+    sel.addEventListener('change', async () => {
+      const np = Imagery.periodForYear(im, sel.value);
+      if (!np) return;
+      cur[side] = np; inp.value = np.suggested_date;
+      if (mode === 'swipe') { const t = ++ba.token; say(`Looking for the nearest day with imagery for ${np.year}...`); if (await load(side, np, t) && t === ba.token) say(`${label}: ${inp.value}.`); baLabel(); baClip(); }
+    });
     inp.addEventListener('change', () => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.value) || inp.value < p.coverage_start || !ba.layers[side]) return;
-      ba.layers[side].options.date = inp.value; ba.layers[side].redraw(); status2.textContent = `${label}: showing ${inp.value}.`; baLabel(im);
+      if (!inp.value || !ba.layers[side] || mode !== 'swipe') return;
+      ba.layers[side].options.date = inp.value; ba.layers[side].redraw(); say(`${label}: showing ${inp.value}.`); baLabel();
     });
   });
   const sw = el('input'); sw.type = 'range'; sw.min = 0; sw.max = 100; sw.value = 50; sw.id = 'ba-swipe'; sw.disabled = true;
   const swl = el('label', 'Swipe: before on the left, after on the right'); swl.htmlFor = 'ba-swipe';
   sw.addEventListener('input', () => { ba.frac = sw.value / 100; baClip(); });
-  if (usable.length === 2) box.append(swl, sw);
-  const btn = el('button', 'Show on the map'); btn.type = 'button';
-  function baLabel() {
-    if (ba.label) map.removeControl(ba.label);
-    const C = L.Control.extend({ onAdd() {
-      const d = el('div', undefined, 'ba-label');
-      d.append(el('span', usable.map(([side, label, p]) => `${label} ${p.year}: ${inputs[side].value}`).join('  |  ')));
-      return d;
-    } });
-    ba.label = new C({ position: 'bottomleft' }).addTo(map);
-  }
-  btn.onclick = async () => {
-    if (ba.layers.before || ba.layers.after) { baClear(); btn.textContent = 'Show on the map'; sw.disabled = true; status2.textContent = ''; return; }
-    const token = ++ba.token, bounds = L.geoJSON(geometry).getBounds(), centre = bounds.getCenter();
-    btn.disabled = true; status2.textContent = 'Looking for the nearest day with imagery for this plot...';
-    const found = {};
-    for (const [side, label, p] of usable) {
-      const d = await baFindDate(p, centre, token);
-      if (d === null) { btn.disabled = false; return; }
-      if (d === undefined) { status2.textContent = `No 30 m image of this plot within ${p.search_days} days of ${p.suggested_date} for ${label.toLowerCase()} (${p.year}). Pick another date by hand.`; found[side] = p.suggested_date; }
-      else found[side] = d;
-      inputs[side].value = found[side];
-    }
-    if (token !== ba.token) return;
-    usable.forEach(([side, , p]) => baMakeLayer(side, p, found[side]));
-    map.fitBounds(bounds, { maxZoom: 13 });
-    map.on('move zoom resize', baClip); baClip(); baLabel();
-    sw.disabled = false; btn.disabled = false; btn.textContent = 'Hide from the map';
-    if (!/^No 30 m/.test(status2.textContent)) status2.textContent = usable.map(([side, label]) => `${label}: ${found[side]}`).join('. ') + '.';
+  box.append(swl, sw);
+  const show = el('button', 'Show before and after on the map'); show.type = 'button';
+  const hide = el('button', 'Hide from the map', 'secondary'); hide.type = 'button';
+  show.onclick = async () => {
+    if (!cur.before && !cur.after) { say('Choose a year for at least one side first.'); return; }
+    stopAll(); mode = 'swipe'; const token = ++ba.token; show.disabled = true; say('Looking for the nearest day with imagery for this plot...');
+    for (const [side] of sides) { if (!cur[side]) continue; await load(side, cur[side], token); if (token !== ba.token) { show.disabled = false; return; } }
+    map.fitBounds(bounds, { maxZoom: 13 }); map.on('move zoom resize', baClip); baClip(); baLabel();
+    sw.disabled = !(ba.layers.before && ba.layers.after); show.disabled = false;
+    if (!/^\d{4}: no tile/.test(status2.textContent)) say(sides.filter(([side]) => cur[side]).map(([side, label]) => `${label}: ${inputs[side].value}`).join('. ') + '.');
   };
-  box.append(btn, status2);
+  hide.onclick = () => { stopAll(); say(''); };
+  box.append(show, hide);
+
+  /* ---- any year: a dropdown and a slider that stay in sync ---- */
+  const yh = el('h3', 'Step through any year'); yh.style.fontSize = '14px'; box.append(yh);
+  const startYear = cur.after ? cur.after.year : years[years.length - 1];
+  const ysel = yearSelect('ba-year', startYear), yl = el('label', 'Year'); yl.htmlFor = 'ba-year';
+  const slider = el('input'); slider.type = 'range'; slider.id = 'ba-year-slider'; slider.min = 0; slider.max = years.length - 1; slider.step = 1; slider.value = Imagery.indexOfYear(years, startYear);
+  const sll = el('label', 'Year slider'); sll.htmlFor = 'ba-year-slider';
+  const shown = el('span', '', 'note'); shown.id = 'ba-year-shown';
+  inputs.year = dateInput('ba-date-year', Imagery.periodForYear(im, startYear));
+  const yd = el('label', 'Date for this year (fine adjustment)'); yd.htmlFor = 'ba-date-year';
+  function syncYear(year) {
+    const p = Imagery.periodForYear(im, year);
+    ysel.value = String(year); slider.value = Imagery.indexOfYear(years, year);
+    shown.textContent = `Year: ${year}`;
+    slider.setAttribute('aria-valuetext', Imagery.yearValueText(year, p && p.suggested_date));
+    if (p) { inputs.year.value = p.suggested_date; inputs.year.min = p.coverage_start; }
+    return p;
+  }
+  async function showYear(year) {
+    const p = syncYear(year); if (!p) return;
+    stopAll(); mode = 'year'; const token = ++ba.token;
+    say(`Looking for the nearest day with imagery for ${year}...`);
+    const ok = await load('year', p, token); if (token !== ba.token) return;
+    map.fitBounds(bounds, { maxZoom: 13 }); baLabel();
+    if (ok) say(`${year}: showing ${inputs.year.value}.`);
+  }
+  slider.addEventListener('input', () => syncYear(Imagery.yearAt(years, +slider.value)));
+  slider.addEventListener('change', () => showYear(Imagery.yearAt(years, +slider.value)));
+  ysel.addEventListener('change', () => { if (ysel.value) showYear(+ysel.value); });
+  inputs.year.addEventListener('change', () => {
+    if (!inputs.year.value || !ba.layers.after || mode !== 'year') return;
+    ba.layers.after.options.date = inputs.year.value; ba.layers.after.redraw(); say(`Year ${ysel.value}: showing ${inputs.year.value}.`); baLabel();
+  });
+  const yw = el('div'); yw.append(yl, ysel, sll, slider, shown, yd, inputs.year); box.append(yw);
+  syncYear(startYear);
+  box.append(status2);
   box.append(el('p', im.note, 'note'), el('p', im.rule, 'note'), el('p', im.acknowledgement, 'note'));
   return box;
 }

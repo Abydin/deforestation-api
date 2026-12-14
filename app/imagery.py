@@ -90,16 +90,36 @@ def _period(year, lat, today, layers):
     }
 
 
+def _years(lat, today, layers):
+    """Every year the page can offer, oldest first: the layer and the suggested date for that year. Years with no coverage are left out."""
+    out = []
+    for year in range(L30_FIRST.year, today.year + 1):
+        p = _period(year, lat, today, layers)
+        if p["available"]:
+            out.append({"year": year, "layer_id": p["layer_id"], "suggested_date": p["suggested_date"], "date_is_newest_available": p["date_is_newest_available"]})
+    return out
+
+
+def _layer_table(used, layers):
+    """The layers the years use, once each, so a year entry does not repeat a URL."""
+    return {i: {"layer": layers[i]["layer"], "name": layers[i]["name"], "resolution_m": 30, "max_native_zoom": layers[i]["max_native_zoom"],
+                "url_template": layers[i]["url"], "attribution": layers[i]["attribution"],
+                "coverage_start": (S30_FIRST_USABLE if i == S30 else L30_FIRST).isoformat()} for i in used}
+
+
 def suggest(lat, from_year, to_year, today=None):
     """The `imagery` block of a /v1/check response. lat is the plot centre latitude, today is only for tests."""
     today = today or date.today()
     layers = overlays.imagery_layers()
     season_id, test, _, _, label = season_for(lat)
+    years = _years(lat, today, layers)
     return {
         "provider": "NASA GIBS (HLS Sentinel-2 and Landsat, 30 m)",
-        "season": season_id, "season_rule": f"{test}: {label}", "rule": RULE,
+        "season": season_id, "season_rule": f"{test}: {label}", "rule": RULE, "search_days": SEARCH_DAYS,
         "before": _period(from_year, lat, today, layers),
         "after": _period(to_year, lat, today, layers),
+        "years": years,
+        "layers": _layer_table(sorted({y["layer_id"] for y in years}), layers),
         "acknowledgement": overlays.GIBS_ACK,
         "note": NOTE,
     }
