@@ -21,4 +21,8 @@ services:
       # Hansen tiles is wasted bandwidth that also competes with the request being served. Read over HTTP only.
       - key: HANSEN_AUTOCACHE
         value: "0"
+      # GFW tile reads (alert checks, loss and alert overlays) are ON on the public instance by the operator's choice, 2026-12-14.
+      # GFW states no usage terms for its tiles, so this is an accepted risk, documented in DATA-LICENCES.md.
+      - key: PUBLIC_ALLOW_GFW
+        value: "true"
       # Optional keys: add them in the Render dashboard as secrets, never in this file.

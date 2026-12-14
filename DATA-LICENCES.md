@@ -18,8 +18,8 @@ What each layer does on an instance anyone can reach. "Off" layers cannot be swi
 | EU JRC GFC2020 | ON | CC BY 4.0 per JRC `copyright.txt`, not independently verified by us; every printed licence line says so | none (clients can skip it with `jrc_baseline: false`) |
 | Natural Forests of the World 2020 | OFF | licence unresolved, see its section | none |
 | Forest Typology v2 beta | OFF | licence unverified at source | none |
-| GFW integrated and RADD alerts (tile reads) | OFF | GFW states no usage terms for its tiles | `PUBLIC_ALLOW_GFW=true` |
-| GFW tree cover loss and alert map overlays | OFF | same tile host, same missing terms | `PUBLIC_ALLOW_GFW=true` |
+| GFW integrated and RADD alerts (tile reads) | ON on the official public instance (operator opt-in), OFF by default | GFW states no usage terms for its tiles; accepted risk | `PUBLIC_ALLOW_GFW=true` |
+| GFW tree cover loss and alert map overlays | ON on the official public instance (operator opt-in), OFF by default | same tile host, same missing terms | `PUBLIC_ALLOW_GFW=true` |
 | NASA FIRMS fires (`/v1/fires`, recent activity) | OFF | uses the operator's own `FIRMS_MAP_KEY`; the FIRMS terms below say not to hand it to third parties | `PUBLIC_ALLOW_SHARED_KEYS=true` |
 | OPERA DIST-ALERT (`/v1/dist-alerts`, recent activity) | OFF | uses the operator's own Earthdata token; same restriction | `PUBLIC_ALLOW_SHARED_KEYS=true` |
 | NASA GIBS satellite imagery (browser tiles) | ON | NASA's acknowledgement is shown, see its section | none |
