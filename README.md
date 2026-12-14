@@ -491,6 +491,8 @@ The code is AGPL-3.0-only. The data layers are not: each keeps its own licence. 
 | Forest alerts (last resort) | NASA OPERA DIST-ALERT (HLS), 30 m | days, needs Earthdata login, unverified |
 | Active fires | NASA FIRMS VIIRS NRT, 375 m | near real time (hours) |
 
+Global Forest Watch (WRI) is being renamed Global Nature Watch. The data API this project reads (`data-api.globalforestwatch.org`) and the tile cache are unchanged. Their new AI analysis tool, [Global Nature Watch Horizon](https://horizon.globalnaturewatch.org/), is in preview and is not used by this API; it is linked from the web page for exploring an area further.
+
 ### Attribution
 
 - Hansen/UMD/Google/USGS/NASA. Hansen, M. C., et al. 2013. High-Resolution Global Maps of 21st-Century Forest Cover Change. Science 342: 850-53. CC BY 4.0. Changes: clipped to polygons, converted to hectares, re-encoded as COGs.
