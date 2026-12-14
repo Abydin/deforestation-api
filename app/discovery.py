@@ -82,6 +82,14 @@ alert source has data the block says so rather than reporting zero.
 
 IMAGERY_EXAMPLE_REQUEST = {"geometry": EXAMPLE_POLYGON, "from_year": 2020, "to_year": hansen.LATEST_YEAR}
 
+# Imagery-specific field wording. /v1/imagery reads no tree cover data, so these must not use the loss-check text in optiondocs.
+IMAGERY_FIELD_DOCS = {
+    "geometry": "The plot to show imagery for, as a GeoJSON Polygon or MultiPolygon in longitude, latitude order (EPSG:4326). "
+                "Only its centre latitude is used, to pick the season rule (dry season window) for the before and after images; the outline is for drawing on the map.",
+    "from_year": "The year of the BEFORE image (2000 or later, and not after to_year). Use the year your question starts from; the suggested date and tile links are for that year.",
+    "to_year": "The year of the AFTER image. Leave it at the latest year to compare with the newest imagery; the newest year may not have a clear dry-season image yet.",
+}
+
 IMAGERY_DESCRIPTION = """
 Just the `imagery` block that `/v1/check` returns, for a polygon you send: for `from_year` and `to_year` a NASA GIBS layer, a tile URL template with a `{date}`
 placeholder, credit text and a suggested date in the local dry or leaf-on season (chosen from the latitude of the plot centre), plus `years` and `layers` for

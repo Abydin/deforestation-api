@@ -284,6 +284,7 @@ def _this_server():
 def _limits_compare():
     rows = [
         ["Requests per minute per client", str(config.PUBLIC_RATE_LIMIT_PER_MIN), str(config.LOCAL_RATE_LIMIT_PER_MIN), "RATE_LIMIT_PER_MIN"],
+        ["Imagery requests per minute per client (POST /v1/imagery, its own bucket)", str(config.PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN), str(config.LOCAL_IMAGERY_RATE_LIMIT_PER_MIN), "IMAGERY_RATE_LIMIT_PER_MIN"],
         ["Plot bounding box, degrees per side", f"{config.PUBLIC_MAX_SIDE_DEG:g}", f"{config.LOCAL_MAX_SIDE_DEG:g}", "MAX_SIDE_DEG"],
         ["Plots per batch or report", str(config.PUBLIC_MAX_BATCH_PLOTS), str(config.LOCAL_MAX_BATCH_PLOTS), "MAX_BATCH_PLOTS"],
         ["Request body size", f"{config.PUBLIC_MAX_BODY_BYTES} bytes", "no cap", "MAX_BODY_BYTES"],
@@ -511,7 +512,7 @@ def render(base_url, models):
         "It reads no tree cover data, so it answers fast, but the geometry is validated like a check and it counts as one request against the rate limit. "
         "The web page calls it for each plot of an uploaded batch (the batch response leaves <code>imagery</code> out to stay small). "
         "Imagery is context, not evidence: single-day images can be cloudy, 30 m cannot show small clearings, and the loss numbers are measured from Hansen, not from these images.</p>",
-        field_table(models["imagery"], "Request fields for POST /v1/imagery", geom_override),
+        field_table(models["imagery"], "Request fields for POST /v1/imagery", {"geometry": discovery.IMAGERY_FIELD_DOCS["geometry"] + f" On this server the bounding box may be at most {config.max_side_deg():g} degree wide and tall."}),
         post("/v1/imagery", discovery.IMAGERY_EXAMPLE_REQUEST)
         + _sample("Response 200 (the imagery block, URLs left out here)", _json(discovery._imagery_example()))
         + _fields_table("Response fields for POST /v1/imagery (same as imagery.* in the check response)", IMAGERY_FIELDS),

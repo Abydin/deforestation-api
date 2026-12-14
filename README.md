@@ -304,6 +304,7 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 | `BASEMAP_ATTRIBUTION` | empty | Credit text for that provider, shown on the map. The map writes it into the page as HTML, so the server cuts it down first: plain text and `<a href="https://...">` links only (http or https; every other tag, every attribute but `href`, script and style content are dropped, and `rel="noopener noreferrer"` is set on each link). The built-in OpenFreeMap and OpenStreetMap credits keep their links |
 | `CORS_ORIGINS` | none in public mode, `*` otherwise | Comma separated allowed origins |
 | `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per plot (capped at this limit) |
+| `IMAGERY_RATE_LIMIT_PER_MIN` | 60 public, 180 otherwise | Requests per minute per IP for `POST /v1/imagery` only. Its own bucket, so a full batch never blocks Compare imagery and imagery never spends check hits |
 | `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
 | `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
 | `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |

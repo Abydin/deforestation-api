@@ -72,19 +72,45 @@ def test_get_is_405_with_allow():
     assert r.status_code == 405 and r.headers.get("allow") == "POST"
 
 
-def test_it_counts_against_the_rate_limit_and_the_public_default_is_ten_a_minute(monkeypatch):
-    limits.limiter.limit = 2
+def test_it_has_its_own_rate_limit_bucket_and_the_public_default_is_sixty_a_minute(monkeypatch):
+    limits.imagery_limiter.limit = 2
     assert [client.post("/v1/imagery", json={"geometry": SQUARE}).status_code for _ in range(3)] == [200, 200, 429]
     r = client.post("/v1/imagery", json={"geometry": SQUARE})
     assert r.json()["error"]["code"] == "rate_limited" and "Retry-After" in r.headers
-    limits.limiter.hits.clear()
+    limits.imagery_limiter.hits.clear()
     monkeypatch.setenv("PUBLIC_MODE", "true")
-    monkeypatch.delenv("RATE_LIMIT_PER_MIN", raising=False)
-    limits.limiter.limit = None
-    assert config.rate_limit_per_min() == config.PUBLIC_RATE_LIMIT_PER_MIN == 10
-    codes = [client.post("/v1/imagery", json={"geometry": SQUARE}).status_code for _ in range(11)]
-    assert codes[:10] == [200] * 10 and codes[10] == 429
-    assert client.post("/v1/imagery", json={"geometry": {"type": "Polygon", "coordinates": [[[0, 0], [0.5, 0], [0.5, 0.5], [0, 0.5], [0, 0]]]}}).status_code == 429  # also over the 0.25 degree cap, but the limit answers first
+    monkeypatch.delenv("IMAGERY_RATE_LIMIT_PER_MIN", raising=False)
+    limits.imagery_limiter.limit = None
+    assert config.imagery_rate_limit_per_min() == config.PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN == 60
+    codes = [client.post("/v1/imagery", json={"geometry": SQUARE}).status_code for _ in range(61)]
+    assert codes[:60] == [200] * 60 and codes[60] == 429
+    monkeypatch.setenv("IMAGERY_RATE_LIMIT_PER_MIN", "7")
+    assert config.imagery_rate_limit_per_min() == 7
+    monkeypatch.delenv("PUBLIC_MODE")
+    monkeypatch.delenv("IMAGERY_RATE_LIMIT_PER_MIN")
+    assert config.imagery_rate_limit_per_min() == config.LOCAL_IMAGERY_RATE_LIMIT_PER_MIN
+
+
+def test_a_full_check_bucket_does_not_block_imagery_and_imagery_does_not_spend_check_hits():
+    limits.limiter.limit = 10
+    assert limits.limiter.check("testclient", 10) == 0  # a public batch of 10 plots
+    assert limits.limiter.check("testclient") > 0
+    assert client.post("/v1/imagery", json={"geometry": SQUARE}).status_code == 200
+    limits.limiter.hits.clear()
+    for _ in range(5):
+        assert client.post("/v1/imagery", json={"geometry": SQUARE}).status_code == 200
+    assert sum(len(q) for q in limits.limiter.hits.values()) == 0
+
+
+def test_the_imagery_429_does_not_claim_a_satellite_read(monkeypatch):
+    monkeypatch.setenv("PUBLIC_MODE", "true")
+    limits.imagery_limiter.limit = 1
+    client.post("/v1/imagery", json={"geometry": SQUARE})
+    msg = client.post("/v1/imagery", json={"geometry": SQUARE}).json()["error"]["message"]
+    assert "imagery" in msg and "satellite" not in msg and "5 to 20 seconds" not in msg and "per minute per client" in msg
+    limits.limiter.limit = 1
+    client.post("/v1/check", json={"geometry": SQUARE})
+    assert "reads satellite data" in client.post("/v1/check", json={"geometry": SQUARE}).json()["error"]["message"]
 
 
 def test_public_mode_still_enforces_the_smaller_polygon_cap(monkeypatch):
@@ -101,7 +127,10 @@ def test_openapi_documents_the_endpoint_with_an_example():
     assert "url_template" not in str(op["responses"]["200"]["content"]["application/json"]["example"])
     schema = spec["components"]["schemas"]["ImageryRequest"]
     assert set(schema["properties"]) == {"geometry", "from_year", "to_year"} and schema["required"] == ["geometry"]
-    assert schema["properties"]["from_year"]["description"].startswith("The baseline year")
+    assert schema["properties"]["from_year"]["description"].startswith("The year of the BEFORE image")
+    for f in ("geometry", "from_year", "to_year"):
+        d = schema["properties"][f]["description"]
+        assert d == discovery.IMAGERY_FIELD_DOCS[f] and "loss" not in d.lower() and "forest_ha" not in d
     assert schema["examples"] == [discovery.IMAGERY_EXAMPLE_REQUEST]
 
 
@@ -123,6 +152,9 @@ def test_the_batch_table_wires_a_keyboard_operable_compare_button():
                    "Loading imagery for plot", "holder.replaceChildren", "imageryBox(j, p.geometry)", "baClear()", "plotLayers", "fitBounds(hit.layer.getBounds()", "'Imagery'"):
         assert needle in js, needle
     assert "innerHTML" not in js and "<script" not in js
+    for handler in ("gobatch", "go"):  # a new check or batch cancels any pending imagery load
+        assert re.search(r"\$\('" + handler + r"'\)\.onclick = async \(\) => \{\n  batchImgToken\+\+;", js)
+    assert "status(''); baClear(); render(j);" in js
     assert re.search(r"\$\('clear'\)\.onclick = \(\) => \{ batchImgToken\+\+; baClear\(\);", js)  # Clear cancels a pending load and removes the box
     assert js.count("bindTooltip") == 1  # the existing tooltip is kept, not duplicated
     page = client.get("/").text

@@ -728,6 +728,7 @@ async function compareImagery(p, plotLayers, holder, button) {
   finally { button.disabled = false; }
 }
 $('gobatch').onclick = async () => {
+  batchImgToken++; // a late /v1/imagery reply from the previous batch must not land under new results
   const f = $('file').files[0];
   if (!f) return batchStatus('Choose a GeoJSON or CSV file first.', true);
   let upload;
@@ -751,6 +752,7 @@ $('gobatch').onclick = async () => {
 };
 
 $('go').onclick = async () => {
+  batchImgToken++;
   let geometry;
   try { geometry = JSON.parse($('gj').value); if (geometry.type === 'Feature') geometry = geometry.geometry; }
   catch (e) { return status('Draw a polygon or paste valid GeoJSON first.', true); }
@@ -766,7 +768,7 @@ $('go').onclick = async () => {
     const r = await fetch(API + '/v1/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const j = await readApi(r);
     if (!r.ok) throw new Error(plainError(j, r.status));
-    status(''); render(j);
+    status(''); baClear(); render(j);
   } catch (e) { status(e instanceof TypeError ? 'Could not reach the server. Check your connection and try again.' : e.message, true); }
   finally { $('go').disabled = false; }
 };

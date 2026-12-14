@@ -42,6 +42,8 @@ PUBLIC_MAX_BATCH_PLOTS = 10
 PUBLIC_MAX_BODY_BYTES = 262144
 # Defaults of a self-hosted run (PUBLIC_MODE off), when the matching env var is not set.
 LOCAL_RATE_LIMIT_PER_MIN = 30
+PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN = 60  # /v1/imagery only builds tile links, no analysis, so it gets its own, higher bucket
+LOCAL_IMAGERY_RATE_LIMIT_PER_MIN = 180
 LOCAL_MAX_SIDE_DEG = 1.0
 LOCAL_MAX_BATCH_PLOTS = 50
 # A batch stops STARTING plots after this many seconds: base + per_plot * plots, so a public batch is bounded by its size
@@ -100,6 +102,10 @@ def _number(name, cast, public_default, local_default):
 
 def rate_limit_per_min():
     return _number("RATE_LIMIT_PER_MIN", int, PUBLIC_RATE_LIMIT_PER_MIN, LOCAL_RATE_LIMIT_PER_MIN)
+
+
+def imagery_rate_limit_per_min():
+    return _number("IMAGERY_RATE_LIMIT_PER_MIN", int, PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN, LOCAL_IMAGERY_RATE_LIMIT_PER_MIN)
 
 
 def max_side_deg():

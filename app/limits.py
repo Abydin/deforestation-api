@@ -1,7 +1,7 @@
 """Public-API guards with no external service: per-IP rate limit, concurrency cap, timeout.
 
 All in memory, per process. Run one worker (or put a shared limiter in front) if you need
-the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, REQUEST_TIMEOUT_S,
+the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, IMAGERY_RATE_LIMIT_PER_MIN (its own bucket for /v1/imagery), MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, REQUEST_TIMEOUT_S,
 TRUST_PROXY (1 to take the client IP from X-Forwarded-For), TRUSTED_PROXY_HOPS (how many proxies you run in front, default 1),
 CLIENT_IP_HEADER (optional platform header that carries the client IP, honoured only with TRUST_PROXY=1).
 
@@ -32,13 +32,14 @@ BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server
 
 
 class RateLimiter:
-    def __init__(self, limit=None, window=WINDOW_S, clock=time.monotonic):
+    def __init__(self, limit=None, window=WINDOW_S, clock=time.monotonic, default=None):
         self.limit, self.window, self.clock = limit, window, clock
+        self.default = default or config.rate_limit_per_min
         self.hits = defaultdict(deque)
         self.lock = threading.Lock()
 
     def effective_limit(self):
-        return config.rate_limit_per_min() if self.limit is None else self.limit
+        return self.default() if self.limit is None else self.limit
 
     def check(self, key, cost=1):
         """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
@@ -61,6 +62,7 @@ class RateLimiter:
 
 
 limiter = RateLimiter()
+imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
 
@@ -146,6 +148,13 @@ def _rate_message(base, cost):
     )
 
 
+def _imagery_rate_message(base):
+    """The imagery endpoint reads no satellite data (it only builds tile links), so it must not say that."""
+    if not config.public_mode():
+        return base
+    return f"{base}. This public server allows {config.imagery_rate_limit_per_min()} imagery requests per minute per client. Please wait for the Retry-After seconds."
+
+
 async def rate_limit(request: Request):
     # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
     ip = client_ip(request)
@@ -153,6 +162,13 @@ async def rate_limit(request: Request):
     wait = limiter.check(ip)
     if wait:
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
+
+
+async def imagery_rate_limit(request: Request):
+    """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs."""
+    wait = imagery_limiter.check(client_ip(request))
+    if wait:
+        raise ApiError(429, "rate_limited", _imagery_rate_message("imagery rate limit exceeded, slow down"), headers={"Retry-After": str(wait)})
 
 
 def charge_batch(request: Request, plot_count, paid=1):

@@ -167,9 +167,9 @@ class CheckRequest(BaseModel):
 class ImageryRequest(BaseModel):
     model_config = {"json_schema_extra": {"examples": [discovery.IMAGERY_EXAMPLE_REQUEST]}}
 
-    geometry: dict = Field(..., description=optiondocs.text("geometry"), examples=[discovery.EXAMPLE_POLYGON])
-    from_year: int = Field(2020, ge=2000, description=optiondocs.text("from_year"), examples=[2020])
-    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description=optiondocs.text("to_year"), examples=[hansen.LATEST_YEAR])
+    geometry: dict = Field(..., description=discovery.IMAGERY_FIELD_DOCS["geometry"], examples=[discovery.EXAMPLE_POLYGON])
+    from_year: int = Field(2020, ge=2000, description=discovery.IMAGERY_FIELD_DOCS["from_year"], examples=[2020])
+    to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description=discovery.IMAGERY_FIELD_DOCS["to_year"], examples=[hansen.LATEST_YEAR])
 
 
 def parse_geometry(geometry: dict):
@@ -236,7 +236,7 @@ async def dist_alerts(req: DistRequest):
 
 
 @app.post(
-    "/v1/imagery", dependencies=[Depends(limits.rate_limit)], tags=["check"],
+    "/v1/imagery", dependencies=[Depends(limits.imagery_rate_limit)], tags=["check"],
     summary="Before and after satellite imagery suggestions for a polygon (NASA GIBS), no tree cover reads",
     description=discovery.IMAGERY_DESCRIPTION, responses=discovery.IMAGERY_RESPONSES,
 )
