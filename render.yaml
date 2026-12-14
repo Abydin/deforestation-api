@@ -6,7 +6,8 @@ services:
     plan: free
     healthCheckPath: /health
     branch: main
-    autoDeploy: true
+    # Deploy main only after its CI checks (tests and the live-data smoke check) pass.
+    autoDeployTrigger: checksPass
     envVars:
       - key: PUBLIC_MODE
         value: "true"

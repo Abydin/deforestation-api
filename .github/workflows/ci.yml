@@ -22,3 +22,24 @@ jobs:
           node-version: "20"
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
+
+  smoke:
+    # Starts the real server and runs one real check against the live satellite data, so a change that
+    # passes the unit tests but breaks the real data reads is caught before it can merge and deploy.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Start the server
+        run: |
+          HANSEN_AUTOCACHE=0 python -m uvicorn app.main:app --port 8000 > server.log 2>&1 &
+          sleep 8
+      - name: Real check against live data
+        run: python scripts/smoke.py http://127.0.0.1:8000
+      - name: Server log on failure
+        if: failure()
+        run: tail -n 60 server.log

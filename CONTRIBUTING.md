@@ -21,8 +21,8 @@ Bug reports, ground-truth checks and pull requests are welcome.
 ## How changes land
 
 - `main` is protected. Nothing is pushed to it directly by contributors: every change goes through a pull request.
-- A pull request needs the CI check to pass and an approving review from the maintainer.
-- Merging to `main` deploys the public instance automatically, so keep changes small and tested.
+- A pull request needs both CI checks to pass (`test`: the unit tests; `smoke`: one real check against the live satellite data) and an approving review from the maintainer.
+- Merging to `main` deploys the public instance automatically once its CI checks pass, so keep changes small and tested.
 - Review is by one volunteer in spare time. A reply may take days. Small, focused pull requests are merged faster.
 
 ## Style
