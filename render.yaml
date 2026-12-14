@@ -5,7 +5,8 @@ services:
     runtime: docker
     plan: free
     healthCheckPath: /health
-    autoDeploy: false
+    branch: main
+    autoDeploy: true
     envVars:
       - key: PUBLIC_MODE
         value: "true"

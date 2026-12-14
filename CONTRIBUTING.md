@@ -2,9 +2,38 @@
 
 Bug reports, ground-truth checks and pull requests are welcome.
 
-- Open an issue first for anything larger than a small fix, so we agree on the approach.
-- Run the tests before a pull request: `python -m pytest`.
+## Ground rules
+
 - Keep the project global. Do not narrow it to one crop or country.
 - Do not add data layers without checking the licence. Record what you read in `DATA-LICENCES.md`.
 - No secrets in commits. `.env` stays local.
 - By sending a pull request you agree it is licensed under AGPL-3.0-only, the same as the rest of the code, and that you have the right to contribute it.
+
+## How to contribute
+
+1. Open an issue first for anything larger than a small fix, so we agree on the approach.
+2. Fork the repository and branch from `main`.
+3. Set up: `python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt`.
+4. Make the change. Add or update a test for new behaviour.
+5. Run `python -m pytest`. It must pass.
+6. Open a pull request against `main` and fill in the template. Keep it to one change.
+
+## How changes land
+
+- `main` is protected. Nothing is pushed to it directly by contributors: every change goes through a pull request.
+- A pull request needs the CI check to pass and an approving review from the maintainer.
+- Merging to `main` deploys the public instance automatically, so keep changes small and tested.
+- Review is by one volunteer in spare time. A reply may take days. Small, focused pull requests are merged faster.
+
+## Style
+
+- Match the code around your change. Plain, readable Python, no new dependency without a reason in the pull request.
+- Write commit messages and docs in plain language.
+
+## Conduct
+
+Be respectful and constructive. Harassment or abuse gets you blocked.
+
+## Security issues
+
+See [SECURITY.md](SECURITY.md). Do not file them as public issues.
