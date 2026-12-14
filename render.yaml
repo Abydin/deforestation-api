@@ -27,4 +27,12 @@ services:
       # GFW states no usage terms for its tiles, so this is an accepted risk, documented in DATA-LICENCES.md.
       - key: PUBLIC_ALLOW_GFW
         value: "true"
+      # Natural Forests of the World and Forest Typology are ON on the public instance: operator decision 2026-12-14, until stated otherwise.
+      # Their licences are unresolved (Natural Forests) and unverified at source (Forest Typology); this is an accepted risk, documented in
+      # DATA-LICENCES.md. Revisit when https://github.com/google-deepmind/forest_typology/issues/3 is answered. Set these to "false" (or
+      # remove them) to switch the layers back off.
+      - key: PUBLIC_ALLOW_NATURAL_FOREST
+        value: "true"
+      - key: PUBLIC_ALLOW_FOREST_TYPOLOGY
+        value: "true"
       # Optional keys: add them in the Render dashboard as secrets, never in this file.

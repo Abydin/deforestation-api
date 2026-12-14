@@ -53,12 +53,12 @@ OPTIONS = {
     ),
     "natural_forest_baseline": (
         "Checks which Hansen forest is natural forest and which may be plantation or tree crop, using the Natural Forests of the World 2020 map; on by default, false skips it.",
-        "Keep it when plantations or tree crops are likely on the plot; skip it for speed. The operator can switch it off (licence terms unresolved), and then the block says so.",
+        "Keep it when plantations or tree crops are likely on the plot; skip it for speed. On a public server it is off unless the operator opted in (licence terms unresolved), and the operator can switch it off at any time; then the block says so.",
         "Adds or removes the natural_forest_2020 block, including the Hansen forest it does not call natural. Skipped when to_year is 2020 or earlier.",
     ),
     "forest_typology_baseline": (
         "Adds the Forest Typology v2 BETA: area by forest type (primary, regenerating, planted, plantation, tree crops) in from_year and to_year; on by default, false skips it.",
-        "Keep it for a rough view of what kind of forest changed; skip it for speed. It is a beta with no published accuracy for the annual series and a class change is not validated change.",
+        "Keep it for a rough view of what kind of forest changed; skip it for speed. It is a beta with no published accuracy for the annual series, its licence is unverified at source, and a class change is not validated change. On a public server it is off unless the operator opted in.",
         "Adds or removes the forest_typology block. The years it reads are clamped into 2017 to 2025 and the block says when that happened.",
     ),
     "typology_years": (

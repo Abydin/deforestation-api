@@ -352,7 +352,7 @@ def _natural_forest_block(req, res):
     if not req.natural_forest_baseline:
         return None
     base = {"threshold": natural_forest.THRESHOLD, "licence_status": natural_forest.LICENCE_STATUS, "attribution": natural_forest.ATTRIBUTION, "note": natural_forest.block_note()}
-    if config.public_mode():
+    if not config.natural_forest_allowed():
         return {"available": False, "reason": natural_forest.disabled_reason(), **base}
     if req.to_year <= 2020:
         return {"available": False, "reason": "baseline skipped: to_year is not after 2020", **base}

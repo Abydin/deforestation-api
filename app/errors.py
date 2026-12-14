@@ -18,7 +18,7 @@ ERROR_CODES = {
     "payload_too_large": "Send a smaller request body: fewer plots, or split the file into several requests.",
     "rate_limited": "Wait for the number of seconds in the Retry-After header, then retry.",
     "server_busy": "The server is at its concurrency cap. Retry in a few seconds.",
-    "disabled_in_public_mode": "This feature is switched off on this public server. Run your own copy, or ask the operator (PUBLIC_ALLOW_SHARED_KEYS, PUBLIC_ALLOW_GFW).",
+    "disabled_in_public_mode": "This feature is switched off on this public server. Run your own copy, or ask the operator (PUBLIC_ALLOW_SHARED_KEYS, PUBLIC_ALLOW_GFW, PUBLIC_ALLOW_NATURAL_FOREST, PUBLIC_ALLOW_FOREST_TYPOLOGY).",
     "too_many_concurrent": "You already have the maximum number of checks running. Wait for one to finish (see Retry-After) and retry.",
     "timeout": "Try again in a few seconds: the data is cached after the first read, so a repeat is usually much faster. If it keeps happening, retry later.",
     "upstream_unavailable": "A data provider is down or refused the request. Retry later; the other parts of a check still work.",

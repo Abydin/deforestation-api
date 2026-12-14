@@ -13,9 +13,11 @@ client = TestClient(app)
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.01], [7.0, 6.01], [7.0, 6.0]]]}
 WIDE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.5, 6.0], [7.5, 6.5], [7.0, 6.5], [7.0, 6.0]]]}  # 0.5 degree sides
-REASON = "disabled in public mode until licence terms are confirmed, see DATA-LICENCES.md"
+REASON_NF = config.NATURAL_FOREST_PUBLIC_REASON
+REASON_FT = config.FOREST_TYPOLOGY_PUBLIC_REASON
 ENV = ("PUBLIC_MODE", "CORS_ORIGINS", "BASEMAP_URL", "BASEMAP_ATTRIBUTION", "RATE_LIMIT_PER_MIN", "MAX_SIDE_DEG", "MAX_BATCH_PLOTS",
-       "MAX_BODY_BYTES", "NATURAL_FOREST_ENABLED", "FOREST_TYPOLOGY_ENABLED", "PUBLIC_ALLOW_SHARED_KEYS", "PUBLIC_ALLOW_GFW")
+       "MAX_BODY_BYTES", "NATURAL_FOREST_ENABLED", "FOREST_TYPOLOGY_ENABLED", "PUBLIC_ALLOW_SHARED_KEYS", "PUBLIC_ALLOW_GFW",
+       "PUBLIC_ALLOW_NATURAL_FOREST", "PUBLIC_ALLOW_FOREST_TYPOLOGY")
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +42,7 @@ def test_default_is_not_public_and_changes_nothing(monkeypatch):
     assert config.public_mode() is False
     r = check()
     assert r.status_code == 200 and "x-public-mode" not in r.headers
-    assert r.json()["natural_forest_2020"]["reason"] != REASON
+    assert r.json()["natural_forest_2020"]["reason"] != REASON_NF
     cfg = client.get("/v1/web-config").json()
     assert cfg["public_mode"] is False and cfg["layers"] == {"natural_forest": True, "forest_typology": True, "gfw": True, "shared_keys": True, "recent_activity": True}
     assert cfg["basemap"]["url"] == "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
@@ -57,7 +59,7 @@ def test_public_mode_parsing(monkeypatch, value, expected):
 
 # ---- (a) layers with unresolved licences ----
 
-def test_unresolved_layers_are_forced_off_whatever_the_request_or_env(public, monkeypatch):
+def test_unresolved_layers_are_off_by_default_in_public_mode_whatever_the_request_or_env(public, monkeypatch):
     monkeypatch.setenv("NATURAL_FOREST_ENABLED", "true")
     monkeypatch.setenv("FOREST_TYPOLOGY_ENABLED", "true")
     monkeypatch.setattr(hansen, "read_window", fake_read)
@@ -66,10 +68,91 @@ def test_unresolved_layers_are_forced_off_whatever_the_request_or_env(public, mo
     monkeypatch.setattr(forest_typology, "read_labels", lambda *a, **k: reads.append("ft"))
     for body in ({}, {"natural_forest_baseline": True, "forest_typology_baseline": True, "typology_years": [2017, 2020]}, {"from_year": 2018, "to_year": 2020}):
         j = check(**body).json()
-        assert j["natural_forest_2020"]["available"] is False and j["natural_forest_2020"]["reason"] == REASON
-        assert j["forest_typology"]["available"] is False and j["forest_typology"]["reason"] == REASON
+        assert j["natural_forest_2020"]["available"] is False and j["natural_forest_2020"]["reason"] == REASON_NF
+        assert j["forest_typology"]["available"] is False and j["forest_typology"]["reason"] == REASON_FT
     assert reads == []  # not even attempted
     assert natural_forest.enabled() is False and forest_typology.enabled() is False
+    assert "PUBLIC_ALLOW_NATURAL_FOREST" in REASON_NF and "PUBLIC_ALLOW_FOREST_TYPOLOGY" in REASON_FT
+    assert "licence terms are confirmed" in REASON_NF and "DATA-LICENCES.md" in REASON_FT
+
+
+def test_operator_opt_in_turns_each_layer_on_in_public_mode_and_reads_are_attempted(public, monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    reads = []
+
+    def failing_nf(*a, **k):
+        reads.append("nf")
+        raise natural_forest.NaturalForestUnavailable("test read failure")
+
+    def failing_ft(*a, **k):
+        reads.append("ft")
+        raise forest_typology.ForestTypologyUnavailable("test read failure")
+
+    monkeypatch.setattr(natural_forest, "read_natural_fraction", failing_nf)
+    monkeypatch.setattr(forest_typology, "read_labels", failing_ft)
+    monkeypatch.setenv("PUBLIC_ALLOW_NATURAL_FOREST", "true")  # only the first opt-in: the other layer stays off
+    assert natural_forest.enabled() is True and forest_typology.enabled() is False
+    j = check().json()
+    assert j["natural_forest_2020"]["reason"] != REASON_NF and "test read failure" in j["natural_forest_2020"]["reason"]
+    assert j["forest_typology"]["reason"] == REASON_FT and reads == ["nf"]
+    monkeypatch.setenv("PUBLIC_ALLOW_FOREST_TYPOLOGY", "yes")
+    j = check().json()
+    assert j["forest_typology"]["reason"] != REASON_FT and "ft" in reads
+    for block, licence in (("natural_forest_2020", "Licence terms unresolved"), ("forest_typology", "UNVERIFIED")):
+        assert licence in j[block]["attribution"] + j[block]["licence_status"]  # the licence lines stay printed
+    assert client.get("/v1/web-config").json()["layers"]["natural_forest"] is True
+    assert client.get("/v1/web-config").json()["layers"]["forest_typology"] is True
+
+
+def test_opt_in_does_not_remove_the_operators_kill_switch(public, monkeypatch):
+    monkeypatch.setenv("PUBLIC_ALLOW_NATURAL_FOREST", "true")
+    monkeypatch.setenv("PUBLIC_ALLOW_FOREST_TYPOLOGY", "true")
+    monkeypatch.setenv("NATURAL_FOREST_ENABLED", "false")
+    monkeypatch.setenv("FOREST_TYPOLOGY_ENABLED", "0")
+    assert natural_forest.enabled() is False and forest_typology.enabled() is False
+    assert natural_forest.disabled_reason() == natural_forest.DISABLED_REASON and forest_typology.disabled_reason() == forest_typology.DISABLED_REASON
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    j = check().json()
+    assert j["natural_forest_2020"]["available"] is False and "NATURAL_FOREST_ENABLED" in j["natural_forest_2020"]["reason"]
+
+
+def test_only_a_true_value_opts_in(public, monkeypatch):
+    for value in ("", "false", "0", "no", "maybe"):
+        monkeypatch.setenv("PUBLIC_ALLOW_NATURAL_FOREST", value)
+        monkeypatch.setenv("PUBLIC_ALLOW_FOREST_TYPOLOGY", value)
+        assert config.natural_forest_allowed() is False and config.forest_typology_allowed() is False
+    for value in ("1", "true", "YES", "on"):
+        monkeypatch.setenv("PUBLIC_ALLOW_NATURAL_FOREST", value)
+        assert config.natural_forest_allowed() is True
+
+
+def test_locally_the_opt_ins_change_nothing(monkeypatch):
+    assert config.natural_forest_allowed() is True and config.forest_typology_allowed() is True
+    assert natural_forest.enabled() is True and forest_typology.enabled() is True
+
+
+def test_api_docs_capability_table_follows_the_opt_ins(public, monkeypatch):
+    off = client.get("/api-docs").text
+    assert "off in public mode until the operator opts in (PUBLIC_ALLOW_NATURAL_FOREST)" in off
+    monkeypatch.setenv("PUBLIC_ALLOW_NATURAL_FOREST", "true")
+    monkeypatch.setenv("PUBLIC_ALLOW_FOREST_TYPOLOGY", "true")
+    on = client.get("/api-docs").text
+    assert "on by operator opt-in (PUBLIC_ALLOW_NATURAL_FOREST), licence unresolved, accepted risk" in on
+    assert "on by operator opt-in (PUBLIC_ALLOW_FOREST_TYPOLOGY), licence unverified at source, accepted risk" in on
+
+
+def test_render_yaml_and_docs_record_the_operator_decision():
+    root = os.path.dirname(WEB)
+    yml = open(os.path.join(root, "render.yaml")).read()
+    for var in ("PUBLIC_ALLOW_NATURAL_FOREST", "PUBLIC_ALLOW_FOREST_TYPOLOGY"):
+        assert f"- key: {var}\n        value: \"true\"" in yml, var
+    assert "operator decision 2026-12-14, until stated otherwise" in yml
+    lic = open(os.path.join(root, "DATA-LICENCES.md")).read()
+    assert lic.count("| ON on the official public instance") >= 4  # GFW alerts, GFW overlays, Natural Forests, Typology
+    assert lic.count("ON on the official public instance by operator opt-in, OFF by default") == 2  # the two layers added 2026-12-14
+    assert "https://github.com/google-deepmind/forest_typology/issues/3" in lic
+    readme = open(os.path.join(root, "README.md")).read()
+    assert "`PUBLIC_ALLOW_NATURAL_FOREST` | false" in readme and "`PUBLIC_ALLOW_FOREST_TYPOLOGY` | false" in readme
 
 
 def test_opting_out_still_omits_the_blocks_in_public_mode(public, monkeypatch):
@@ -78,7 +161,7 @@ def test_opting_out_still_omits_the_blocks_in_public_mode(public, monkeypatch):
     assert "natural_forest_2020" not in j and "forest_typology" not in j
 
 
-def test_web_config_hides_the_layer_checkboxes_in_public_mode(public):
+def test_web_config_hides_the_layer_checkboxes_in_public_mode_unless_opted_in(public):
     assert client.get("/v1/web-config").json()["layers"] == {
         "natural_forest": False, "forest_typology": False, "gfw": False, "shared_keys": False, "recent_activity": False,
     }

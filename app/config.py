@@ -1,7 +1,9 @@
 """Deployment switches read from the environment.
 
 PUBLIC_MODE=true is for an instance anyone on the internet can reach. What it switches off by default:
-  - Natural Forests of the World and Forest Typology (licence unresolved or unverified): always off, no override.
+  - Natural Forests of the World (licence unresolved) and Forest Typology (licence unverified): off unless the operator opts in with
+    PUBLIC_ALLOW_NATURAL_FOREST=true and PUBLIC_ALLOW_FOREST_TYPOLOGY=true. Once allowed, NATURAL_FOREST_ENABLED=false and
+    FOREST_TYPOLOGY_ENABLED=false still switch the layer off (the operator's kill switch), as they do outside public mode.
   - The shared-key paths, NASA FIRMS fires and OPERA DIST-ALERT, which spend the operator's own FIRMS and Earthdata credentials
     (DATA-LICENCES.md says not to hand them to third parties): off unless PUBLIC_ALLOW_SHARED_KEYS=true.
   - Everything read from Global Forest Watch tiles, the alert checks and the loss and alert map overlays (GFW states no usage
@@ -22,6 +24,8 @@ from urllib.parse import urlsplit
 _TRUE = ("1", "true", "yes", "on")
 
 PUBLIC_DISABLED_REASON = "disabled in public mode until licence terms are confirmed, see DATA-LICENCES.md"
+NATURAL_FOREST_PUBLIC_REASON = PUBLIC_DISABLED_REASON[:-len(", see DATA-LICENCES.md")] + " (operator opt-in: PUBLIC_ALLOW_NATURAL_FOREST=true), see DATA-LICENCES.md"
+FOREST_TYPOLOGY_PUBLIC_REASON = PUBLIC_DISABLED_REASON[:-len(", see DATA-LICENCES.md")] + " (operator opt-in: PUBLIC_ALLOW_FOREST_TYPOLOGY=true), see DATA-LICENCES.md"
 SHARED_KEYS_DISABLED_REASON = (
     "disabled in public mode: it would spend this server's own NASA credentials for anonymous callers "
     "(operator opt-in: PUBLIC_ALLOW_SHARED_KEYS=true), see DATA-LICENCES.md"
@@ -66,6 +70,17 @@ def shared_keys_allowed():
 def gfw_allowed():
     """GFW tile based alerts and the loss and alert overlays. Always allowed locally; in public mode only by opt-in."""
     return not public_mode() or _flag("PUBLIC_ALLOW_GFW")
+
+
+def natural_forest_allowed():
+    """Natural Forests of the World (licence unresolved). Always allowed locally; in public mode only by opt-in. The layer is on when this
+    is true AND NATURAL_FOREST_ENABLED is not switched off (see natural_forest.enabled)."""
+    return not public_mode() or _flag("PUBLIC_ALLOW_NATURAL_FOREST")
+
+
+def forest_typology_allowed():
+    """Forest Typology v2 beta (licence unverified). Same rule as natural_forest_allowed, with PUBLIC_ALLOW_FOREST_TYPOLOGY."""
+    return not public_mode() or _flag("PUBLIC_ALLOW_FOREST_TYPOLOGY")
 
 
 def recent_allowed():

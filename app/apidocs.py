@@ -78,13 +78,13 @@ CHECK_FIELDS = [
     ("jrc_gfc2020.datasets_disagree", "boolean", "Its own disagreement flag, same rule against the JRC map. It never changes the top-level flag."),
     ("jrc_gfc2020.reason", "string", "Why available is false."),
     ("natural_forest_2020", "object", "Natural Forests of the World 2020 plantation-versus-natural check. Absent when you sent natural_forest_baseline false."),
-    ("natural_forest_2020.available", "boolean", "false when skipped, switched off by the operator, or off in public mode; reason says which."),
+    ("natural_forest_2020.available", "boolean", "false when skipped, switched off by the operator, or off in public mode unless the operator opted in (PUBLIC_ALLOW_NATURAL_FOREST); reason says which."),
     ("natural_forest_2020.natural_forest_ha_2020", "number", "Hectares the model calls natural forest at the fixed 0.52 probability threshold (only when available)."),
     ("natural_forest_2020.hansen_forest_not_natural_ha_2020", "number", "Hansen forest the model does not call natural: possible plantation, tree crop, other use, or a model miss (only when available)."),
     ("natural_forest_2020.loss_ha_after_2020_on_natural_forest", "number", "Hansen loss after 2020 on natural forest (only when available)."),
     ("natural_forest_2020.reason", "string", "Why available is false."),
     ("forest_typology", "object", "Forest Typology v2 BETA annual check. Absent when you sent forest_typology_baseline false."),
-    ("forest_typology.available", "boolean", "false when switched off (always, in public mode) or unreadable; reason says why."),
+    ("forest_typology.available", "boolean", "false when switched off (in public mode unless the operator opted in with PUBLIC_ALLOW_FOREST_TYPOLOGY) or unreadable; reason says why."),
     ("forest_typology.beta", "boolean", "Always true: no accuracy statement exists for the annual series."),
     ("forest_typology.change_validated", "boolean", "Always false: a class change between two years is a hint, not validated change."),
     ("forest_typology.years", "object", "Which typology years were requested, which were actually read (clamped into 2017 to 2025) and whether clamping happened."),
@@ -253,10 +253,17 @@ def _this_server():
         f"<li>Latest tree cover loss year: <strong>{hansen.LATEST_YEAR}</strong> (loss years 2001 to {hansen.LATEST_YEAR}).</li>",
         f"<li>Browser calls from other sites (CORS): {'allowed from ' + e(', '.join(cors)) if cors else 'not allowed. Call the API from your own server or script, not from a web page on another site'}.</li>",
     ]
+    def _layer_note(pub, allowed, allow_var, switch_var, licence):
+        if not pub:
+            return f"switch {switch_var}"
+        if not allowed:
+            return f"off in public mode until the operator opts in ({allow_var}); {licence}"
+        return f"on by operator opt-in ({allow_var}), {licence}, accepted risk; {switch_var}=false switches it off"
+
     layers = [
         ("Hansen tree cover loss, ESA WorldCover, EU JRC forest map", True, ""),
-        ("Natural Forests of the World check (natural_forest_2020)", natural_forest.enabled(), "forced off in public mode until its licence is confirmed" if pub else "switch NATURAL_FOREST_ENABLED"),
-        ("Forest Typology v2 beta (forest_typology)", forest_typology.enabled(), "forced off in public mode until its licence is confirmed" if pub else "switch FOREST_TYPOLOGY_ENABLED"),
+        ("Natural Forests of the World check (natural_forest_2020)", natural_forest.enabled(), _layer_note(pub, config.natural_forest_allowed(), "PUBLIC_ALLOW_NATURAL_FOREST", "NATURAL_FOREST_ENABLED", "licence unresolved")),
+        ("Forest Typology v2 beta (forest_typology)", forest_typology.enabled(), _layer_note(pub, config.forest_typology_allowed(), "PUBLIC_ALLOW_FOREST_TYPOLOGY", "FOREST_TYPOLOGY_ENABLED", "licence unverified at source")),
         ("Forest alerts from Global Forest Watch tiles (recent_activity)", config.gfw_allowed(), "off in public mode unless the operator opts in (PUBLIC_ALLOW_GFW)" if pub else ""),
         ("NASA FIRMS fires and DIST-ALERT (/v1/fires, /v1/dist-alerts)", config.shared_keys_allowed(), "answer 403 disabled_in_public_mode unless the operator opts in (PUBLIC_ALLOW_SHARED_KEYS)" if pub else "needs the operator's FIRMS and Earthdata keys"),
     ]
@@ -555,8 +562,8 @@ def render(base_url, models):
         + _heading(3, "opt-baselines", "Comparison switches")
         + "<ul><li><code>baseline</code>: <code>\"worldcover2020\"</code> (default) or <code>\"none\"</code>/<code>null</code> to skip the ESA WorldCover comparison. Asking for it explicitly needs <code>to_year</code> after 2020 (else <code>invalid_baseline</code>).</li>"
           "<li><code>jrc_baseline</code>: the EU JRC 2020 forest map, the EUDR reference map. On by default; <code>false</code> skips it.</li>"
-          "<li><code>natural_forest_baseline</code>: separates natural forest from plantations and tree crops. On by default; <code>false</code> skips it. Off on public servers.</li>"
-          "<li><code>forest_typology_baseline</code>: forest type by year (BETA). On by default; <code>false</code> skips it. Off on public servers.</li></ul>"
+          "<li><code>natural_forest_baseline</code>: separates natural forest from plantations and tree crops. On by default; <code>false</code> skips it. Off on public servers unless the operator opted in (see Limits on this server).</li>"
+          "<li><code>forest_typology_baseline</code>: forest type by year (BETA). On by default; <code>false</code> skips it. Off on public servers unless the operator opted in (see Limits on this server).</li></ul>"
           "<p>Each comparison reads more satellite tiles. For a quick answer or a big batch, switch off the ones you do not need (see the fast example). Comparisons are skipped on their own when <code>to_year</code> is 2020 or earlier.</p>"
         + _heading(3, "opt-typology", "Typology years")
         + f"<p><code>typology_years</code> is a list of up to {forest_typology.MAX_YEARS} years between {forest_typology.YEAR_MIN} and {forest_typology.YEAR_MAX} (no repeats) for a year-by-year table of area per forest type. "
@@ -593,7 +600,7 @@ def render(base_url, models):
         "It is a warning to look at the plot, not a verdict on which dataset is right.</li>"
         "<li><strong><code>loss_ha_by_year</code>.</strong> Keys are years as strings. A missing year means no loss was detected that year. The newest year is partial.</li>"
         "<li><strong>Unavailable blocks.</strong> <code>available: false</code> with a <code>reason</code> means the block was skipped, switched off or could not be read. It does not mean zero. "
-        "On public servers <code>natural_forest_2020</code>, <code>forest_typology</code> and <code>recent_activity</code> are expected to be unavailable.</li>"
+        "On a public server <code>natural_forest_2020</code>, <code>forest_typology</code> and <code>recent_activity</code> can be unavailable, depending on what the operator switched on (the live table under Limits on this server says which).</li>"
         "<li><strong>Zero.</strong> Never turn 0 ha into \"deforestation-free\" or \"compliant\". It means none was detected in this dataset.</li></ul>"
     ))
 

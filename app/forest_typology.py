@@ -95,14 +95,15 @@ class ForestTypologyUnavailable(Exception):
 
 
 def enabled():
-    """False when the operator has switched the layer off with FOREST_TYPOLOGY_ENABLED (read on every call, so it can be flipped at runtime)."""
-    if config.public_mode():
+    """On when the server may run it and the operator has not switched it off. In public mode it is off unless the operator opted in
+    (config.forest_typology_allowed); either way FOREST_TYPOLOGY_ENABLED turns it off (read on every call, so it can be flipped at runtime)."""
+    if not config.forest_typology_allowed():
         return False
     return os.environ.get("FOREST_TYPOLOGY_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off", "")
 
 
 def disabled_reason():
-    return config.PUBLIC_DISABLED_REASON if config.public_mode() else DISABLED_REASON
+    return config.FOREST_TYPOLOGY_PUBLIC_REASON if not config.forest_typology_allowed() else DISABLED_REASON
 
 
 def attribution(years):
