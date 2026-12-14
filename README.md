@@ -33,9 +33,19 @@ Trimmed response (a ~122 ha plot in Rondonia, Brazil, canopy 30 percent):
   "forest_ha_at_from_year": 18.371,
   "loss_ha_between": 2.134,
   "loss_ha_by_year": { "2022": 0.381, "2023": 0.152, "2024": 1.372, "2025": 0.229 },
-  "datasets_disagree": null
+  "datasets_disagree": null,
+  "imagery": {
+    "before": { "year": 2020, "available": true, "layer_id": "gibs_hls_s30", "resolution_m": 30,
+                "suggested_date": "2020-08-01", "search_days": 15, "url_template": "https://gibs.earthdata.nasa.gov/wmts/...{date}.../{z}/{y}/{x}.png" },
+    "after":  { "year": 2025, "available": true, "layer_id": "gibs_hls_s30", "resolution_m": 30,
+                "suggested_date": "2025-08-01", "search_days": 15 },
+    "years": ["... one entry per year ..."],
+    "note": "..."
+  }
 }
 ```
+
+The `imagery` block lists the NASA GIBS satellite tile templates and suggested dates for the before and after years (attribution and layer lists trimmed here). It is included in `/v1/check` only; `POST /v1/imagery` returns it for a geometry without running a check.
 
 This example was produced with the comparison datasets switched off (`"baseline": "none"`, `"jrc_baseline": false`, and the other optional layers off), so `datasets_disagree` is `null`. On a default request the response also carries the WorldCover and EU JRC blocks, `datasets_disagree` becomes `true` or `false`, and `recent_activity` is added where available.
 

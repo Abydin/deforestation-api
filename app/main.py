@@ -41,7 +41,7 @@ async def _lifespan(_app):
 app = FastAPI(
     lifespan=_lifespan,
     title="Global deforestation check API",
-    version="0.2.0",
+    version="0.3.0",
     description=discovery.OPENAPI_DESCRIPTION,
     license_info={"name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only", "url": "https://github.com/Abydin/deforestation-api"},
     openapi_tags=discovery.OPENAPI_TAGS,
