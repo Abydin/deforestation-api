@@ -57,7 +57,7 @@ function applyWebConfig(cfg) {
   } else {
     plainBackground('No street basemap is configured on this server, so the map shows a plain background; your polygon and the overlays are still drawn.');
   }
-  if (cfg.docs === false) $('docsitem').hidden = true; /* the interactive docs load a CDN script, so public mode does not serve them */
+  if (cfg.docs === false) { $('docsitem').hidden = true; document.querySelectorAll('[data-docs-only]').forEach((n) => { n.hidden = true; }); } /* the interactive docs load a CDN script, so public mode does not serve them */
   if (!cfg.layers.gfw) { $('alertdaysrow').hidden = true; } /* no GFW alert or loss tiles on this server */
   if (!cfg.layers.recent_activity) { $('norecentrow').hidden = true; $('norecent').checked = true; $('gfwnote').hidden = false; } /* skip, so the request asks for no recent block */
   if (!cfg.layers.natural_forest) { $('nonfrow').hidden = true; $('nonf').checked = true; /* skip, so the request asks for no block */ }
