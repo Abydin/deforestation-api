@@ -91,7 +91,7 @@ def test_every_local_script_and_stylesheet_the_page_names_is_served():
     page = client.get("/").text
     refs = re.findall(r"""<script[^>]*\bsrc="([^"]+)"|<link[^>]*\bhref="([^"]+\.css)"[^>]*>""", page)
     paths = [a or b for a, b in refs]
-    assert "vendor/leaflet/leaflet.js" in paths and "vendor/leaflet-draw/leaflet.draw.js" in paths and len(paths) == 13
+    assert "vendor/leaflet/leaflet.js" in paths and "vendor/leaflet-draw/leaflet.draw.js" in paths and len(paths) == 14
     for path in paths:
         r = client.get("/" + path)
         assert r.status_code == 200 and len(r.content) > 100, path
