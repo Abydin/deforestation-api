@@ -35,7 +35,9 @@ function vectorStreetLayer(bm) {
   });
   return layer;
 }
+let webCfg = null, overlayCfg = null; /* the server's answers, kept so each Compare pane can offer the same layer choices as the main map */
 function applyWebConfig(cfg) {
+  webCfg = cfg;
   if (cfg.basemap && cfg.basemap.url) {
     let street = null;
     if (cfg.basemap.type === 'vector') {
@@ -84,21 +86,27 @@ function alertOpts(cfg) {
   const maxDay = Overlays.dayNumber(cfg.content_date || new Date().toISOString().slice(0, 10));
   return { minDay: maxDay - (+$('alertdays').value || 30), maxDay: maxDay, highOnly: false };
 }
+/* One place builds each layer, for the main map's layers control and for every Compare pane. A layer is never shared between two maps. */
+function makeImageryLayer(i, date) { return L.tileLayer(i.url, { date: date, maxNativeZoom: i.max_native_zoom, maxZoom: 19, attribution: i.attribution, crossOrigin: true }); }
+function makeLossLayer(lc) { return Overlays.dataLayer(L, lc.url, (px) => Overlays.decodeLoss(px, lossOpts()), { maxNativeZoom: lc.max_native_zoom, maxZoom: 19, attribution: lc.attribution }); }
+function makeAlertLayer(a) { return Overlays.dataLayer(L, a.url, (px) => Overlays.decodeAlerts(px, alertOpts(a)), { maxNativeZoom: a.max_native_zoom, maxZoom: 19, attribution: a.attribution }); }
+function alertName(a) { return a.name + (a.content_date ? ` (to ${a.content_date})` : ''); }
 function addLayers(cfg) {
+  overlayCfg = cfg;
   cfg.imagery.forEach((i) => {
-    const l = L.tileLayer(i.url, { date: currentDate(), maxNativeZoom: i.max_native_zoom, maxZoom: 19, attribution: i.attribution, crossOrigin: true });
+    const l = makeImageryLayer(i, currentDate());
     imageryLayers.push(l);
     layersControl.addBaseLayer(l, i.name);
   });
   const lc = cfg.loss; /* null when the server does not offer GFW tiles (public mode) */
   if (lc) {
-    lossLayer = Overlays.dataLayer(L, lc.url, (px) => Overlays.decodeLoss(px, lossOpts()), { maxNativeZoom: lc.max_native_zoom, maxZoom: 19, attribution: lc.attribution });
+    lossLayer = makeLossLayer(lc);
     layersControl.addOverlay(lossLayer, lc.name);
   }
   cfg.alerts.forEach((a) => {
-    const l = Overlays.dataLayer(L, a.url, (px) => Overlays.decodeAlerts(px, alertOpts(a)), { maxNativeZoom: a.max_native_zoom, maxZoom: 19, attribution: a.attribution });
+    const l = makeAlertLayer(a);
     alertLayers.push(l);
-    layersControl.addOverlay(l, a.name + (a.content_date ? ` (to ${a.content_date})` : ''));
+    layersControl.addOverlay(l, alertName(a));
   });
   $('layernote').textContent += ' ' + cfg.acknowledgement;
 }
@@ -108,6 +116,92 @@ fetch(API + '/v1/overlays').then((r) => r.json()).then(addLayers).catch(() => {
 $('imgdate').addEventListener('change', () => imageryLayers.forEach((l) => { l.options.date = currentDate(); l.redraw(); }));
 ['from', 'to'].forEach((id) => $(id).addEventListener('change', () => { if (lossLayer && map.hasLayer(lossLayer)) lossLayer.redraw(); }));
 $('alertdays').addEventListener('change', () => alertLayers.forEach((l) => { if (map.hasLayer(l)) l.redraw(); }));
+
+/* ---- layer choices for a Compare pane ----
+   Each pane is its own L.map, and a Leaflet layer can live on one map only, so a pane gets its own layers. To keep memory and tile requests
+   small every choice is a lazy layer: nothing is built, and no tile or WebGL context is requested, until the user picks it, and it is torn down again
+   when they pick something else. A pane starts on its year's NASA HLS imagery only, with every overlay off. */
+function lazyLayer(make) {
+  const g = L.layerGroup();
+  g.on('add', () => { if (!g.getLayers().length) g.addLayer(make()); });
+  g.on('remove', () => g.clearLayers());
+  g.rebuild = () => { if (g.getLayers().length) { g.clearLayers(); g.addLayer(make()); } }; /* only when it is showing */
+  return g;
+}
+function paneStreetLayer(bm) {
+  if (bm.type === 'vector') {
+    if (!webglAvailable()) return null;
+    return () => { try { return L.maplibreGL({ style: bm.url, attributionControl: { customAttribution: bm.attribution || '' }, interactive: false }); } catch (e) { return L.layerGroup(); } };
+  }
+  return () => L.tileLayer(bm.url, { maxZoom: 19, attribution: bm.attribution || '', referrerPolicy: 'strict-origin-when-cross-origin' });
+}
+/* Adds a layers control to pane p with the same choices as the main map: its own year's imagery (first, selected), Street map, the other satellite
+   layers (drawn for the pane's date), then tree cover loss and the alert layers as overlays. p.layer is the pane's own imagery layer; p.bases holds every base. */
+function addPaneLayerControl(p) {
+  const ctl = L.control.layers({}, {}, { collapsed: true, position: 'topright' }).addTo(p.map);
+  p.ctl = ctl; p.bases = []; p.dated = [];
+  p.layer = lazyLayer(() => L.tileLayer(p.period.url_template, { date: p.when, maxNativeZoom: p.period.max_native_zoom, maxZoom: 19, crossOrigin: true }));
+  p.bases.push(p.layer); ctl.addBaseLayer(p.layer, 'This pane: NASA HLS 30 m for its year');
+  const bm = webCfg && webCfg.basemap && webCfg.basemap.url ? paneStreetLayer(webCfg.basemap) : null;
+  if (bm) { const g = lazyLayer(bm); p.bases.push(g); ctl.addBaseLayer(g, 'Street map'); }
+  if (!overlayCfg) return;
+  overlayCfg.imagery.forEach((i) => { const g = lazyLayer(() => makeImageryLayer(i, p.when)); p.bases.push(g); p.dated.push(g); ctl.addBaseLayer(g, i.name); });
+  if (overlayCfg.loss) ctl.addOverlay(lazyLayer(() => makeLossLayer(overlayCfg.loss)), overlayCfg.loss.name);
+  overlayCfg.alerts.forEach((a) => ctl.addOverlay(lazyLayer(() => makeAlertLayer(a)), alertName(a)));
+}
+
+/* ---- less cloudy days (POST /v1/imagery-dates, NASA CMR scene metadata) ----
+   The server does the lookup (the page may only talk to this server). One request at a time and a small cache, so four panes do not hammer it. */
+const cloudQueue = Imagery.makeLimiter(1);
+const cloudCache = new Map();
+function fetchCloudDays(geometry, boxKey, date, maxCloud, limit) {
+  const key = [boxKey, date, maxCloud, limit].join('|');
+  if (cloudCache.has(key)) return Promise.resolve(cloudCache.get(key));
+  return cloudQueue(async () => {
+    const r = await fetch(API + '/v1/imagery-dates', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ geometry, date, window_days: 45, max_cloud: maxCloud, limit }) });
+    const j = await readApi(r);
+    if (!r.ok) throw new Error(plainError(j, r.status));
+    if (cloudCache.size >= 50) cloudCache.clear();
+    cloudCache.set(key, j);
+    return j;
+  });
+}
+/* A small block: a "Find less cloudy days" button, a max-cloud choice and the list of days. onPick(row) loads a day. getDate() is the date to look around.
+   `compact` is for a Compare pane: days are short buttons in a row instead of a list. */
+function cloudPanel(opts) {
+  const box = el('div', undefined, opts.compact ? 'cloudbox compact' : 'cloudbox');
+  const bar = el('div', undefined, 'cloudbar');
+  const btn = el('button', opts.compact ? 'Clearer days' : 'Find less cloudy days near this date', 'secondary'); btn.type = 'button';
+  const sel = el('select'); sel.setAttribute('aria-label', (opts.label || '') + ' maximum cloud cover');
+  [[10, 'up to 10% cloud'], [30, 'up to 30% cloud'], [50, 'up to 50% cloud']].forEach(([v, t]) => { const o = el('option', t); o.value = String(v); sel.append(o); });
+  sel.value = '30';
+  const say = el('p', '', 'note cloudsay'); say.setAttribute('role', 'status'); say.setAttribute('aria-live', 'polite');
+  const list = el('div', undefined, 'clouddays');
+  bar.append(btn, sel); box.append(bar, say, list);
+  let token = 0;
+  btn.addEventListener('click', async () => {
+    const date = Imagery.safeDate(opts.getDate());
+    if (!date) { say.textContent = 'Choose a valid date first.'; return; }
+    const t = ++token; btn.disabled = true; list.replaceChildren(); say.textContent = 'Asking NASA for scenes near ' + date + '...';
+    try {
+      const res = await fetchCloudDays(opts.geometry(), opts.boxKey(), date, +sel.value, opts.compact ? 6 : 8);
+      if (t !== token) return;
+      const rows = Imagery.usableCloudDays(opts.im, res.dates);
+      if (!rows.length) { say.textContent = Imagery.noCloudDaysText(res); return; }
+      say.textContent = (opts.compact ? '' : 'Nearest first. ') + Imagery.CLOUD_NOTE;
+      rows.forEach((row) => {
+        const b = el('button', Imagery.cloudDayText(row), 'secondary cloudday'); b.type = 'button';
+        b.title = `${Imagery.offsetText(row.days_from_centre)} of ${res.centre_date}. Load this day.`;
+        b.setAttribute('aria-label', `Load ${row.date}, ${row.cloud_cover} percent cloud over the whole scene, ${row.sensor}, ${Imagery.offsetText(row.days_from_centre)}`);
+        b.addEventListener('click', () => opts.onPick(row));
+        list.append(b);
+      });
+    } catch (e) { if (t === token) say.textContent = e instanceof TypeError && /fetch|network|load failed/i.test(e.message) ? 'Could not reach the server. Check your connection and try again.' : e.message; }
+    finally { if (t === token) btn.disabled = false; }
+  });
+  box.reset = () => { token++; list.replaceChildren(); say.textContent = ''; btn.disabled = false; };
+  return box;
+}
 
 function setGeom(layer) {
   drawn.clearLayers();
@@ -449,6 +543,17 @@ function imageryBox(im, geometry) {
     return found !== undefined;
   }
   function stopAll() { baClear(); mode = null; sw.disabled = true; }
+  /* A day picked from the less cloudy list: load it on this side, from the layer (Sentinel-2 or Landsat) that scene belongs to. */
+  function pickSideDay(side, label, row) {
+    const yr = +row.date.slice(0, 4), np = Imagery.periodForLayerId(im, row.layer_id, row.date, yr);
+    if (!np) return;
+    cur[side] = np; inputs[side].value = row.date; inputs[side].min = np.coverage_start;
+    if (years.indexOf(yr) >= 0) selects[side].value = String(yr);
+    if (mode === 'swipe') {
+      baMakeLayer(side, np, row.date); baLabel(); baClip(); sw.disabled = !(ba.layers.before && ba.layers.after);
+      say(`${label}: showing ${row.date} (${row.cloud_cover}% cloud over the whole scene, ${row.sensor}).`);
+    } else say(`${label}: ${row.date} chosen (${row.cloud_cover}% cloud over the whole scene). Press "Show before and after on the map" to see it.`);
+  }
 
   /* ---- before and after, each with its own year dropdown and an editable date ---- */
   sides.forEach(([side, label]) => {
@@ -457,10 +562,12 @@ function imageryBox(im, geometry) {
     const sl = el('label', `${label} year`); sl.htmlFor = sel.id;
     const dl = el('label', `${label} date (fine adjustment)`); dl.htmlFor = inp.id;
     selects[side] = sel; inputs[side] = inp;
-    wrap.append(sl, sel, dl, inp); box.append(wrap);
+    const cp = cloudPanel({ im, label: label, geometry: () => geometry, boxKey: () => bounds.toBBoxString(), getDate: () => inp.value || (cur[side] && cur[side].suggested_date), onPick: (row) => pickSideDay(side, label, row) });
+    wrap.append(sl, sel, dl, inp, cp); box.append(wrap);
     sel.addEventListener('change', async () => {
       const np = Imagery.periodForYear(im, sel.value);
       if (!np) return;
+      cp.reset();
       cur[side] = np; inp.value = np.suggested_date;
       if (mode === 'swipe') { const t = ++ba.token; say(`Looking for the nearest day with imagery for ${np.year}...`); if (await load(side, np, t) && t === ba.token) say(`${label}: ${inp.value}.`); baLabel(); baClip(); }
     });
@@ -530,9 +637,20 @@ function imageryBox(im, geometry) {
     function paneLayer(p, period, date) {
       const d = Imagery.safeDate(date) || Imagery.safeDate(period.suggested_date);
       if (!d) return;
-      if (p.layer) p.map.removeLayer(p.layer);
-      p.layer = L.tileLayer(period.url_template, { date: d, maxNativeZoom: period.max_native_zoom, maxZoom: 19, crossOrigin: true }).addTo(p.map);
+      p.period = period; p.when = d;
+      p.bases.forEach((b) => { if (b !== p.layer && p.map.hasLayer(b)) p.map.removeLayer(b); }); /* choosing a year or a day shows that pane's own imagery again */
+      if (p.map.hasLayer(p.layer)) p.layer.rebuild(); else p.layer.addTo(p.map);
+      p.dated.forEach((g) => g.rebuild()); /* any other satellite layer the pane is showing follows the date */
       p.date.value = d; p.tag.textContent = Imagery.paneLabel(period.year, d);
+    }
+    /* A day picked from a pane's less cloudy list: show it from the layer (Sentinel-2 or Landsat) that scene belongs to. */
+    function pickPaneDay(p, i, row) {
+      const yr = +row.date.slice(0, 4), period = Imagery.periodForLayerId(im, row.layer_id, row.date, yr);
+      if (!period) return;
+      p.tok++; p.year = yr; if (years.indexOf(yr) >= 0) p.sel.value = String(yr);
+      p.note.textContent = ''; p.date.min = period.coverage_start;
+      paneLayer(p, period, row.date);
+      cstatus.textContent = `Pane ${i + 1}: showing ${row.date} (${row.cloud_cover}% cloud over the whole scene, ${row.sensor}).`;
     }
     async function loadPane(p) {
       const period = Imagery.periodForYear(im, p.year);
@@ -557,20 +675,24 @@ function imageryBox(im, geometry) {
         const dt = dateInput('cmp-date-' + i, null), dl = el('label', `Pane ${i + 1} date`); dl.htmlFor = dt.id;
         const note = el('p', '', 'note cmp-note');
         const mapDiv = el('div', undefined, 'cmp-map');
-        head.append(sl, sel, dl, dt); cell.append(head, mapDiv, note); grid.append(cell);
-        const m = L.map(mapDiv, { attributionControl: false, zoomSnap: 1, scrollWheelZoom: true });
+        const cp = cloudPanel({ im, compact: true, label: `Pane ${i + 1}`, geometry: () => geometry, boxKey: () => bounds.toBBoxString(),
+          getDate: () => dt.value || (Imagery.periodForYear(im, p.year) || {}).suggested_date, onPick: (row) => pickPaneDay(p, i, row) });
+        head.append(sl, sel, dl, dt); cell.append(head, mapDiv, note, cp); grid.append(cell);
+        const m = L.map(mapDiv, { attributionControl: true, zoomSnap: 1, scrollWheelZoom: true });
+        m.attributionControl.setPrefix(false); /* a layer picked from the pane's layers control brings its own credit (OpenStreetMap, NASA GIBS, GFW) */
         L.geoJSON(geometry, { style: { color: '#ffd400', weight: 2, fill: false } }).addTo(m);
         m.fitBounds(bounds, { maxZoom: 13 });
         const tag = el('span'), C = L.Control.extend({ onAdd() { const d = el('div', undefined, 'ba-label'); d.append(tag); return d; } });
         new C({ position: 'topright' }).addTo(m);
-        const p = { year, map: m, layer: null, tok: 0, date: dt, note, tag, sel };
+        const p = { year, map: m, layer: null, period: null, when: null, tok: 0, date: dt, note, tag, sel };
+        addPaneLayerControl(p);
         tag.textContent = `Year ${year}`;
         m.on('moveend', () => follow(m));
-        sel.addEventListener('change', () => { if (!sel.value) return; p.year = +sel.value; loadPane(p); });
+        sel.addEventListener('change', () => { if (!sel.value) return; p.year = +sel.value; cp.reset(); loadPane(p); });
         dt.addEventListener('change', () => {
           const d = Imagery.safeDate(dt.value), period = Imagery.periodForYear(im, p.year);
-          if (!d || !p.layer || !period) return;
-          p.layer.options.date = d; p.layer.redraw(); p.tag.textContent = Imagery.paneLabel(p.year, d); cstatus.textContent = `Pane ${i + 1}: showing ${d}.`;
+          if (!d || !p.period || !period) return;
+          p.when = d; p.layer.rebuild(); p.dated.forEach((g) => g.rebuild()); p.tag.textContent = Imagery.paneLabel(p.year, d); cstatus.textContent = `Pane ${i + 1}: showing ${d}.`;
         });
         panes.push(p);
       });
@@ -626,7 +748,18 @@ function imageryBox(im, geometry) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(inputs.year.value) || !ba.layers.after || mode !== 'year') return;
     ba.layers.after.options.date = Imagery.safeDate(inputs.year.value) || ba.layers.after.options.date; ba.layers.after.redraw(); say(`Year ${ysel.value}: showing ${inputs.year.value}.`); baLabel();
   });
-  const yw = el('div'); yw.append(yl, ysel, sll, slider, shown, yd, inputs.year); box.append(yw);
+  const ycp = cloudPanel({ im, label: 'Year view', geometry: () => geometry, boxKey: () => bounds.toBBoxString(), getDate: () => inputs.year.value, onPick: (row) => pickYearDay(row) });
+  function pickYearDay(row) {
+    const yr = +row.date.slice(0, 4), np = Imagery.periodForLayerId(im, row.layer_id, row.date, yr);
+    if (!np || years.indexOf(yr) < 0) return;
+    syncYear(yr); inputs.year.value = row.date; inputs.year.min = np.coverage_start;
+    stopAll(); mode = 'year'; ++ba.token;
+    baMakeLayer('after', np, row.date); map.fitBounds(bounds, { maxZoom: 13 }); baLabel();
+    say(`Year ${yr}: showing ${row.date} (${row.cloud_cover}% cloud over the whole scene, ${row.sensor}).`);
+  }
+  ysel.addEventListener('change', () => ycp.reset());
+  slider.addEventListener('input', () => ycp.reset());
+  const yw = el('div'); yw.append(yl, ysel, sll, slider, shown, yd, inputs.year, ycp); box.append(yw);
   syncYear(startYear);
   box.append(status2);
   box.append(el('p', im.note, 'note'), el('p', im.rule, 'note'), el('p', im.acknowledgement, 'note'));

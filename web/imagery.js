@@ -156,8 +156,46 @@
     return function (fn) { return new Promise(function (resolve, reject) { queue.push({ fn: fn, resolve: resolve, reject: reject }); next(); }); };
   }
 
+  /* ---- less cloudy days (POST /v1/imagery-dates, NASA CMR scene metadata) ---- */
+  var CLOUD_NOTE = 'Cloud percentage is for the whole satellite scene (roughly 110 km square), not for your plot: a listed day can still be cloudy over it. Source: NASA CMR.';
+
+  /* A period object (same shape as imagery.before) for a date on a given layer id, so a day found on the Landsat layer loads from the Landsat tiles
+     even when the pane or side was showing Sentinel-2. year is the year to show in labels. Null when the layer is not listed or the date is not real. */
+  function periodForLayerId(im, layerId, date, year) {
+    var layer = im && im.layers && im.layers[layerId];
+    if (!layer || !safeDate(date)) return null;
+    return {
+      year: Number(year), available: true, layer_id: layerId, layer: layer.layer, name: layer.name, resolution_m: layer.resolution_m,
+      max_native_zoom: layer.max_native_zoom, url_template: layer.url_template, attribution: layer.attribution,
+      suggested_date: date, date_is_newest_available: false, coverage_start: layer.coverage_start, search_days: im.search_days
+    };
+  }
+
+  /* 'same day', '2 days before', '1 day after' from days_from_centre. */
+  function offsetText(n) {
+    var k = Math.abs(Number(n));
+    if (!isFinite(k) || k === 0) return 'same day';
+    return k + (k === 1 ? ' day ' : ' days ') + (n < 0 ? 'before' : 'after');
+  }
+
+  /* One short line for a result row of /v1/imagery-dates. */
+  function cloudDayText(row) {
+    return row.date + ' \u00b7 ' + row.cloud_cover + '% cloud \u00b7 ' + row.sensor;
+  }
+
+  /* Only rows the page can actually show: a real date, a percentage and a layer the imagery block lists. */
+  function usableCloudDays(im, rows) {
+    return (rows || []).filter(function (r) { return r && safeDate(r.date) && typeof r.cloud_cover === 'number' && periodForLayerId(im, r.layer_id, r.date, r.date.slice(0, 4)); });
+  }
+
+  /* The sentence for an answer with no rows. */
+  function noCloudDaysText(res) {
+    return 'No scene at or below ' + res.max_cloud + '% cloud within ' + res.window_days + ' days of ' + res.centre_date + '. Try allowing more cloud.';
+  }
+
   var api = {
     clampPanes: clampPanes, spreadYears: spreadYears, gridColumns: gridColumns, safeDate: safeDate, paneLabel: paneLabel, needsSync: needsSync, makeLimiter: makeLimiter,
-    yearList: yearList, periodForYear: periodForYear, yearAt: yearAt, indexOfYear: indexOfYear, yearValueText: yearValueText, noTileText: noTileText, candidateDates: candidateDates, tileForLatLon: tileForLatLon, fillTemplate: fillTemplate, hasData: hasData, clipRects: clipRects, unavailableText: unavailableText };
+    yearList: yearList, periodForYear: periodForYear, yearAt: yearAt, indexOfYear: indexOfYear, yearValueText: yearValueText, noTileText: noTileText, candidateDates: candidateDates, tileForLatLon: tileForLatLon, fillTemplate: fillTemplate, hasData: hasData, clipRects: clipRects, unavailableText: unavailableText,
+    periodForLayerId: periodForLayerId, offsetText: offsetText, cloudDayText: cloudDayText, usableCloudDays: usableCloudDays, noCloudDaysText: noCloudDaysText, CLOUD_NOTE: CLOUD_NOTE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Imagery = api;
 })(typeof window !== 'undefined' ? window : this);
