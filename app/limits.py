@@ -65,6 +65,7 @@ limiter = RateLimiter()
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
+overlay_slots = threading.BoundedSemaphore(4)  # the map layer list is cheap; it must not queue behind a long analysis (MAX_CONCURRENT can be 1)
 
 
 def _env_int(name, default, minimum=1):

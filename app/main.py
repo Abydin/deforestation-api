@@ -722,7 +722,7 @@ async def make_report(req: ReportRequest, request: Request):
 )
 async def map_layers():
     """Used by the drawing page. Tile URLs point at NASA GIBS and Global Forest Watch; nothing is proxied."""
-    return await limits.run_guarded(overlays.build, timeout=20)
+    return await limits.run_guarded(overlays.build, timeout=20, sem=limits.overlay_slots)
 
 
 @app.get("/llms.txt", response_class=PlainTextResponse, tags=["meta"], summary="Plain-text description of this API for LLMs and agents")

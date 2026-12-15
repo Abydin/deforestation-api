@@ -783,7 +783,6 @@ $('go').onclick = async () => {
   function apply(collapsed) {
     layout.classList.toggle('side-collapsed', collapsed);
     btn.setAttribute('aria-expanded', String(!collapsed));
-    btn.textContent = collapsed ? 'Show panel' : 'Hide panel';
     setTimeout(() => map.invalidateSize(), 50);
   }
   let saved = false;
