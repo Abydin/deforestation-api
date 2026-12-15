@@ -65,6 +65,7 @@ limiter = RateLimiter()
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
+imagery_dates_slots = threading.BoundedSemaphore(2)  # NASA CMR lookups: never able to take the layer list's slots (found in the Ares review)
 overlay_slots = threading.BoundedSemaphore(4)  # the map layer list is cheap; it must not queue behind a long analysis (MAX_CONCURRENT can be 1)
 
 
@@ -163,6 +164,12 @@ async def rate_limit(request: Request):
     wait = limiter.check(ip)
     if wait:
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
+
+
+async def imagery_dates_rate_limit(request: Request):
+    """Same bucket as /v1/imagery, but also records the caller so the per-client in-flight cap applies to /v1/imagery-dates."""
+    _caller.set(client_ip(request))
+    await imagery_rate_limit(request)
 
 
 async def imagery_rate_limit(request: Request):

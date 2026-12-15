@@ -155,7 +155,7 @@ def test_fetch_granules_builds_the_documented_cmr_query_and_maps_any_fault_to_up
     entries, hits = cloudcover.fetch_granules([-62.8, -10.2, -62.79, -10.19], date(2025, 7, 2), date(2025, 8, 31), 30)
     url, timeout = calls[0]
     assert url.startswith("https://cmr.earthdata.nasa.gov/search/granules.json?") and timeout == cloudcover.TIMEOUT_S
-    for part in ("short_name%5B%5D=HLSS30", "short_name%5B%5D=HLSL30", "version=2.0", "cloud_cover=0%2C30", "bounding_box=-62.8%2C-10.2%2C-62.79%2C-10.19",
+    for part in ("short_name%5B%5D=HLSS30", "short_name%5B%5D=HLSL30", "version=2.0", "cloud_cover=0%2C30", "bounding_box=-62.80000%2C-10.20000%2C-62.79000%2C-10.19000",
                  "temporal=2025-07-02T00%3A00%3A00Z%2C2025-08-31T23%3A59%3A59Z"):
         assert part in url, part
     assert hits == 2 and len(entries) == 1
@@ -186,7 +186,7 @@ def test_it_uses_the_imagery_rate_limit_bucket_and_the_light_slots(cmr, monkeypa
 
     monkeypatch.setattr(limits, "run_guarded", spy)
     client.post("/v1/imagery-dates", json={"geometry": SQUARE, "date": "2025-08-01"})
-    assert used == [limits.overlay_slots]  # never the analysis slots: it must not queue behind a check
+    assert used == [limits.imagery_dates_slots]  # never the analysis slots (it must not queue behind a check) and never the layer list's slots
 
 
 def test_get_is_405_with_allow():
@@ -212,3 +212,52 @@ def test_the_documented_example_response_matches_what_the_code_returns(cmr):
     j = client.post("/v1/imagery-dates", json=discovery.IMAGERY_DATES_EXAMPLE_REQUEST).json()
     assert set(j) == set(discovery.IMAGERY_DATES_EXAMPLE_RESPONSE)
     assert set(j["dates"][0]) == set(discovery.IMAGERY_DATES_EXAMPLE_RESPONSE["dates"][0])
+
+
+# ---- fixes from the Ares review of this endpoint ----
+
+def test_a_far_future_date_is_refused_with_422_not_a_500(cmr):
+    r = client.post("/v1/imagery-dates", json={"geometry": SQUARE, "date": "9999-12-31"})
+    assert r.status_code == 422, r.text
+
+
+def _fake_urlopen(captured, body):
+    class Resp:
+        headers = {"CMR-Hits": "1"}
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, n=-1): return body if n < 0 else body[:n]
+    def fake(url, timeout=None):
+        captured.append(url)
+        return Resp()
+    return fake
+
+
+def test_bbox_edges_near_zero_are_sent_without_scientific_notation(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cloudcover.urllib.request, "urlopen", _fake_urlopen(seen, b'{"feed":{"entry":[]}}'))
+    cloudcover.fetch_granules((0.00001, 5.0, 0.00003, 5.00002), date(2025, 7, 1), date(2025, 8, 1), 30)
+    assert "e-" not in seen[0].lower().split("bounding_box=")[1].split("&")[0]
+
+
+def test_an_oversized_or_misshaped_cmr_body_is_an_upstream_error_not_parsed(monkeypatch):
+    big = b'{"feed":{"entry":[]}, "pad":"' + b"x" * (cloudcover.MAX_RESPONSE_BYTES + 10) + b'"}'
+    monkeypatch.setattr(cloudcover.urllib.request, "urlopen", _fake_urlopen([], big))
+    with pytest.raises(nasa.UpstreamError):
+        cloudcover.fetch_granules((1, 2, 3, 4), date(2025, 7, 1), date(2025, 8, 1), 30)
+    monkeypatch.setattr(cloudcover.urllib.request, "urlopen", _fake_urlopen([], b'{"feed":{"entry":{"a":1}}}'))
+    with pytest.raises(nasa.UpstreamError):
+        cloudcover.fetch_granules((1, 2, 3, 4), date(2025, 7, 1), date(2025, 8, 1), 30)
+    monkeypatch.setattr(cloudcover.urllib.request, "urlopen", _fake_urlopen([], b'{"feed":{"entry":null}}'))
+    assert cloudcover.fetch_granules((1, 2, 3, 4), date(2025, 7, 1), date(2025, 8, 1), 30)[0] == []
+
+
+def test_cloud_day_lookups_cannot_take_the_layer_list_slots(monkeypatch, cmr):
+    import threading
+    monkeypatch.setattr(limits, "imagery_dates_slots", threading.BoundedSemaphore(2))
+    assert limits.imagery_dates_slots.acquire(blocking=False) and limits.imagery_dates_slots.acquire(blocking=False)
+    try:
+        assert client.post("/v1/imagery-dates", json={"geometry": SQUARE, "date": "2025-08-01"}).status_code == 503  # its own slots are full
+        assert client.get("/v1/overlays").status_code == 200  # the layer list is untouched
+    finally:
+        limits.imagery_dates_slots.release(); limits.imagery_dates_slots.release()

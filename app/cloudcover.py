@@ -62,12 +62,15 @@ def window(centre, window_days, today=None):
     return start, end
 
 
+MAX_RESPONSE_BYTES = 8_000_000  # about 2 MB for 150 granules; a larger body is refused rather than parsed
+
+
 def fetch_granules(bbox, start, end, max_cloud):
     """Public CMR search. Returns (entries, hits) where hits is how many granules matched in all. Raises nasa.UpstreamError (safe message)."""
     q = urllib.parse.urlencode(
         [
             ("short_name[]", "HLSS30"), ("short_name[]", "HLSL30"), ("version", "2.0"),
-            ("bounding_box", ",".join(str(v) for v in bbox)),
+            ("bounding_box", ",".join(f"{v:.5f}" for v in bbox)),
             ("temporal", f"{start:%Y-%m-%d}T00:00:00Z,{end:%Y-%m-%d}T23:59:59Z"),
             ("cloud_cover", f"0,{max_cloud}"), ("sort_key", "start_date"), ("page_size", PAGE_SIZE),
         ]
@@ -75,7 +78,12 @@ def fetch_granules(bbox, start, end, max_cloud):
     try:
         with urllib.request.urlopen(f"{nasa.CMR_URL}?{q}", timeout=TIMEOUT_S) as r:
             hits = int(r.headers.get("CMR-Hits", "0") or 0)
-            entries = json.load(r)["feed"]["entry"]
+            raw = r.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError("response too large")
+        entries = json.loads(raw)["feed"].get("entry") or []
+        if not isinstance(entries, list):
+            raise ValueError("unexpected response shape")
     except Exception:  # noqa: BLE001 - network, HTTP and JSON faults all mean the same to a caller
         raise nasa.UpstreamError("NASA CMR search failed or timed out") from None
     return entries, hits
