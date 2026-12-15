@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import datetime
 import hashlib
 import json
 import logging
@@ -18,7 +19,7 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import apidocs, batch, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
+from . import apidocs, batch, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
@@ -172,6 +173,16 @@ class ImageryRequest(BaseModel):
     to_year: int = Field(hansen.LATEST_YEAR, le=hansen.LATEST_YEAR, description=discovery.IMAGERY_FIELD_DOCS["to_year"], examples=[hansen.LATEST_YEAR])
 
 
+class ImageryDatesRequest(BaseModel):
+    model_config = {"json_schema_extra": {"examples": [discovery.IMAGERY_DATES_EXAMPLE_REQUEST]}}
+
+    geometry: dict = Field(..., description=discovery.IMAGERY_DATES_FIELD_DOCS["geometry"], examples=[discovery.EXAMPLE_POLYGON])
+    date: datetime.date = Field(..., le=datetime.date(2100, 1, 1), description=discovery.IMAGERY_DATES_FIELD_DOCS["date"], examples=["2025-08-01"])
+    window_days: int = Field(cloudcover.DEFAULT_WINDOW_DAYS, ge=1, le=cloudcover.MAX_WINDOW_DAYS, description=discovery.IMAGERY_DATES_FIELD_DOCS["window_days"])
+    max_cloud: int = Field(cloudcover.DEFAULT_MAX_CLOUD, ge=0, le=100, description=discovery.IMAGERY_DATES_FIELD_DOCS["max_cloud"])
+    limit: int = Field(cloudcover.DEFAULT_RESULTS, ge=1, le=cloudcover.MAX_RESULTS, description=discovery.IMAGERY_DATES_FIELD_DOCS["limit"])
+
+
 def parse_geometry(geometry: dict):
     """Validate a GeoJSON Polygon/MultiPolygon and the bbox cap. Raises ApiError (HTTP 422)."""
     if not isinstance(geometry, dict) or geometry.get("type") not in ("Polygon", "MultiPolygon"):
@@ -248,6 +259,22 @@ def imagery_for_plot(req: ImageryRequest):
     return imagery.suggest(geom.centroid.y, req.from_year, req.to_year)
 
 
+@app.post(
+    "/v1/imagery-dates", dependencies=[Depends(limits.imagery_dates_rate_limit)], tags=["check"],
+    summary="Nearest less cloudy days of NASA HLS imagery over a polygon (NASA CMR scene metadata)",
+    description=discovery.IMAGERY_DATES_DESCRIPTION, responses=discovery.IMAGERY_DATES_RESPONSES,
+)
+async def imagery_dates(req: ImageryDatesRequest):
+    """One public NASA CMR metadata search, no image read. Shares the /v1/imagery rate-limit bucket and runs in its own two light slots, so it never queues behind a check or takes the layer list's slots."""
+    if req.date < cloudcover.FIRST_DATE:
+        raise ApiError(422, "invalid_input", f"date must be {cloudcover.FIRST_DATE.isoformat()} or later: NASA HLS imagery does not exist before then")
+    geom = parse_geometry(req.geometry)
+    try:
+        return await limits.run_guarded(cloudcover.search, geom, req.date, req.window_days, req.max_cloud, req.limit, timeout=cloudcover.TIMEOUT_S + 5, sem=limits.imagery_dates_slots, max_inflight=1)  # one per client: the pool has two slots
+    except nasa.UpstreamError as e:
+        raise ApiError(502, "upstream_unavailable", str(e))
+
+
 def _interactive_docs_off():
     """The Swagger and ReDoc pages load scripts from a public CDN, so they are not served in public mode (/openapi.json stays)."""
     if config.public_mode():
@@ -301,7 +328,7 @@ def api_docs(request: Request):
     """The human-readable API documentation, built from the models and modules that own the numbers (so it works in public mode)."""
     base = config.base_url(request)
     return _page(request, ("api-docs", base, _live_config()), lambda: apidocs.render(
-        base, {"check": CheckRequest, "batch": BatchRequest, "report": ReportRequest, "fires": FiresRequest, "dist": DistRequest, "imagery": ImageryRequest}),
+        base, {"check": CheckRequest, "batch": BatchRequest, "report": ReportRequest, "fires": FiresRequest, "dist": DistRequest, "imagery": ImageryRequest, "imagery_dates": ImageryDatesRequest}),
         {"Content-Security-Policy": config.DOCS_CSP})
 
 

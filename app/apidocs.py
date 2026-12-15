@@ -102,6 +102,16 @@ CHECK_FIELDS = [
     ("method", "object", "What the numbers are and are not: dataset, forest definition, disagreement rules, freshness of each source. Quote it with the numbers."),
 ]
 
+IMAGERY_DATES_FIELDS = [
+    ("provider", "string", "Where the cloud figures come from: NASA CMR granule search, HLS v2.0."),
+    ("centre_date, window_days, max_cloud", "echo", "The values searched, as understood by the server."),
+    ("searched_from, searched_to", "string", "The first and last day searched. The window is cut at the start of HLS (2013-03-22) and at about three days ago."),
+    ("bbox", "array", "west, south, east, north of the polygon, the box NASA was asked about."),
+    ("dates", "array", "Nearest first. Each row: date (the satellite pass, UTC), cloud_cover (percent of the whole scene, the clearest scene of that day and sensor), sensor, layer_id (gibs_hls_s30 or gibs_hls_l30, the ids of imagery.layers) and days_from_centre (negative is before). Can be empty."),
+    ("scenes_matching", "integer", "How many scenes matched in NASA's search, before they were grouped by day."),
+    ("truncated", "boolean", "True when NASA had more matching scenes than one page holds; the list is then built from the earliest ones in the window."),
+    ("note", "string", "The honest limit: cloud_cover is for the whole scene, not the plot."),
+]
 IMAGERY_FIELDS = [(n[len("imagery."):], t, d) for n, t, d in CHECK_FIELDS if n.startswith("imagery.")]
 
 BATCH_FIELDS = [
@@ -284,7 +294,7 @@ def _this_server():
 def _limits_compare():
     rows = [
         ["Requests per minute per client", str(config.PUBLIC_RATE_LIMIT_PER_MIN), str(config.LOCAL_RATE_LIMIT_PER_MIN), "RATE_LIMIT_PER_MIN"],
-        ["Imagery requests per minute per client (POST /v1/imagery, its own bucket)", str(config.PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN), str(config.LOCAL_IMAGERY_RATE_LIMIT_PER_MIN), "IMAGERY_RATE_LIMIT_PER_MIN"],
+        ["Imagery requests per minute per client (POST /v1/imagery and /v1/imagery-dates, its own bucket)", str(config.PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN), str(config.LOCAL_IMAGERY_RATE_LIMIT_PER_MIN), "IMAGERY_RATE_LIMIT_PER_MIN"],
         ["Plot bounding box, degrees per side", f"{config.PUBLIC_MAX_SIDE_DEG:g}", f"{config.LOCAL_MAX_SIDE_DEG:g}", "MAX_SIDE_DEG"],
         ["Plots per batch or report", str(config.PUBLIC_MAX_BATCH_PLOTS), str(config.LOCAL_MAX_BATCH_PLOTS), "MAX_BATCH_PLOTS"],
         ["Request body size", f"{config.PUBLIC_MAX_BODY_BYTES} bytes", "no cap", "MAX_BODY_BYTES"],
@@ -517,6 +527,19 @@ def render(base_url, models):
         + _sample("Response 200 (the imagery block, URLs left out here)", _json(discovery._imagery_example()))
         + _fields_table("Response fields for POST /v1/imagery (same as imagery.* in the check response)", IMAGERY_FIELDS),
     )
+    ref_imagery_dates = ref(
+        "ref-v1-imagery-dates", "POST /v1/imagery-dates",
+        "<p>The nearest days with a less cloudy NASA HLS satellite scene over one polygon, around a date you send, so a map can offer days to load. The server asks NASA's public CMR granule "
+        "search (no key) for Sentinel-2 (S30) and Landsat 8 and 9 (L30) scenes whose <code>cloud_cover</code> is at or below <code>max_cloud</code>, and returns one row per day and sensor. "
+        "It reads no image. It counts as one request against the same per-minute bucket as <code>/v1/imagery</code>, runs in the light overlay slots (it never waits behind a check), and answers "
+        "<code>upstream_unavailable</code> (502) if NASA does not respond in time.</p>"
+        "<p><strong>Read the percentage carefully:</strong> <code>cloud_cover</code> is for the whole satellite scene, an area roughly 110 km square, not for your plot. A listed day can still be cloudy over the plot, "
+        "and a day left out could have been clear over it. Use the list as a shortlist to try. Days from the last few days are left out because the map imagery arrives later.</p>",
+        field_table(models["imagery_dates"], "Request fields for POST /v1/imagery-dates", {"geometry": discovery.IMAGERY_DATES_FIELD_DOCS["geometry"] + f" On this server the bounding box may be at most {config.max_side_deg():g} degree wide and tall."}),
+        post("/v1/imagery-dates", discovery.IMAGERY_DATES_EXAMPLE_REQUEST)
+        + _sample("Response 200", _json(discovery.IMAGERY_DATES_EXAMPLE_RESPONSE))
+        + _fields_table("Response fields for POST /v1/imagery-dates", IMAGERY_DATES_FIELDS),
+    )
     ref_fires = ref(
         "ref-v1-fires", "POST /v1/fires",
         "<p>NASA FIRMS active fire detections inside the polygon for the last few days. A fire is a hint, not proof of clearing, and clearing without fire is not seen. "
@@ -556,7 +579,7 @@ def render(base_url, models):
             "<p>Blocks you switch off with a <code>*_baseline: false</code> flag are left out. Blocks that are on but cannot be computed are still present with "
             "<code>available: false</code> and a <code>reason</code>. Numbers are rounded to 3 decimals. New fields can appear at any time, so ignore fields you do not know.</p>"
             + _fields_table("Response fields for POST /v1/check", CHECK_FIELDS)))
-        + ref_batch + ref_imagery + ref_report + ref_fires + ref_dist + ref_health + ref_other
+        + ref_batch + ref_imagery + ref_imagery_dates + ref_report + ref_fires + ref_dist + ref_health + ref_other
     )
 
     choosing = _section("choosing", 2, "Choosing your options", (
@@ -647,7 +670,7 @@ def render(base_url, models):
     toc_items = [
         ("summary", "Overview"), ("what-it-does", "What it does"), ("quickstart", "Quick start"), ("try-it", "Try it"),
         ("reference", "Endpoint reference"), ("ref-v1-check", "POST /v1/check"), ("response-check", "Check response"), ("ref-v1-check-batch", "POST /v1/check-batch"),
-        ("ref-v1-imagery", "POST /v1/imagery"), ("ref-v1-report", "POST /v1/report"), ("ref-v1-fires", "POST /v1/fires"), ("ref-v1-dist-alerts", "POST /v1/dist-alerts"), ("ref-health", "GET /health"),
+        ("ref-v1-imagery", "POST /v1/imagery"), ("ref-v1-imagery-dates", "POST /v1/imagery-dates"), ("ref-v1-report", "POST /v1/report"), ("ref-v1-fires", "POST /v1/fires"), ("ref-v1-dist-alerts", "POST /v1/dist-alerts"), ("ref-health", "GET /health"),
         ("choosing", "Choosing options"), ("options-explained", "Every option"), ("result-fields", "Every result field"), ("reading-results", "Reading results"), ("this-server", "Limits (live)"), ("errors", "Errors"),
         ("headers", "Headers"), ("agents", "AI agents and MCP"), ("faq", "FAQ"), ("links", "Licence and source"),
     ]

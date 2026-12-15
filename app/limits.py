@@ -65,6 +65,7 @@ limiter = RateLimiter()
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
+imagery_dates_slots = threading.BoundedSemaphore(2)  # NASA CMR lookups: never able to take the layer list's slots (found in the Ares review)
 overlay_slots = threading.BoundedSemaphore(4)  # the map layer list is cheap; it must not queue behind a long analysis (MAX_CONCURRENT can be 1)
 
 
@@ -165,6 +166,12 @@ async def rate_limit(request: Request):
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
 
 
+async def imagery_dates_rate_limit(request: Request):
+    """Same bucket as /v1/imagery, but also records the caller so the per-client in-flight cap applies to /v1/imagery-dates."""
+    _caller.set(client_ip(request))
+    await imagery_rate_limit(request)
+
+
 async def imagery_rate_limit(request: Request):
     """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs."""
     wait = imagery_limiter.check(client_ip(request))
@@ -192,7 +199,7 @@ def charge_batch(request: Request, plot_count, paid=1):
     return paid
 
 
-async def run_guarded(fn, *args, timeout=None, sem=None):
+async def run_guarded(fn, *args, timeout=None, sem=None, max_inflight=None):
     """Run blocking fn in a worker thread under the concurrency cap and a timeout.
 
     The slot is released when the thread really finishes, not when the client gives up,
@@ -201,12 +208,13 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
     sem = sem or slots
     ip = _caller.get()
     key = (ip, id(sem))
+    cap = inflight_cap() if max_inflight is None else max(1, min(max_inflight, inflight_cap()))
     if ip is not None:
         with _inflight_lock:
-            if _inflight[key] >= inflight_cap():
+            if _inflight[key] >= cap:
                 raise ApiError(
                     429, "too_many_concurrent",
-                    f"too many of your checks are running at once (at most {inflight_cap()} per client); wait for one to finish and retry",
+                    f"too many of your checks are running at once (at most {cap} per client); wait for one to finish and retry",
                     headers={"Retry-After": "5"},
                 )
             _inflight[key] += 1

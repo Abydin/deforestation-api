@@ -10,6 +10,8 @@
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="vendor/leaflet-draw/leaflet.draw.css">
 <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
+<link rel="stylesheet" href="about.css">
+<link rel="stylesheet" href="imagery.css">
 <style>
   :root { --ink:#1d2b24; --muted:#5b6b62; --line:#d7ded9; --accent:#1f6b45; --bg:#f6f8f6; --warn:#8a3b12; }
   * { box-sizing: border-box; }
@@ -17,8 +19,9 @@
   .layout { display:grid; grid-template-columns: minmax(320px, 420px) 1fr; height:100vh; position:relative; }
   .layout.side-collapsed { grid-template-columns: 0 1fr; }
   .layout.side-collapsed > aside { padding:0; overflow:hidden; border-right:0; visibility:hidden; }
-  #sidetoggle { position:absolute; top:12px; left:12px; z-index:1000; margin:0; padding:8px 12px; background:#fff; color:var(--accent); border:1px solid var(--accent); box-shadow:0 1px 4px rgba(0,0,0,.3); }
-  .layout:not(.side-collapsed) #sidetoggle { left:calc(min(420px, max(320px, 100vw)) + 12px); }
+  .maptools { position:absolute; top:12px; left:12px; z-index:1000; display:flex; gap:8px; }
+  .maptools button { margin:0; padding:8px 12px; background:#fff; color:var(--accent); border:1px solid var(--accent); box-shadow:0 1px 4px rgba(0,0,0,.3); }
+  .layout:not(.side-collapsed) .maptools { left:calc(min(420px, max(320px, 100vw)) + 12px); }
   aside { padding:18px 20px; overflow:auto; border-right:1px solid var(--line); background:#fff; }
   h1 { font-size:20px; margin:0 0 4px; }
   p.sub { margin:0 0 14px; color:var(--muted); }
@@ -70,15 +73,20 @@
   .docs-btn { display:inline-block; margin:2px 0 10px; padding:8px 14px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
   .docs-btn:hover { background:#17553a; }
   a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .docs-btn:focus-visible { outline:3px solid #0b5cad; outline-offset:2px; }
-  @media (max-width: 800px) { .layout { grid-template-columns:1fr; grid-template-rows:auto 60vh; height:auto; } .layout.side-collapsed { grid-template-columns:1fr; grid-template-rows:0 60vh; } .layout:not(.side-collapsed) #sidetoggle { left:auto; right:12px; top:auto; bottom:12px; position:fixed; } .layout.side-collapsed #sidetoggle { position:fixed; } }
+  @media (max-width: 800px) { .layout { grid-template-columns:1fr; grid-template-rows:auto 60vh; height:auto; } .layout.side-collapsed { grid-template-columns:1fr; grid-template-rows:0 60vh; } .layout:not(.side-collapsed) .maptools { left:auto; right:12px; top:auto; bottom:12px; position:fixed; } .layout.side-collapsed .maptools { position:fixed; } }
 </style>
 </head>
 <body>
 <div class="layout" id="layout">
+<div class="maptools" id="maptools">
 <button id="sidetoggle" type="button" aria-controls="sidepanel" aria-expanded="true" title="Hide or show the side panel">Side panel</button>
+<button id="abouttoggle" type="button" data-about="what" aria-haspopup="dialog" title="What this tool does, its data, limits and API">About</button>
+</div>
 <aside id="sidepanel">
-  <h1>Global deforestation check</h1>
-  <p class="sub">Anywhere between 60&deg;S and 80&deg;N. Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
+  <div class="titlebar"><h1>Global deforestation check</h1><button type="button" class="secondary" data-about="what" aria-haspopup="dialog">About</button></div>
+  <p class="sub">Checks a plot for satellite-detected tree cover loss.</p>
+  <p class="coverage"><b>Works from 60&deg;S to 80&deg;N.</b> The forest data stops there, so a plot outside that band is refused, not guessed. <button type="button" class="linkbtn" data-about="where" aria-haspopup="dialog">Why, and which places?</button></p>
+  <p class="sub">Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
   <a class="docs-btn" href="/api-docs">API docs</a>
   <p class="note"><b>Use it from code:</b> <span id="docsitem"><a href="/docs" target="_blank" rel="noopener">Interactive docs (Swagger)</a> &middot; </span><a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a> &middot; <a href="/llms.txt" target="_blank" rel="noopener">For AI agents (llms.txt)</a></p>
 
@@ -137,8 +145,114 @@
   <button id="go">Check this plot</button><button id="clear" class="secondary" type="button">Clear</button>
   <div id="status" role="status"></div>
   <div id="result"></div>
-  <details class="help" id="readresult">
-    <summary>How to read your result (a worked example)</summary>
+
+  <section class="about" aria-labelledby="about-h">
+    <h2 id="about-h">About this tool</h2>
+    <p>Global deforestation check is a free tool and API that measures satellite-detected tree cover loss inside any plot of land between 60&deg;S and 80&deg;N, between two years you choose, and compares it with other forest maps. It is made for land managers, supply-chain and compliance analysts, researchers, developers and AI agents. It reports tree cover loss, not legal deforestation. Read the <a href="/api-docs">API docs</a> to call it from code.</p>
+    <p><button type="button" data-about="what" aria-haspopup="dialog">Open the full About view</button></p>
+  </section>
+
+  <p class="note">Source code (AGPL-3.0): <a href="https://github.com/Abydin/deforestation-api" rel="noopener">github.com/Abydin/deforestation-api</a>. The API is free to call.</p>
+  <p class="note">Data: Hansen/UMD/Google/USGS/NASA Global Forest Change v1.13 (CC BY 4.0), with ESA WorldCover, EU JRC, Google DeepMind and WRI, NASA and OpenStreetMap data used for comparison and maps. <button type="button" class="linkbtn" data-about="data" aria-haspopup="dialog">Full credits and licences</button>. <button type="button" class="linkbtn" data-about="limits" aria-haspopup="dialog">Limits of the method</button>.</p>
+</aside>
+<div id="map"></div>
+</div>
+
+<dialog id="about" class="about-dialog" aria-labelledby="about-title">
+  <div class="about-shell">
+    <header class="about-head">
+      <h2 id="about-title">About this tool</h2>
+      <button type="button" id="about-close" class="secondary">Close</button>
+    </header>
+    <nav class="about-nav" aria-label="About sections">
+      <ul>
+        <li><button type="button" data-sec="what">What it does</button></li>
+        <li><button type="button" data-sec="where">Where it works</button></li>
+        <li><button type="button" data-sec="data">Data and licences</button></li>
+        <li><button type="button" data-sec="limits">Limits and what a result means</button></li>
+        <li><button type="button" data-sec="read">How to read a result</button></li>
+        <li><button type="button" data-sec="api">API and agents</button></li>
+      </ul>
+    </nav>
+    <div class="about-body" id="about-body">
+      <section class="about-sec" id="about-what" aria-labelledby="about-what-h">
+        <h3 id="about-what-h">What it does</h3>
+        <p>Global deforestation check is a free tool and API that measures satellite-detected tree cover loss inside any plot of land between 60&deg;S and 80&deg;N, between two years you choose, and compares it with other forest maps. It is made for land managers, supply-chain and compliance analysts, researchers, developers and AI agents. It reports tree cover loss, not legal deforestation. Read the <a href="/api-docs">API docs</a> to call it from code. After a check, a before and after satellite view of the plot (NASA imagery, 30 m, single days can be cloudy) is offered on the map; it needs JavaScript and is context only, the loss figures come from the Hansen data, not from these images.</p>
+        <p class="note">Source code (AGPL-3.0): <a href="https://github.com/Abydin/deforestation-api" rel="noopener">github.com/Abydin/deforestation-api</a>. The API is free to call.</p>
+      </section>
+
+      <section class="about-sec" id="about-where" aria-labelledby="about-where-h" hidden>
+        <h3 id="about-where-h">Where it works: 60&deg;S to 80&deg;N</h3>
+        <div class="where">
+          <svg class="latband" viewBox="0 0 150 256" role="img" aria-label="A strip from the North Pole at the top to the South Pole at the bottom. The part between 80 degrees north and 60 degrees south is covered; the Arctic above it and Antarctica below it are not.">
+            <defs><pattern id="nodata" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#eef1ee"/><line x1="0" y1="0" x2="0" y2="6" stroke="#c9d1cb" stroke-width="2"/></pattern></defs>
+            <rect x="2" y="2" width="44" height="252" fill="url(#nodata)" stroke="#9aa89f"/>
+            <rect x="2" y="16" width="44" height="196" fill="#1f6b45" fill-opacity=".85"/>
+            <text x="54" y="10">90&deg;N, no data</text>
+            <text x="54" y="29" class="em">80&deg;N</text>
+            <text x="54" y="60" class="in">covered</text>
+            <text x="54" y="131">0&deg; equator</text>
+            <text x="54" y="209" class="em">60&deg;S</text>
+            <text x="54" y="227">Antarctica, no data</text>
+            <text x="54" y="252">90&deg;S</text>
+          </svg>
+          <div class="where-text">
+            <p class="lead">A plot has to sit between <b>60&deg;S and 80&deg;N</b> (and longitude -180 to 180). Anything outside is refused.</p>
+            <h4>Why the limit exists</h4>
+            <ul>
+              <li>The tree cover and loss numbers come from the Hansen Global Forest Change tiles (UMD, Google, USGS, NASA). Those tiles cover the land from <b>80&deg;N to 60&deg;S</b> and nothing beyond.</li>
+              <li>The EU JRC 2020 forest map used for the comparison has the same extent, 80&deg;N to 60&deg;S.</li>
+              <li>Beyond those latitudes there is no data to read, so the tool has nothing to measure. It does not mean there is no loss there.</li>
+            </ul>
+            <h4>If your plot is outside</h4>
+            <ul>
+              <li>The check is refused with HTTP 422 and the error code <code>out_of_coverage</code>: "coordinates must be lon -180..180, lat -60..80 (Hansen coverage)". No numbers are calculated and no partial answer is given.</li>
+              <li>The whole outline is tested. A plot that sticks out past 80&deg;N or 60&deg;S by even a little is refused as a whole. Trim it to stay inside, or split it.</li>
+              <li>Often it means latitude and longitude are swapped. GeoJSON is longitude first, then latitude.</li>
+              <li>In an uploaded file, a row outside the band fails on its own and the other rows are still checked.</li>
+            </ul>
+            <h4>Which places this affects</h4>
+            <ul>
+              <li><b>South of 60&deg;S:</b> Antarctica, including the South Shetland and South Orkney islands.</li>
+              <li><b>North of 80&deg;N:</b> the Arctic Ocean and the far north of Greenland, Ellesmere Island (Canada), Svalbard and Franz Josef Land (Russia).</li>
+              <li>Almost no trees grow in these places, so the limit rarely matters for a forest question. Everything from Tierra del Fuego (about 55&deg;S) to northern Russia and Canada is inside.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="about-sec" id="about-data" aria-labelledby="about-data-h" hidden>
+        <h3 id="about-data-h">Data and licences</h3>
+        <ul class="credits">
+        <li>Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0).</li>
+        <li>Natural forest check: This dataset is produced by Google. Neumann, M., et al. (2025), Natural forests of the world, Scientific Data 12, 1715, doi:10.1038/s41597-025-06097-z (Google DeepMind and WRI); licence terms unresolved, see DATA-LICENCES.md.</li>
+        <li>Forest type by year (BETA): This dataset is produced by Google. Neumann, M., et al. (2026), Scientific Data 13, 1434, doi:10.1038/s41597-026-08299-5, Forest Typology (ForTy) v2 beta; licence UNVERIFIED at source, see DATA-LICENCES.md.</li>
+        <li>EUDR reference map: Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0 per JRC copyright.txt, not independently verified.</li>
+        <li>Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0).</li>
+        <li>Alerts: "RADD alerts", WUR, and "Integrated Deforestation Alerts" (UMD/GLAD and WUR), accessed through Global Nature Watch / Global Forest Watch (CC BY 4.0; Reiche et al. 2021, doi:10.1088/1748-9326/abd0a8).</li>
+        <li>Fires: NASA FIRMS.</li>
+        <li>Last-resort alerts: NASA OPERA DIST-ALERT (HLS).</li>
+        <li><span id="osmcredit">Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only.</span></li>
+        <li>Satellite imagery: NASA Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); NASA is acknowledged as the source and does not endorse this site.</li>
+        <li>Map overlays of tree cover loss (Hansen/UMD/Google/USGS/NASA) and forest alerts (UMD/GLAD, WUR) are loaded from Global Forest Watch tiles (CC BY 4.0).</li>
+        <li>Explore further: <a href="https://horizon.globalnaturewatch.org/" target="_blank" rel="noopener">Global Nature Watch Horizon</a> (WRI, formerly Global Forest Watch; AI summaries in preview, verify against the data).</li>
+        </ul>
+      </section>
+
+      <section class="about-sec" id="about-limits" aria-labelledby="about-limits-h" hidden>
+        <h3 id="about-limits-h">Limits and what a result means</h3>
+        <div class="box warn"><h4>Tree cover loss is not legal deforestation</h4><p>This measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for formal due diligence such as EUDR.</p></div>
+        <ul>
+          <li>Dry savanna, tree crops and agroforestry are weak spots anywhere in the world, so check known plots first.</li>
+          <li>Fires and forest alerts are hints, not proof. Alerts cover the tropics only; the DIST-ALERT status mapping (last-resort source) is unverified.</li>
+          <li>Before and after satellite images (NASA, 30 m) are context only. Single days can be cloudy, 30 m cannot show small clearings, and the loss figures come from the Hansen data, not from these images. The cloud percentage shown for suggested days is for the whole satellite scene (roughly 110 km square), not for your plot.</li>
+          <li>The tree cover loss map layer is not filtered by canopy, so it can show more than the numbers count.</li>
+        </ul>
+      </section>
+
+      <section class="about-sec" id="about-read" aria-labelledby="about-read-h" hidden>
+        <h3 id="about-read-h">How to read a result</h3>
+        <div id="readresult">
     <p><b>Example from a real check, run on 2026-12-14</b>: a 122 ha plot in Rondonia, Brazil (lon -62.80 to -62.79, lat -10.21 to -10.20), from 2020 to 2025, canopy 30, WorldCover comparison on. Your plot will give different numbers.</p>
     <ul>
       <li><b>Plot area 121.961 ha</b>: the size of the polygon, not of the forest.</li>
@@ -148,19 +262,24 @@
       <li><b>Datasets disagree: no</b>: WorldCover counts 32.2 ha of tree cover against Hansen's 25.6 ha. They differ by about 20 percent, under the warning rule (more than half of the larger figure and more than 1 ha). That does not make either map right; a "yes" means look at the plot before trusting the numbers.</li>
       <li><b>Recent activity</b> (alerts and fires) is a hint, not proof, and "not available" means unknown, not clean. <b>Before and after imagery</b> is context: single days can be cloudy and 30 m cannot show small clearings.</li>
     </ul>
-  </details>
+  </div>
+      </section>
 
-  <section class="about" aria-labelledby="about-h">
-    <h2 id="about-h">About this tool</h2>
-    <p>Global deforestation check is a free tool and API that measures satellite-detected tree cover loss inside any plot of land between 60&deg;S and 80&deg;N, between two years you choose, and compares it with other forest maps. It is made for land managers, supply-chain and compliance analysts, researchers, developers and AI agents. It reports tree cover loss, not legal deforestation. Read the <a href="/api-docs">API docs</a> to call it from code. After a check, a before and after satellite view of the plot (NASA imagery, 30 m, single days can be cloudy) is offered on the map; it needs JavaScript and is context only, the loss figures come from the Hansen data, not from these images.</p>
-  </section>
-
-  <p class="note">Source code (AGPL-3.0): <a href="https://github.com/Abydin/deforestation-api" rel="noopener">github.com/Abydin/deforestation-api</a>. The API is free to call.</p>
-  <p class="note">Method: this measures UMD/Hansen tree cover loss, not legal deforestation. Plantation harvest and fire count as loss, and tree cover gain is ignored. It is not enough on its own for formal due diligence such as EUDR. Dry savanna, tree crops and agroforestry are weak spots anywhere in the world, so check known plots first. Fires and forest alerts are hints, not proof. Alerts cover the tropics only; the DIST-ALERT status mapping (last-resort source) is unverified.</p>
-  <p class="note">Data: Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13 (CC BY 4.0). Natural forest check: This dataset is produced by Google. Neumann, M., et al. (2025), Natural forests of the world, Scientific Data 12, 1715, doi:10.1038/s41597-025-06097-z (Google DeepMind and WRI); licence terms unresolved, see DATA-LICENCES.md. Forest type by year (BETA): This dataset is produced by Google. Neumann, M., et al. (2026), Scientific Data 13, 1434, doi:10.1038/s41597-026-08299-5, Forest Typology (ForTy) v2 beta; licence UNVERIFIED at source, see DATA-LICENCES.md. EUDR reference map: Bourgoin et al. (2026), Global map of forest cover 2020, version 4, European Commission JRC, doi:10.2905/JRC.3KATEH8, CC BY 4.0 per JRC copyright.txt, not independently verified. Baseline: ESA WorldCover 2020 v100 &copy; ESA WorldCover project / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium (CC BY 4.0). Alerts: "RADD alerts", WUR, and "Integrated Deforestation Alerts" (UMD/GLAD and WUR), accessed through Global Nature Watch / Global Forest Watch (CC BY 4.0; Reiche et al. 2021, doi:10.1088/1748-9326/abd0a8). Fires: NASA FIRMS. Last-resort alerts: NASA OPERA DIST-ALERT (HLS). <span id="osmcredit">Basemap: &copy; OpenStreetMap contributors (ODbL), tiles by the OpenStreetMap Foundation, light use only.</span> Satellite imagery: NASA Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS); NASA is acknowledged as the source and does not endorse this site. Map overlays of tree cover loss (Hansen/UMD/Google/USGS/NASA) and forest alerts (UMD/GLAD, WUR) are loaded from Global Forest Watch tiles (CC BY 4.0). Explore further: <a href="https://horizon.globalnaturewatch.org/" target="_blank" rel="noopener">Global Nature Watch Horizon</a> (WRI, formerly Global Forest Watch; AI summaries in preview, verify against the data).</p>
-</aside>
-<div id="map"></div>
-</div>
+      <section class="about-sec" id="about-api" aria-labelledby="about-api-h" hidden>
+        <h3 id="about-api-h">API and agents</h3>
+        <p>Everything the page does is available as a free JSON API with no key. People, developers and AI agents can use it.</p>
+        <p><a class="docs-btn" href="/api-docs">API docs</a></p>
+        <ul>
+          <li><a href="/api-docs">API docs</a>: every endpoint, field, example and error.</li>
+          <li data-docs-only><a href="/docs" target="_blank" rel="noopener">Interactive docs (Swagger)</a></li>
+          <li><a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a>: the machine-readable schema.</li>
+          <li><a href="/llms.txt" target="_blank" rel="noopener">For AI agents (llms.txt)</a>: a plain-text description for language models.</li>
+        </ul>
+        <p class="note">Source code (AGPL-3.0): <a href="https://github.com/Abydin/deforestation-api" rel="noopener">github.com/Abydin/deforestation-api</a>.</p>
+      </section>
+    </div>
+  </div>
+</dialog>
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="vendor/leaflet-draw/leaflet.draw.js"></script>
@@ -169,6 +288,7 @@
 <script src="overlays.js"></script>
 <script src="imagery.js"></script>
 <script src="batch.js"></script>
+<script src="about.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

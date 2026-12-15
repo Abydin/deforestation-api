@@ -97,7 +97,7 @@ def test_web_page_explains_every_option_without_javascript():
 
 def test_worked_example_on_the_page_is_real_and_adds_up():
     page = client.get("/").text
-    block = page.split('id="readresult"')[1].split("</details>")[0]
+    block = page.split('id="readresult"')[1].split("</section>")[0]
     assert "Example from a real check, run on 2026-12-14" in block and "Your plot will give different numbers" in block
     for number in ("121.961", "25.993", "25.612", "6.174", "5.793", "32.2", "24.1 percent"):
         assert number in block, number

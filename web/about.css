@@ -1,0 +1,65 @@
+/* The About view (a modal <dialog>), the map tools and the small helpers around them. Kept in its own file so index.html stays readable. */
+.titlebar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 4px; }
+.titlebar h1 { margin:0; }
+.titlebar button { margin:0; padding:5px 12px; flex:none; }
+p.coverage { margin:0 0 8px; padding:8px 10px; border-left:3px solid var(--accent); background:var(--bg); border-radius:0 6px 6px 0; font-size:13.5px; line-height:1.5; }
+button.linkbtn { display:inline; margin:0; padding:0; border:0; background:none; color:var(--accent); font:inherit; font-weight:600; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+button.linkbtn:hover { color:#17553a; }
+button.linkbtn:focus-visible { outline:3px solid #0b5cad; outline-offset:2px; border-radius:2px; }
+/* the map tools (side panel, About) sit in the top-left corner; push Leaflet's own top-left controls below them */
+.leaflet-top.leaflet-left { margin-top:50px; }
+
+html.about-open-lock { overflow:hidden; }
+.about-dialog { padding:0; border:0; border-radius:12px; width:min(1020px, calc(100vw - 32px)); height:min(760px, calc(100vh - 32px)); max-width:none; max-height:none; color:var(--ink); background:#fff; box-shadow:0 18px 60px rgba(0,0,0,.35); overflow:hidden; }
+.about-dialog:not([open]) { display:none; }
+.about-dialog::backdrop { background:rgba(20,32,26,.55); }
+.about-shell { display:grid; grid-template-columns:230px 1fr; grid-template-rows:auto 1fr; grid-template-areas:"head head" "nav body"; height:100%; }
+.about-head { grid-area:head; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line); }
+.about-head h2 { margin:0; font-size:18px; }
+.about-head button { margin:0; padding:6px 14px; }
+.about-nav { grid-area:nav; min-width:0; border-right:1px solid var(--line); background:var(--bg); padding:12px 10px; overflow:auto; }
+.about-nav ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; }
+.about-nav button { display:block; width:100%; margin:0; padding:10px 12px; text-align:left; background:transparent; color:var(--ink); border:0; border-left:3px solid transparent; border-radius:0 6px 6px 0; font-weight:500; line-height:1.3; }
+.about-nav button:hover { background:#e8efea; }
+.about-nav button[aria-current="true"] { background:#fff; color:var(--accent); border-left-color:var(--accent); font-weight:700; box-shadow:0 0 0 1px var(--line); }
+.about-body { grid-area:body; min-width:0; overflow:auto; padding:22px 28px 32px; scroll-behavior:auto; }
+.about-sec { max-width:70ch; }
+.about-sec[hidden] { display:none; }
+.about-body h3 { font-size:22px; line-height:1.25; margin:0 0 12px; }
+.about-body h4 { font-size:15px; margin:18px 0 6px; }
+.about-body p, .about-body li { font-size:15px; line-height:1.6; }
+.about-body p { margin:0 0 12px; }
+.about-body ul { margin:0 0 12px; padding-left:20px; }
+.about-body li { margin:0 0 6px; }
+.about-body .lead { font-size:16.5px; line-height:1.5; font-weight:500; }
+.about-body .box { margin:0 0 14px; }
+.about-body .box h4 { margin:0 0 4px; font-size:14px; }
+.about-body .box.warn h4 { color:var(--warn); }
+.about-body .box p { margin:0; }
+.about-body .note { font-size:13px; color:var(--muted); }
+.about-body .credits li { font-size:13.5px; color:#34443b; }
+#readresult li { font-size:14.5px; }
+.where { display:grid; grid-template-columns:150px 1fr; gap:24px; align-items:start; max-width:none; }
+.latband { width:150px; height:auto; position:sticky; top:0; }
+.latband text { font:10px system-ui,sans-serif; fill:#5b6b62; }
+.latband text.em { fill:#1d2b24; font-weight:700; }
+.latband text.in { fill:#1f6b45; font-weight:700; }
+.about-dialog a:focus-visible, .about-dialog button:focus-visible { outline:3px solid #0b5cad; outline-offset:2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .about-dialog[open] { animation:about-in .14s ease-out; }
+  @keyframes about-in { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+}
+@media (max-width: 800px) {
+  .about-dialog { width:100vw; height:100vh; height:100dvh; max-width:100vw; max-height:100dvh; border-radius:0; }
+  .about-shell { grid-template-columns:minmax(0, 1fr); grid-template-rows:auto auto minmax(0, 1fr); grid-template-areas:"head" "nav" "body"; }
+  .about-head { padding:10px 14px; }
+  .about-nav { border-right:0; border-bottom:1px solid var(--line); padding:8px 10px; }
+  .about-nav ul { flex-direction:row; overflow-x:auto; gap:6px; padding-bottom:2px; -webkit-overflow-scrolling:touch; }
+  .about-nav li { flex:none; }
+  .about-nav button { width:auto; white-space:nowrap; min-height:40px; padding:8px 14px; border:1px solid var(--line); border-radius:20px; background:#fff; }
+  .about-nav button[aria-current="true"] { background:var(--accent); color:#fff; border-color:var(--accent); box-shadow:none; }
+  .about-body { padding:16px 16px 28px; }
+  .where { grid-template-columns:1fr; gap:12px; }
+  .latband { position:static; width:130px; }
+  .maptools button { min-height:40px; }
+}

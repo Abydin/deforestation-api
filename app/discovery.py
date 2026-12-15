@@ -6,7 +6,7 @@ so the documents cannot drift from the code.
 """
 from pydantic import BaseModel, Field
 
-from . import batch, config, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, worldcover
+from . import batch, cloudcover, config, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, worldcover
 from .errors import ERROR_CODES
 
 REPO_NOTE = "Open source, AGPL-3.0 licence: https://github.com/Abydin/deforestation-api"
@@ -89,6 +89,26 @@ IMAGERY_FIELD_DOCS = {
     "from_year": "The year of the BEFORE image (2000 or later, and not after to_year). Use the year your question starts from; the suggested date and tile links are for that year.",
     "to_year": "The year of the AFTER image. Leave it at the latest year to compare with the newest imagery; the newest year may not have a clear dry-season image yet.",
 }
+
+IMAGERY_DATES_EXAMPLE_REQUEST = {"geometry": EXAMPLE_POLYGON, "date": "2025-08-01", "window_days": 30, "max_cloud": 30, "limit": 8}
+
+IMAGERY_DATES_FIELD_DOCS = {
+    "geometry": "The plot, as a GeoJSON Polygon or MultiPolygon in longitude, latitude order (EPSG:4326). Only its bounding box is sent to NASA, to find the satellite scenes that touch it.",
+    "date": f"The day to look around, YYYY-MM-DD, {cloudcover.FIRST_DATE.isoformat()} or later (NASA HLS starts then). Usually the date the map is showing or the suggested dry-season date.",
+    "window_days": f"How many days either side of date to search, 1 to {cloudcover.MAX_WINDOW_DAYS}. Default {cloudcover.DEFAULT_WINDOW_DAYS}.",
+    "max_cloud": f"Highest scene cloud cover to accept, in percent, 0 to 100. Default {cloudcover.DEFAULT_MAX_CLOUD}. It is the cloud percentage of the whole satellite scene (roughly 110 km square), not of the plot.",
+    "limit": f"Most days to return, 1 to {cloudcover.MAX_RESULTS}. Default {cloudcover.DEFAULT_RESULTS}. The nearest days to `date` come first.",
+}
+
+IMAGERY_DATES_DESCRIPTION = f"""
+Nearest days with a less cloudy NASA HLS satellite scene (Sentinel-2 `S30` and Landsat 8 and 9 `L30`, 30 m) over a polygon, around a date you send. It asks NASA's public
+CMR granule search (no key needed) for scenes whose `cloud_cover` is at or below `max_cloud` and returns one row per day and sensor: `date`, `cloud_cover`, the sensor,
+`layer_id` (`gibs_hls_s30` or `gibs_hls_l30`, the same ids as `imagery.layers`, so a client knows which tile layer carries that day) and `days_from_centre`.
+It reads no image. `cloud_cover` is a percentage for the whole scene (an area roughly 110 km square), NOT for your plot: a listed day can still be cloudy over the plot,
+and a day left out could have been clear over it, so treat the list as a shortlist to try. Days newer than about {cloudcover.imagery.LATENCY_DAYS} days ago are left out because
+the map imagery arrives later. It shares the `/v1/imagery` rate-limit bucket, runs in the light overlay slots (it never waits behind a check), and returns
+`upstream_unavailable` (502) when NASA CMR does not answer within {cloudcover.TIMEOUT_S} seconds. Imagery is context, not evidence of deforestation.
+""".strip()
 
 IMAGERY_DESCRIPTION = """
 Just the `imagery` block that `/v1/check` returns, for a polygon you send: for `from_year` and `to_year` a NASA GIBS layer, a tile URL template with a `{date}`
@@ -192,6 +212,18 @@ IMAGERY_RESPONSES = {
     **ERROR_RESPONSES,
 }
 
+IMAGERY_DATES_EXAMPLE_RESPONSE = {
+    "provider": cloudcover.SOURCE, "centre_date": "2025-08-01", "window_days": 30, "max_cloud": 30, "bbox": [-62.8, -10.2, -62.79, -10.19],
+    "searched_from": "2025-07-02", "searched_to": "2025-08-31",
+    "dates": [{"date": "2025-07-30", "cloud_cover": 0, "layer_id": "gibs_hls_s30", "sensor": "Sentinel-2", "days_from_centre": -2}],
+    "scenes_matching": 21, "truncated": False, "note": cloudcover.NOTE,
+}
+IMAGERY_DATES_RESPONSES = {
+    200: {"description": "Nearest days with a scene at or below `max_cloud`, nearest first. `dates` can be empty.",
+          "content": {"application/json": {"example": IMAGERY_DATES_EXAMPLE_RESPONSE}}},
+    **ERROR_RESPONSES,
+}
+
 CHECK_RESPONSES = {
     200: {"description": "The check result. Fields listed in the description; `summary` is the quotable text. `sub_pixel_plot` is present and true only when the plot is smaller than one 30 m pixel: its forest and loss status then come from the pixel(s) it touches while `area_ha` is the plot's own area.",
           "content": {"application/json": {"example": _EXAMPLE_200}}},
@@ -240,6 +272,7 @@ def render_llms_txt(base_url, docs=True):
 
 - [POST {base_url}/v1/check]({base_url}/v1/check): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}, "min_canopy": 30}}. Returns `summary`, `loss_ha_between`, `loss_ha_by_year`, `forest_ha_at_from_year`, `worldcover2020`, `jrc_gfc2020`, `natural_forest_2020`, `forest_typology`, `datasets_disagree`, `disagreement_note`, `recent_activity`, `imagery`, `method`.
 - [POST {base_url}/v1/imagery]({base_url}/v1/imagery): body {{"geometry": GeoJSON Polygon or MultiPolygon, "from_year": 2020, "to_year": {latest}}}. Returns only the `imagery` block of /v1/check (NASA GIBS layers, tile URL templates, dry-season dates, `years`, `layers`), with no tree cover reads, so it is fast. For people building a map; imagery is context, not evidence.
+- [POST {base_url}/v1/imagery-dates]({base_url}/v1/imagery-dates): body {{"geometry": GeoJSON Polygon or MultiPolygon, "date": "2025-08-01", "window_days": 30, "max_cloud": 30, "limit": 8}}. Returns the nearest days with a less cloudy NASA HLS scene over the plot (`dates`: date, cloud_cover, sensor, layer_id), from NASA CMR scene metadata, no image read. `cloud_cover` is for the whole scene (roughly 110 km square), not the plot: a shortlist to try, not a guarantee. For people building a map.
 - [POST {base_url}/v1/check-batch]({base_url}/v1/check-batch): up to {batch.MAX_PLOTS} plots at once. Body {{"csv": "id,lat,lon,radius_m\\nfarm-a,-10.195,-62.795,150", "from_year": 2020, "to_year": {latest}}} or {{"geojson": FeatureCollection of Polygon, MultiPolygon or Point features}}. Points become a circle of radius_m metres (default {batch.DEFAULT_RADIUS_M:g}). Returns one row per plot (`ok` with the full `result`, or `error`) and a combined `summary`: plots_checked, plots_with_loss, plots_datasets_disagree, total_loss_ha. One bad plot does not fail the batch. Counts as one request per plot toward the rate limit (never more than the whole per-minute limit).
 - [POST {base_url}/v1/report]({base_url}/v1/report): a downloadable report. Same body as /v1/check (`geometry`) or /v1/check-batch (`geojson` or `csv`), plus `format`: "json" (default, a versioned document with plot geometry, years, results, the dataset-disagreement warning, recent activity with sources and freshest dates, data versions, licences and attributions, method, caveats, generated timestamp and an EUDR note) or "html" (a printable page, no external resources; Print then Save as PDF). The server computes the numbers itself.
 - [POST {base_url}/v1/fires]({base_url}/v1/fires): active fire detections, last 1 to {nasa.FIRMS_MAX_DAYS} days. Needs a server FIRMS key.

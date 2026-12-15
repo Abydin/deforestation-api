@@ -1,0 +1,17 @@
+/* Less cloudy day suggestions (single before and after view and the Compare panes) and the layer control of a Compare pane. */
+.cloudbox { margin:8px 0 12px; }
+.cloudbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.cloudbar button { margin:0; padding:6px 10px; font-size:13px; }
+.cloudbar select { width:auto; padding:5px 6px; font-size:13px; }
+.cloudsay { margin:6px 0 4px; min-height:0; }
+.cloudsay:empty { display:none; }
+.clouddays { display:flex; flex-wrap:wrap; gap:6px; }
+.cloudday { margin:0; padding:5px 9px; font-size:12.5px; font-weight:600; background:#fff; line-height:1.25; }
+.cloudday:hover { background:#eaf3ee; }
+.cloudbox.compact { margin:0 8px 6px; }
+.cloudbox.compact .cloudbar button, .cloudbox.compact .cloudbar select { padding:3px 7px; font-size:12px; }
+.cloudbox.compact .cloudsay { font-size:11.5px; line-height:1.3; margin:4px 0; }
+.cloudbox.compact .clouddays { max-height:74px; overflow:auto; }
+.cloudbox.compact .cloudday { padding:3px 7px; font-size:11.5px; }
+.cmp-map .leaflet-control-layers { font-size:12.5px; }
+.cmp-map .leaflet-control-attribution { font-size:10px; }
