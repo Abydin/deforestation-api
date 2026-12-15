@@ -188,7 +188,7 @@ function cloudPanel(opts) {
       if (t !== token) return;
       const rows = Imagery.usableCloudDays(opts.im, res.dates);
       if (!rows.length) { say.textContent = Imagery.noCloudDaysText(res); return; }
-      say.textContent = (opts.compact ? '' : 'Nearest first. ') + Imagery.CLOUD_NOTE;
+      say.textContent = (res.truncated ? Imagery.TRUNCATED_NOTE + ' ' : (opts.compact ? '' : 'Nearest first. ')) + Imagery.CLOUD_NOTE;
       rows.forEach((row) => {
         const b = el('button', Imagery.cloudDayText(row), 'secondary cloudday'); b.type = 'button';
         b.title = `${Imagery.offsetText(row.days_from_centre)} of ${res.centre_date}. Load this day.`;

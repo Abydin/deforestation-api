@@ -157,6 +157,7 @@
   }
 
   /* ---- less cloudy days (POST /v1/imagery-dates, NASA CMR scene metadata) ---- */
+  var TRUNCATED_NOTE = 'More scenes matched than NASA returned in one search, so this list is partial and closer days may be missing. Try a shorter window (a different date) or a lower cloud limit.';
   var CLOUD_NOTE = 'Cloud percentage is for the whole satellite scene (roughly 110 km square), not for your plot: a listed day can still be cloudy over it. Source: NASA CMR.';
 
   /* A period object (same shape as imagery.before) for a date on a given layer id, so a day found on the Landsat layer loads from the Landsat tiles
@@ -196,6 +197,6 @@
   var api = {
     clampPanes: clampPanes, spreadYears: spreadYears, gridColumns: gridColumns, safeDate: safeDate, paneLabel: paneLabel, needsSync: needsSync, makeLimiter: makeLimiter,
     yearList: yearList, periodForYear: periodForYear, yearAt: yearAt, indexOfYear: indexOfYear, yearValueText: yearValueText, noTileText: noTileText, candidateDates: candidateDates, tileForLatLon: tileForLatLon, fillTemplate: fillTemplate, hasData: hasData, clipRects: clipRects, unavailableText: unavailableText,
-    periodForLayerId: periodForLayerId, offsetText: offsetText, cloudDayText: cloudDayText, usableCloudDays: usableCloudDays, noCloudDaysText: noCloudDaysText, CLOUD_NOTE: CLOUD_NOTE };
+    periodForLayerId: periodForLayerId, offsetText: offsetText, cloudDayText: cloudDayText, usableCloudDays: usableCloudDays, noCloudDaysText: noCloudDaysText, CLOUD_NOTE: CLOUD_NOTE, TRUNCATED_NOTE: TRUNCATED_NOTE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Imagery = api;
 })(typeof window !== 'undefined' ? window : this);

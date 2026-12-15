@@ -136,3 +136,13 @@ def test_cloud_day_helpers_in_node():
     assert out["off"] == ["2 days before", "1 day after", "same day", "1 day before"]
     assert out["text"] == "2025-08-05 · 0% cloud · Landsat 8 and 9"
     assert "at or below 10% cloud within 45 days of 2025-08-01" in out["none"] and "whole satellite scene" in out["note"] and "not for your plot" in out["note"]
+
+
+def test_a_truncated_cloud_search_is_flagged_not_shown_as_nearest_first():
+    """Codex review finding: the server sets `truncated` when NASA matched more scenes than one page; the page must say the list is partial."""
+    js = read("app.js")
+    img = read("imagery.js")
+    assert "res.truncated" in js and "Imagery.TRUNCATED_NOTE" in js
+    assert "var TRUNCATED_NOTE" in img and "partial" in img and "TRUNCATED_NOTE: TRUNCATED_NOTE" in img
+    # the 'Nearest first.' claim is only used when the search was complete
+    assert js.index("res.truncated") < js.index("'Nearest first. '")
