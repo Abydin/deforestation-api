@@ -35,4 +35,12 @@ services:
         value: "true"
       - key: PUBLIC_ALLOW_FOREST_TYPOLOGY
         value: "true"
+      # The free plan kills the process above 512 MB (Render event "Ran out of memory", 2026-12-15, four times in one morning, each a 502).
+      # Measured locally with every layer on: one 0.25 degree plot peaks near 590 MB, two at once near 700 MB, one 0.12 degree plot near
+      # 300 MB. So cap the plot side at 0.12 degrees (about 13 km) and run one analysis at a time; extra requests get 503 server_busy.
+      # Raise both when the service moves to a plan with more memory.
+      - key: MAX_SIDE_DEG
+        value: "0.12"
+      - key: MAX_CONCURRENT
+        value: "1"
       # Optional keys: add them in the Render dashboard as secrets, never in this file.

@@ -255,3 +255,14 @@ def test_dockerfile_starts_exactly_one_worker():
     text = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Dockerfile")).read()
     cmd = [l for l in text.splitlines() if l.startswith("CMD")]
     assert len(cmd) == 1 and "--workers" not in cmd[0] and "gunicorn" not in cmd[0]
+
+
+def test_map_layer_list_is_served_while_the_only_analysis_slot_is_busy(monkeypatch):
+    """With MAX_CONCURRENT=1 (the Render free plan) a running analysis must not make the page lose its map layers."""
+    monkeypatch.setattr(limits, "slots", threading.BoundedSemaphore(1))
+    assert limits.slots.acquire(blocking=False)  # an analysis holds the only slot
+    try:
+        r = client.get("/v1/overlays")
+        assert r.status_code == 200, r.text
+    finally:
+        limits.slots.release()

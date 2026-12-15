@@ -14,7 +14,11 @@
   :root { --ink:#1d2b24; --muted:#5b6b62; --line:#d7ded9; --accent:#1f6b45; --bg:#f6f8f6; --warn:#8a3b12; }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; color:var(--ink); background:var(--bg); }
-  .layout { display:grid; grid-template-columns: minmax(320px, 420px) 1fr; height:100vh; }
+  .layout { display:grid; grid-template-columns: minmax(320px, 420px) 1fr; height:100vh; position:relative; }
+  .layout.side-collapsed { grid-template-columns: 0 1fr; }
+  .layout.side-collapsed > aside { padding:0; overflow:hidden; border-right:0; visibility:hidden; }
+  #sidetoggle { position:absolute; top:12px; left:12px; z-index:1000; margin:0; padding:8px 12px; background:#fff; color:var(--accent); border:1px solid var(--accent); box-shadow:0 1px 4px rgba(0,0,0,.3); }
+  .layout:not(.side-collapsed) #sidetoggle { left:calc(min(420px, max(320px, 100vw)) + 12px); }
   aside { padding:18px 20px; overflow:auto; border-right:1px solid var(--line); background:#fff; }
   h1 { font-size:20px; margin:0 0 4px; }
   p.sub { margin:0 0 14px; color:var(--muted); }
@@ -66,12 +70,13 @@
   .docs-btn { display:inline-block; margin:2px 0 10px; padding:8px 14px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
   .docs-btn:hover { background:#17553a; }
   a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .docs-btn:focus-visible { outline:3px solid #0b5cad; outline-offset:2px; }
-  @media (max-width: 800px) { .layout { grid-template-columns:1fr; grid-template-rows:auto 60vh; height:auto; } }
+  @media (max-width: 800px) { .layout { grid-template-columns:1fr; grid-template-rows:auto 60vh; height:auto; } .layout.side-collapsed { grid-template-columns:1fr; grid-template-rows:0 60vh; } .layout:not(.side-collapsed) #sidetoggle { left:auto; right:12px; top:auto; bottom:12px; position:fixed; } .layout.side-collapsed #sidetoggle { position:fixed; } }
 </style>
 </head>
 <body>
-<div class="layout">
-<aside>
+<div class="layout" id="layout">
+<button id="sidetoggle" type="button" aria-controls="sidepanel" aria-expanded="true" title="Hide or show the side panel">Side panel</button>
+<aside id="sidepanel">
   <h1>Global deforestation check</h1>
   <p class="sub">Anywhere between 60&deg;S and 80&deg;N. Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
   <a class="docs-btn" href="/api-docs">API docs</a>

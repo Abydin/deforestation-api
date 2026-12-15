@@ -772,3 +772,25 @@ $('go').onclick = async () => {
   } catch (e) { status(e instanceof TypeError ? 'Could not reach the server. Check your connection and try again.' : e.message, true); }
   finally { $('go').disabled = false; }
 };
+
+
+// Collapsible side panel: hide it to give the map the full width, remembered between visits.
+(function () {
+  const layout = document.getElementById('layout');
+  const btn = document.getElementById('sidetoggle');
+  if (!layout || !btn) return;
+  const KEY = 'sidepanel-collapsed';
+  function apply(collapsed) {
+    layout.classList.toggle('side-collapsed', collapsed);
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    setTimeout(() => map.invalidateSize(), 50);
+  }
+  let saved = false;
+  try { saved = localStorage.getItem(KEY) === '1'; } catch (e) { saved = false; }
+  apply(saved);
+  btn.addEventListener('click', () => {
+    const next = !layout.classList.contains('side-collapsed');
+    apply(next);
+    try { localStorage.setItem(KEY, next ? '1' : '0'); } catch (e) { /* storage blocked: still works for this visit */ }
+  });
+})();
