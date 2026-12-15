@@ -128,6 +128,7 @@ All `POST` endpoints take a GeoJSON `Polygon` or `MultiPolygon` in lon/lat.
 | `POST /v1/check-batch` | Many plots in one call (GeoJSON FeatureCollection or CSV of points). Up to 50 plots, 10 on the public instance. |
 | `POST /v1/report` | A printable HTML or JSON report for one plot or a batch. |
 | `POST /v1/imagery` | Just the satellite imagery suggestion for one polygon (NASA GIBS layers, tile URL templates, dry-season dates, `years`), the same block `/v1/check` returns as `imagery`. No tree cover reads, so it is fast; it still counts against the rate limit. The web page uses it for each plot of an uploaded batch. |
+| `POST /v1/imagery-dates` | The nearest days with a less cloudy NASA HLS scene (Sentinel-2 and Landsat 8 and 9, 30 m) over one polygon, around a `date` (`window_days` 1 to 90, `max_cloud` 0 to 100, `limit` up to 20). Source: NASA CMR granule search (`HLSS30` and `HLSL30` v2.0, `cloud_cover` attribute, public, no key). Metadata only, no image is read. The cloud percentage is for the whole scene (roughly 110 km square), not for the plot, so treat the list as a shortlist. Same rate-limit bucket as `/v1/imagery`; runs in the light overlay slots; 502 `upstream_unavailable` if NASA does not answer in 10 seconds. The page uses it for its "Find less cloudy days" buttons. |
 | `POST /v1/fires` | NASA FIRMS active fires inside a polygon, last 1 to 5 days. Needs a server-side key. |
 | `POST /v1/dist-alerts` | NASA OPERA DIST-ALERT. **Unverified** against live data, needs an Earthdata login. |
 | `GET /v1/overlays` | Tile URLs, dataset versions and credit text the website uses. |
@@ -314,7 +315,7 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 | `BASEMAP_ATTRIBUTION` | empty | Credit text for that provider, shown on the map. The map writes it into the page as HTML, so the server cuts it down first: plain text and `<a href="https://...">` links only (http or https; every other tag, every attribute but `href`, script and style content are dropped, and `rel="noopener noreferrer"` is set on each link). The built-in OpenFreeMap and OpenStreetMap credits keep their links |
 | `CORS_ORIGINS` | none in public mode, `*` otherwise | Comma separated allowed origins |
 | `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per plot (capped at this limit) |
-| `IMAGERY_RATE_LIMIT_PER_MIN` | 60 public, 180 otherwise | Requests per minute per IP for `POST /v1/imagery` only. Its own bucket, so a full batch never blocks Compare imagery and imagery never spends check hits |
+| `IMAGERY_RATE_LIMIT_PER_MIN` | 60 public, 180 otherwise | Requests per minute per IP for `POST /v1/imagery` and `POST /v1/imagery-dates` only. Its own bucket, so a full batch never blocks Compare imagery and imagery never spends check hits |
 | `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
 | `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
 | `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |
