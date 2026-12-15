@@ -180,13 +180,13 @@ def test_it_uses_the_imagery_rate_limit_bucket_and_the_light_slots(cmr, monkeypa
     used = []
     real = limits.run_guarded
 
-    async def spy(fn, *a, timeout=None, sem=None):
-        used.append(sem)
-        return await real(fn, *a, timeout=timeout, sem=sem)
+    async def spy(fn, *a, timeout=None, sem=None, max_inflight=None):
+        used.append((sem, max_inflight))
+        return await real(fn, *a, timeout=timeout, sem=sem, max_inflight=max_inflight)
 
     monkeypatch.setattr(limits, "run_guarded", spy)
     client.post("/v1/imagery-dates", json={"geometry": SQUARE, "date": "2025-08-01"})
-    assert used == [limits.imagery_dates_slots]  # never the analysis slots (it must not queue behind a check) and never the layer list's slots
+    assert used == [(limits.imagery_dates_slots, 1)]  # never the analysis slots (it must not queue behind a check) nor the layer list's, one per client
 
 
 def test_get_is_405_with_allow():
@@ -261,3 +261,30 @@ def test_cloud_day_lookups_cannot_take_the_layer_list_slots(monkeypatch, cmr):
         assert client.get("/v1/overlays").status_code == 200  # the layer list is untouched
     finally:
         limits.imagery_dates_slots.release(); limits.imagery_dates_slots.release()
+
+
+def test_one_client_cannot_hold_both_cloud_day_slots_at_the_default_concurrency(monkeypatch):
+    """At MAX_CONCURRENT=4 the global per-client cap is 2, which would let one client hold the whole 2-slot cloud-day pool (review finding)."""
+    import asyncio, threading
+    monkeypatch.setattr(limits, "MAX_CONCURRENT", 4)
+    assert limits.inflight_cap() == 2
+    gate = threading.Event()
+    monkeypatch.setattr(limits, "imagery_dates_slots", threading.BoundedSemaphore(2))
+    tok = limits._caller.set("203.0.113.9")
+
+    async def go():
+        first = asyncio.ensure_future(limits.run_guarded(gate.wait, 5, timeout=5, sem=limits.imagery_dates_slots, max_inflight=1))
+        await asyncio.sleep(0.2)
+        try:
+            await limits.run_guarded(lambda: None, timeout=5, sem=limits.imagery_dates_slots, max_inflight=1)
+            second = "ran"
+        except Exception as e:  # noqa: BLE001
+            second = getattr(e, "code", None) or getattr(e, "status_code", None) or type(e).__name__
+        gate.set()
+        await first
+        return second
+
+    try:
+        assert asyncio.run(go()) == "too_many_concurrent"
+    finally:
+        limits._caller.reset(tok)

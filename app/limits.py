@@ -199,7 +199,7 @@ def charge_batch(request: Request, plot_count, paid=1):
     return paid
 
 
-async def run_guarded(fn, *args, timeout=None, sem=None):
+async def run_guarded(fn, *args, timeout=None, sem=None, max_inflight=None):
     """Run blocking fn in a worker thread under the concurrency cap and a timeout.
 
     The slot is released when the thread really finishes, not when the client gives up,
@@ -208,12 +208,13 @@ async def run_guarded(fn, *args, timeout=None, sem=None):
     sem = sem or slots
     ip = _caller.get()
     key = (ip, id(sem))
+    cap = inflight_cap() if max_inflight is None else max(1, min(max_inflight, inflight_cap()))
     if ip is not None:
         with _inflight_lock:
-            if _inflight[key] >= inflight_cap():
+            if _inflight[key] >= cap:
                 raise ApiError(
                     429, "too_many_concurrent",
-                    f"too many of your checks are running at once (at most {inflight_cap()} per client); wait for one to finish and retry",
+                    f"too many of your checks are running at once (at most {cap} per client); wait for one to finish and retry",
                     headers={"Retry-After": "5"},
                 )
             _inflight[key] += 1

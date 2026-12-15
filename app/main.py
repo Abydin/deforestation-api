@@ -270,7 +270,7 @@ async def imagery_dates(req: ImageryDatesRequest):
         raise ApiError(422, "invalid_input", f"date must be {cloudcover.FIRST_DATE.isoformat()} or later: NASA HLS imagery does not exist before then")
     geom = parse_geometry(req.geometry)
     try:
-        return await limits.run_guarded(cloudcover.search, geom, req.date, req.window_days, req.max_cloud, req.limit, timeout=cloudcover.TIMEOUT_S + 5, sem=limits.imagery_dates_slots)
+        return await limits.run_guarded(cloudcover.search, geom, req.date, req.window_days, req.max_cloud, req.limit, timeout=cloudcover.TIMEOUT_S + 5, sem=limits.imagery_dates_slots, max_inflight=1)  # one per client: the pool has two slots
     except nasa.UpstreamError as e:
         raise ApiError(502, "upstream_unavailable", str(e))
 
