@@ -5,7 +5,8 @@ key or billing logic of its own. NullMeter is the plain engine: everyone is anon
 passes its own Meter to create_app(meter=...). The calls keep the order the engine always made them in: admit before the check runs,
 charge before the work, refund when nothing was checked, record usage only on success.
 
-One meter is installed per process (install, called by create_app), the same way the rate limiters are per process.
+Each app carries its own meter (create_app stores it on app.state.meter and the engine reads it per request with meter_for). The rate
+limiters are still per process.
 """
 from typing import Optional, Protocol, Sequence, Tuple
 
@@ -92,15 +93,6 @@ class NullMeter:
         return ()
 
 
-_installed = None
-
-
-def install(meter):
-    """Make `meter` the one the engine asks. create_app calls this."""
-    global _installed
-    _installed = meter
-
-
 def default_meter():
     """The meter an app gets when none is passed. Still the in-tree key store while billing lives in this repo."""
     from .keys_meter import KeysMeter
@@ -108,8 +100,10 @@ def default_meter():
     return KeysMeter()
 
 
-def meter():
-    """The installed meter (the default one if no app has been created yet, as when a test imports limits alone)."""
-    if _installed is None:
-        install(default_meter())
-    return _installed
+def meter_for(request):
+    """The meter of the app serving `request` (create_app puts it on app.state). There is no process-wide meter, so two apps built in
+    one process, or an app that is only imported, never change each other's callers. An app with none fails the request closed."""
+    found = getattr(request.app.state, "meter", None)
+    if found is None:
+        raise RuntimeError("this app has no meter: build it with create_app()")
+    return found
