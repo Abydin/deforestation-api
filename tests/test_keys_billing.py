@@ -551,3 +551,76 @@ def test_cli_creates_lists_tops_up_revokes_and_never_lists_a_key(capsys):
     assert check(plain).status_code == 401
     with pytest.raises(SystemExit):
         run_cli(capsys, "show-balance", "999")
+
+
+# ---------- a store fault after the customer was charged ----------
+
+def test_a_failing_balance_read_after_a_charge_still_returns_the_paid_answer(monkeypatch):
+    plain, rec = make_key(5)
+    store = keys.store()
+    real_get = store.get
+
+    def dead(key_id):
+        raise ApiError(502, "upstream_unavailable", "the key store could not be reached, try again")
+
+    monkeypatch.setattr(store, "get", dead)
+    r = check(plain)
+    monkeypatch.setattr(store, "get", real_get)
+    assert r.status_code == 200 and "x-credits-remaining" not in r.headers  # answered, header dropped
+    assert credits_of(rec) == 4  # and the one credit it cost is accounted for
+
+
+def test_refund_never_raises_when_the_store_is_down(monkeypatch):
+    plain, rec = make_key(5)
+
+    def dead(*a, **k):
+        raise ApiError(502, "upstream_unavailable", "down")
+
+    monkeypatch.setattr(keys.store(), "add_credits", dead)
+    keys.refund(rec, 2)  # must not raise
+    assert credits_of(rec) == 5
+
+
+def test_a_failed_check_whose_refund_also_fails_still_reports_the_original_error(monkeypatch):
+    plain, rec = make_key(5)
+
+    async def broken(req):
+        raise ApiError(504, "timeout", "slow")
+
+    def dead(*a, **k):
+        raise ApiError(502, "upstream_unavailable", "down")
+
+    monkeypatch.setattr(main, "run_check", broken)
+    monkeypatch.setattr(keys.store(), "add_credits", dead)
+    r = check(plain)
+    assert r.status_code == 504 and r.json()["error"]["code"] == "timeout"
+
+
+# ---------- where the buyer is sent ----------
+
+@pytest.mark.parametrize("url,ok", [
+    ("https://checkout.paystack.com/abc", True),
+    ("https://paystack.com/pay/x", True),
+    ("https://CHECKOUT.Paystack.com/abc", True),
+    ("http://checkout.paystack.com/abc", False),
+    ("https://paystack.com.evil.example/abc", False),
+    ("https://evilpaystack.com/abc", False),
+    ("https://checkout.paystack.com@evil.example/abc", False),
+    ("https://user:pw@checkout.paystack.com/abc", False),
+    ("https://evil.example/checkout.paystack.com", False),
+    ("javascript:alert(1)", False),
+    ("https://", False),
+    (None, False),
+    (123, False),
+])
+def test_only_an_https_paystack_host_is_handed_to_the_buyer(url, ok):
+    assert billing._is_paystack_url(url) is ok
+
+
+def test_checkout_refuses_an_authorization_url_on_another_host(billing_on, monkeypatch):
+    def evil(method, path, payload=None):
+        return {"status": True, "data": {"authorization_url": "https://paystack.com.evil.example/pay", "reference": payload["reference"]}}
+
+    monkeypatch.setattr(billing, "_http_json", evil)
+    r = client.post("/v1/billing/checkout", json={"email": "a@b.co", "pack": "small"})
+    assert r.status_code == 502 and r.json()["error"]["code"] == "payment_failed" and "evil" not in r.text
