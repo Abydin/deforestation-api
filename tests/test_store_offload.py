@@ -1,6 +1,7 @@
 """The key store is synchronous (Postgres: one psycopg connection per call). Store calls must not run on the event loop, and a stream
 of guessed keys must be refused before it becomes a stream of database round trips. The slow store here sleeps like a database round trip."""
 import asyncio
+import threading
 import time
 
 import httpx
@@ -84,30 +85,82 @@ def test_slow_charges_and_the_other_store_helpers_run_off_the_loop(slow):
     assert left == [1] * 5 and lag < DELAY / 2
 
 
-def test_guessed_keys_are_refused_before_the_store_is_asked(slow, monkeypatch):
+class TrackingStore(SlowStore):
+    """Also records the most lookups running at once."""
+
+    def __init__(self):
+        super().__init__()
+        self.running = self.peak = 0
+        self.lock = threading.Lock()
+
+    def get_by_hash(self, key_hash):
+        with self.lock:
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+        try:
+            return super().get_by_hash(key_hash)
+        finally:
+            with self.lock:
+                self.running -= 1
+
+
+def test_an_address_with_many_failed_lookups_is_confined_to_the_small_lane_and_the_loop_stays_free(monkeypatch):
     monkeypatch.setenv("KEY_FAIL_LIMIT_PER_MIN", "3")
+    store = TrackingStore()
+    monkeypatch.setattr(keys, "store", lambda: store)
+    limits.bad_key_limiter.hits["127.0.0.1"].extend([time.monotonic()] * 3)  # the bucket is already full
 
     async def work(client):
-        return [await _bad(client) for _ in range(10)]
+        return await asyncio.gather(*[_bad(client) for _ in range(8)])
 
-    responses, _ = asyncio.run(_worst_loop_lag(work))
-    codes = [r.status_code for r in responses]
-    assert codes[:3] == [401] * 3 and codes[3:] == [429] * 7
-    assert slow.lookups == 3  # the other seven never reached the database
-    assert int(responses[-1].headers["retry-after"]) >= 1 and responses[-1].json()["error"]["code"] == "rate_limited"
+    responses, lag = asyncio.run(_worst_loop_lag(work))
+    assert {r.status_code for r in responses} == {401}  # still answered, never refused for the bucket
+    assert store.peak <= keys.SUSPECT_THREADS < keys.STORE_THREADS
+    assert lag < DELAY / 2
 
 
-def test_a_burst_of_concurrent_guesses_is_capped_even_before_the_first_lookup_returns(slow, monkeypatch):
-    monkeypatch.setenv("KEY_FAIL_LIMIT_PER_MIN", "4")
+def test_a_burst_from_a_clean_address_may_use_the_whole_store_pool(monkeypatch):
+    store = TrackingStore()
+    monkeypatch.setattr(keys, "store", lambda: store)
 
     async def work(client):
-        return await asyncio.gather(*[_bad(client) for _ in range(12)])
+        return await asyncio.gather(*[_bad(client) for _ in range(8)])
 
-    responses, _ = asyncio.run(_worst_loop_lag(work))
-    assert sorted(r.status_code for r in responses) == [401] * 4 + [429] * 8 and slow.lookups == 4
+    asyncio.run(_worst_loop_lag(work))
+    assert store.peak > keys.SUSPECT_THREADS
 
 
-def test_valid_keys_never_use_up_the_guess_allowance(monkeypatch):
+def test_confirmed_failures_fill_the_bucket_and_malformed_keys_do_not(monkeypatch):
+    monkeypatch.setenv("KEY_FAIL_LIMIT_PER_MIN", "3")
+    monkeypatch.setattr(keys, "store", lambda: SlowStore())
+
+    async def work(client):
+        for _ in range(4):
+            await _post(client, "nope")  # malformed: never reaches the store
+        assert not limits.bad_key_limiter.full("127.0.0.1")
+        for _ in range(3):
+            await _bad(client)  # well formed, unknown: confirmed failures
+        return limits.bad_key_limiter.full("127.0.0.1")
+
+    full, _ = asyncio.run(_worst_loop_lag(work))
+    assert full
+
+
+def test_a_valid_key_still_works_from_an_address_whose_bad_key_bucket_is_full(monkeypatch):
+    monkeypatch.setenv("KEY_FAIL_LIMIT_PER_MIN", "3")
+    plain, _ = make_key(5)
+
+    async def work(client):
+        for _ in range(6):
+            assert (await _bad(client)).status_code == 401
+        assert limits.bad_key_limiter.full("127.0.0.1")
+        return [(await _post(client, plain)).status_code for _ in range(3)]
+
+    codes, _ = asyncio.run(_worst_loop_lag(work))
+    assert codes == [422] * 3  # authenticated (the body is what fails validation), never 401 or 429
+
+
+def test_valid_keys_never_count_as_failures(monkeypatch):
     monkeypatch.setenv("KEY_FAIL_LIMIT_PER_MIN", "2")
     plain, _ = make_key(5)
 
@@ -115,25 +168,15 @@ def test_valid_keys_never_use_up_the_guess_allowance(monkeypatch):
         return [(await _post(client, plain)).status_code for _ in range(8)]
 
     codes, _ = asyncio.run(_worst_loop_lag(work))
-    assert codes == [422] * 8  # all accepted past the key check
-    assert all(not q for q in limits.bad_key_limiter.hits.values())
+    assert codes == [422] * 8 and not any(limits.bad_key_limiter.hits.values())
 
 
-def test_malformed_keys_count_but_never_reach_the_store(slow, monkeypatch):
-    monkeypatch.setenv("KEY_FAIL_LIMIT_PER_MIN", "5")
-
-    async def work(client):
-        return [await _post(client, "nope") for _ in range(7)]
-
-    responses, _ = asyncio.run(_worst_loop_lag(work))
-    assert [r.status_code for r in responses] == [401] * 5 + [429] * 2 and slow.lookups == 0
-
-
-def test_the_wait_comes_from_the_oldest_hit_in_the_window():
-    lim = limits.RateLimiter(limit=2)
-    assert lim.check("ip") == 0 and lim.check("ip") == 0 and lim.check("ip") > 0
-    lim.release("ip")
-    assert lim.check("ip") == 0
+def test_full_reports_a_used_up_window_and_forgets_it_afterwards():
+    now = [0.0]
+    lim = limits.RateLimiter(limit=2, clock=lambda: now[0])
+    assert not lim.full("ip") and lim.check("ip") == 0 and not lim.full("ip") and lim.check("ip") == 0 and lim.full("ip")
+    now[0] = 61
+    assert not lim.full("ip")
 
 
 def test_store_calls_are_bounded_by_their_own_limiter(slow):

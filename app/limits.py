@@ -41,12 +41,17 @@ class RateLimiter:
     def effective_limit(self):
         return self.default() if self.limit is None else self.limit
 
-    def release(self, key):
-        """Take back the newest hit of `key` (a hit reserved up front for a lookup that turned out fine)."""
+    def full(self, key):
+        """True when `key` has used up its limit in the current window. Records nothing."""
+        limit = self.effective_limit()
+        now = self.clock()
         with self.lock:
             q = self.hits.get(key)
-            if q:
-                q.pop()
+            if not q:
+                return False
+            while q and now - q[0] >= self.window:
+                q.popleft()
+            return len(q) >= limit
 
     def check(self, key, cost=1):
         """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
@@ -70,7 +75,7 @@ class RateLimiter:
 
 limiter = RateLimiter()
 key_limiter = RateLimiter(default=keys.rate_limit_per_min)  # one bucket per API key (see keys.py); a keyed request never spends the per-IP bucket
-bad_key_limiter = RateLimiter(default=keys.bad_key_limit_per_min)  # failed key lookups per client address, read BEFORE the store is asked (see rate_limit)
+bad_key_limiter = RateLimiter(default=keys.bad_key_limit_per_min)  # confirmed failed key lookups per client address; past the limit its lookups use the small suspect lane (see rate_limit)
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
@@ -179,25 +184,21 @@ async def rate_limit(request: Request):
     if plaintext is None:
         await anonymous_rate_limit(request)
         return
-    # Every key lookup reserves a hit on its address BEFORE the key store is asked, and gives it back when the key turns out valid. So an
-    # address that presents keys that do not exist (even many at once, while earlier lookups are still running) is refused here and
-    # guessed keys cannot turn into a stream of database round trips. Valid keys end up costing nothing.
-    wait = bad_key_limiter.check(ip)
-    if wait:
-        raise ApiError(429, "rate_limited", "too many invalid API keys from this address, slow down", headers={"Retry-After": str(wait)})
+    # A key is NEVER refused because of how many wrong keys its address has sent: a valid customer can share an address (NAT, proxy)
+    # with someone guessing. What an address with many confirmed failures loses is capacity, not access: its lookups go through the small
+    # "suspect" lane (keys.SUSPECT_THREADS), so guessed keys cannot occupy the threads everyone else's store calls need.
     try:
         if not keys.well_formed(plaintext):
-            raise keys.invalid()  # can never match: no store call
-        rec = await keys.aauthenticate(request)  # off the event loop: the Postgres store blocks for a database round trip
+            raise keys.invalid()  # can never match: no store call, and not counted as a failed lookup (it costs nothing but this hit)
+        rec = await keys.aauthenticate(request, suspect=bad_key_limiter.full(ip))  # off the event loop: Postgres blocks for a round trip
     except ApiError as e:
         # a key that is unknown, revoked or empty still spends an anonymous hit, so guessing keys is throttled like any other request
-        if e.status_code != 401:
-            bad_key_limiter.release(ip)  # an exhausted or unreachable-store answer is not a wrong key
+        if e.status_code == 401 and keys.well_formed(plaintext):
+            bad_key_limiter.check(ip)  # a confirmed failed lookup
         wait = limiter.check(ip)
         if wait:
             raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
         raise
-    bad_key_limiter.release(ip)
     request.state.api_key = rec
     who = f"key:{rec.id}"
     _caller.set(who)  # the in-flight cap then counts per key, not per IP

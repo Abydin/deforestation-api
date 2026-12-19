@@ -493,7 +493,9 @@ def balance_or_none(rec):
 # worker thread, under their own small limiter so a slow database cannot take every thread the rest of the app shares.
 
 STORE_THREADS = 8
+SUSPECT_THREADS = 2  # lookups from an address that already failed too often share this smaller lane, so they cannot hold every thread
 _store_limiter = None
+_suspect_limiter = None
 
 
 def _limiter():
@@ -503,9 +505,17 @@ def _limiter():
     return _store_limiter
 
 
-async def offload(fn, *args, **kwargs):
-    """Run a blocking store call in a worker thread. Not abandoned if the client disconnects: a charge that started must finish."""
-    return await to_thread.run_sync(partial(fn, *args, **kwargs), limiter=_limiter())
+def _suspect_lane():
+    global _suspect_limiter
+    if _suspect_limiter is None:
+        _suspect_limiter = anyio.CapacityLimiter(SUSPECT_THREADS)
+    return _suspect_limiter
+
+
+async def offload(fn, *args, suspect=False, **kwargs):
+    """Run a blocking store call in a worker thread. Not abandoned if the client disconnects: a charge that started must finish.
+    suspect=True uses the small shared lane (see SUSPECT_THREADS); a valid key found there is still served, just queued behind fewer threads."""
+    return await to_thread.run_sync(partial(fn, *args, **kwargs), limiter=_suspect_lane() if suspect else _limiter())
 
 
 async def acharge(rec, n, request=None):
@@ -530,5 +540,5 @@ async def alookup(plaintext):
     return await offload(lookup, plaintext)
 
 
-async def aauthenticate(request):
-    return await offload(authenticate, request)
+async def aauthenticate(request, suspect=False):
+    return await offload(authenticate, request, suspect=suspect)
