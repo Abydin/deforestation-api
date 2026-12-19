@@ -135,7 +135,7 @@ class SecurityHeaders:
                     put(b"x-frame-options", b"DENY")
                     if path in self.PAGE_PATHS and b"content-security-policy" not in have:
                         put(b"content-security-policy", config.page_csp().encode())
-                    elif path == self.BUY_PATH and b"content-security-policy" not in have:
+                    elif path.rstrip("/").lower() == self.BUY_PATH and b"content-security-policy" not in have:
                         put(b"content-security-policy", config.DOCS_CSP.encode())
                 message = {**message, "headers": headers}
             await send(message)

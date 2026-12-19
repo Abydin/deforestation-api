@@ -80,6 +80,9 @@ async def _unexpected_error(request: Request, exc: Exception):
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, exc: RequestValidationError):
     problems = exc.errors()
+    if request.url.path.startswith("/v1/billing/"):
+        # a rejected checkout/claim body holds an email, a claim token or a key: never echo it back
+        problems = [{k: v for k, v in p.items() if k not in ("input", "ctx")} for p in problems]
     first = problems[0] if problems else {}
     where = ".".join(str(p) for p in first.get("loc", ()) if p != "body")
     message = f"{where}: {first.get('msg', 'invalid request')}" if where else first.get("msg", "invalid request")
