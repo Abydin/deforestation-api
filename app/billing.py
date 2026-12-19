@@ -139,17 +139,15 @@ def _require_enabled():
 router = APIRouter(prefix="/v1/billing", tags=["billing"], dependencies=[Depends(_require_enabled)], include_in_schema=False)
 
 
+# The whole string must match: https, a paystack.com host (or a subdomain), an optional port, then an optional path, query or fragment with no
+# backslash, whitespace or control character. Browsers read a backslash as a slash, so "https://evil.com\.paystack.com/" would otherwise pass
+# a parser that sees one host and be sent by the browser to another. re.ASCII keeps non-ASCII lookalikes (for example the Kelvin sign) out.
+_PAYSTACK_URL = re.compile(r"https://([a-z0-9-]+\.)*paystack\.com(:\d{1,5})?([/?#][^\s\\\x00-\x1f\x7f]*)?", re.ASCII | re.IGNORECASE)
+
+
 def _is_paystack_url(url):
     """True only for an https URL whose host is paystack.com or a subdomain of it: the buyer is sent there to pay, so nothing else is passed on."""
-    if not isinstance(url, str):
-        return False
-    try:
-        parts = urllib.parse.urlsplit(url)
-        host = (parts.hostname or "").lower()
-        parts.port  # noqa: B018 - raises ValueError on a malformed port
-    except ValueError:
-        return False
-    return parts.scheme == "https" and not parts.username and not parts.password and (host == "paystack.com" or host.endswith(".paystack.com"))
+    return isinstance(url, str) and _PAYSTACK_URL.fullmatch(url) is not None
 
 
 def _not_configured():
