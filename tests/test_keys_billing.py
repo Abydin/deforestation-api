@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import billing, hansen, keys, limits, main, recent, report
-from app.errors import ApiError
-from app.main import app
+from deforestation_engine import billing, hansen, keys, limits, main, recent, report
+from deforestation_engine.errors import ApiError
+from deforestation_engine.main import app
 from test_api import SQUARE, fake_read
 
 client = TestClient(app)
@@ -174,7 +174,7 @@ def test_an_exhausted_key_is_rate_bounded_on_its_own_and_a_neighbour_is_served(m
 
 
 def test_imagery_dates_authenticates_a_presented_key_and_charges_nothing(monkeypatch):
-    from app import cloudcover
+    from deforestation_engine import cloudcover
 
     monkeypatch.setattr(cloudcover, "fetch_granules", lambda *a: ([], 0))
     cloudcover._cache.clear()
@@ -199,7 +199,7 @@ def test_imagery_dates_authenticates_a_presented_key_and_charges_nothing(monkeyp
 
 
 def test_imagery_dates_bad_key_spends_the_imagery_bucket_and_valid_key_its_own(monkeypatch):
-    from app import cloudcover
+    from deforestation_engine import cloudcover
 
     monkeypatch.setattr(cloudcover, "fetch_granules", lambda *a: ([], 0))
     cloudcover._cache.clear()

@@ -11,10 +11,10 @@ import rasterio
 from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 
-from app import agent_tools as tools
-from app import batch, hansen, jrc, main, report
-from app.main import app
-from app.summary import CAVEAT, summarize_check
+from deforestation_engine import agent_tools as tools
+from deforestation_engine import batch, hansen, jrc, main, report
+from deforestation_engine.main import app
+from deforestation_engine.summary import CAVEAT, summarize_check
 from test_api import SQUARE, fake_read
 from test_summary import BANNED
 

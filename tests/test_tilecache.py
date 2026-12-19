@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from app import hansen, tilecache
+from deforestation_engine import hansen, tilecache
 
 NAME = "H_lossyear_10N_000E.tif"
 URL = "https://example.test/h/" + NAME

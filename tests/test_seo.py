@@ -10,8 +10,8 @@ from html import unescape
 import pytest
 from fastapi.testclient import TestClient
 
-from app import hansen, seo
-from app.main import app
+from deforestation_engine import hansen, seo
+from deforestation_engine.main import app
 from test_api import SQUARE, fake_read
 from webpage import WEB
 
@@ -305,5 +305,5 @@ def test_api_responses_are_noindex_and_pages_are_not(monkeypatch):
 
 
 def test_nothing_new_contains_an_em_dash():
-    for rel in ("app/seo.py", "scripts/make_brand_assets.py", "web/favicon.svg", "web/index.html"):
+    for rel in ("deforestation_engine/seo.py", "scripts/make_brand_assets.py", "web/favicon.svg", "web/index.html"):
         assert EM_DASH not in open(os.path.join(ROOT, rel), encoding="utf-8").read(), rel

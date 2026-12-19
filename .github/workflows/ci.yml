@@ -36,7 +36,7 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Start the server
         run: |
-          HANSEN_AUTOCACHE=0 python -m uvicorn app.main:app --port 8000 > server.log 2>&1 &
+          HANSEN_AUTOCACHE=0 python -m uvicorn deforestation_engine.main:app --port 8000 > server.log 2>&1 &
           sleep 8
       - name: Real check against live data
         run: python scripts/smoke.py http://127.0.0.1:8000

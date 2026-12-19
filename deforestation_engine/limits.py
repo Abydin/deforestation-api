@@ -12,6 +12,7 @@ counted from the right. A header shorter than N, or an entry that is not an IP a
 import asyncio
 import contextvars
 import ipaddress
+import logging
 import os
 import threading
 import time
@@ -20,7 +21,8 @@ from collections import defaultdict, deque
 from fastapi import Request
 
 from . import config, keys
-from .errors import TIMEOUT_MESSAGE, ApiError
+from .errors import INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError
+from .metering import meter_for
 
 RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.check reads config live
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
@@ -164,10 +166,26 @@ def batch_cost(plots, lim=None):
     return max(1, min(plots, (lim or limiter).effective_limit()))
 
 
+def _caller_key(m, rec):
+    """The meter's stable, non-secret id for the caller behind `rec`, or a generic 500. The engine never reads an attribute of the
+    record itself, so a meter's record can be any shape. A meter that raises, or answers with anything but a non-empty str, fails
+    closed; only the meter's type name is logged, never the value."""
+    try:
+        key = m.caller_key(rec)
+    except Exception as e:
+        logging.getLogger("uvicorn.error").error("meter %s caller_key failed (%s); refusing to serve a request it cannot identify", type(m).__name__, type(e).__name__)
+        raise ApiError(500, "internal_error", INTERNAL_MESSAGE) from None
+    if not isinstance(key, str) or not key:
+        logging.getLogger("uvicorn.error").error("meter %s caller_key returned %s, not a non-empty str; refusing to serve a request it cannot identify", type(m).__name__, type(key).__name__)
+        raise ApiError(500, "internal_error", INTERNAL_MESSAGE)
+    return key
+
+
 def _bucket_for(request):
     """(limiter, key) a request is counted under: its API key's own bucket when the rate-limit dependency attached a key, else the client IP."""
-    rec = keys.current(request)
-    return (key_limiter, f"key:{rec.id}") if rec is not None else (limiter, client_ip(request))
+    m = meter_for(request)
+    rec = m.current(request)
+    return (key_limiter, f"key:{_caller_key(m, rec)}") if rec is not None else (limiter, client_ip(request))
 
 
 def _rate_message(base, cost):
@@ -189,11 +207,24 @@ def _imagery_rate_message(base):
 
 async def rate_limit(request: Request):
     # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
-    plaintext = keys.presented_key(request)
+    m = meter_for(request)
+    plaintext = m.presented(request)
     if plaintext is None:
-        await anonymous_rate_limit(request)
+        await m.anonymous(request, "check")
         return
-    await _admit_key(request, plaintext, _spend_ip_hit)
+    await _admit_presented(m, request, plaintext, _spend_ip_hit)
+
+
+async def _admit_presented(m, request, plaintext, spend_ip):
+    """Admit a presented key through the meter, and fail closed if it says yes but attaches no record: every later charge, refund and
+    per-key bucket is keyed on m.current(request), so a lax meter would otherwise hand out free, unmetered checks. Then record who the
+    caller is (the meter's caller_key) so run_guarded counts in-flight work per caller, whatever meter admitted it."""
+    await m.admit(request, plaintext, spend_ip)
+    rec = m.current(request)
+    if rec is None:
+        logging.getLogger("uvicorn.error").error("meter %s admitted a key but attached no record; refusing to serve an unmetered check", type(m).__name__)
+        raise ApiError(500, "internal_error", INTERNAL_MESSAGE)
+    _caller.set(f"key:{_caller_key(m, rec)}")  # the in-flight cap then counts per key, not per IP
 
 
 def _spend_ip_hit(ip):
@@ -252,9 +283,7 @@ async def _admit_key(request, plaintext, spend_ip):
         spend_ip(ip)
         raise
     request.state.api_key = rec
-    who = f"key:{rec.id}"
-    _caller.set(who)  # the in-flight cap then counts per key, not per IP
-    wait = key_limiter.check(who)
+    wait = key_limiter.check(f"key:{rec.id}")
     if wait:
         raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down", headers={"Retry-After": str(wait)})
 
@@ -269,16 +298,26 @@ async def anonymous_rate_limit(request: Request):
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
 
 
+async def admit_anonymous(request: Request, kind):
+    """What a meter does for a request with no key: "check" spends the per-IP check bucket, "imagery" the imagery bucket and records
+    the caller, so the per-client in-flight cap applies to /v1/imagery-dates."""
+    if kind == "imagery":
+        _caller.set(client_ip(request))
+        await imagery_rate_limit(request)
+    else:
+        await anonymous_rate_limit(request)
+
+
 async def imagery_dates_rate_limit(request: Request):
     """Anonymous: the /v1/imagery per-IP bucket, and the caller is recorded so the per-client in-flight cap applies to /v1/imagery-dates.
     A presented key is authenticated like on every keyed endpoint (401 unknown or revoked, 402 no credits) and then uses its own per-key
     bucket; a bad key spends the imagery bucket, never the check bucket. The call costs no credit: it is a lookup, not a check."""
-    plaintext = keys.presented_key(request)
+    m = meter_for(request)
+    plaintext = m.presented(request)
     if plaintext is None:
-        _caller.set(client_ip(request))
-        await imagery_rate_limit(request)
+        await m.anonymous(request, "imagery")
         return
-    await _admit_key(request, plaintext, _spend_imagery_hit)
+    await _admit_presented(m, request, plaintext, _spend_imagery_hit)
 
 
 async def imagery_rate_limit(request: Request):

@@ -1,6 +1,6 @@
 /* Before and after satellite imagery for the drawing page: the pure helpers, kept in their own file so they can be tested in node
    (tests/test_imagery.py) without a browser. The suggested dates, layers and tile URLs come from the `imagery` block of POST /v1/check
-   (app/imagery.py); nothing here knows a layer name or a URL. Tiles are loaded by the browser straight from NASA GIBS. */
+   (deforestation_engine/imagery.py); nothing here knows a layer name or a URL. Tiles are loaded by the browser straight from NASA GIBS. */
 (function (root) {
   'use strict';
   var DAY_MS = 86400000;
@@ -59,7 +59,7 @@
     return label + ' (' + period.year + '): ' + (period.reason || 'no imagery for this year') + '.';
   }
 
-  /* The list of years the page can offer, from the imagery block (one source of truth: app/imagery.py). */
+  /* The list of years the page can offer, from the imagery block (one source of truth: deforestation_engine/imagery.py). */
   function yearList(im) {
     var out = [];
     ((im && im.years) || []).forEach(function (y) { out.push(y.year); });

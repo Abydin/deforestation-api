@@ -6,7 +6,7 @@ import time
 import numpy as np
 import pytest
 
-from app import forest_typology as ft
+from deforestation_engine import forest_typology as ft
 
 REAL_READ = ft.read_labels  # conftest replaces the module attribute for every test
 pytestmark = pytest.mark.skipif(os.environ.get("FOREST_TYPOLOGY_LIVE") != "1", reason="set FOREST_TYPOLOGY_LIVE=1 to read the real map")

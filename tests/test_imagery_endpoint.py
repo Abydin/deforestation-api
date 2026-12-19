@@ -7,8 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 
-from app import apidocs, config, discovery, errors, hansen, limits
-from app.main import app
+from deforestation_engine import apidocs, config, discovery, errors, hansen, limits
+from deforestation_engine.main import app
 
 client = TestClient(app)
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")

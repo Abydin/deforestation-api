@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 from shapely.geometry import shape
 
-from app import deadline, forest_typology, hansen, jrc, limits, natural_forest, worldcover
-from app.main import app
+from deforestation_engine import deadline, forest_typology, hansen, jrc, limits, natural_forest, worldcover
+from deforestation_engine.main import app
 
 client = TestClient(app, raise_server_exceptions=False)
 SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.01], [7.0, 6.01], [7.0, 6.0]]]}
@@ -183,5 +183,5 @@ def test_request_timeout_message_does_not_blame_the_polygon(monkeypatch):
     assert "smaller polygon" not in r.text
     assert "try again" in r.json()["error"]["hint"].lower()
     assert r.headers.get("retry-after")
-    from app.errors import ERROR_CODES
+    from deforestation_engine.errors import ERROR_CODES
     assert "smaller polygon" not in ERROR_CODES["timeout"]

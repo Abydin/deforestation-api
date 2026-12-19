@@ -10,7 +10,7 @@ nature-trace, anonymous range reads work. export_rasters/forest_typology/v2_beta
 Cloud Optimized GeoTIFFs per year, each zone and band cut into a 20 x 20 grid. The rasters are stored SOUTH-UP (positive y pixel size, row 0 at the
 south edge, verified on 40 random tiles in both hemispheres and against Natural Forests: correlation 0.98 as read, -0.03 flipped), so windows are
 computed through the inverse transform and rasterio's from_bounds is not used. All nine years hold exactly the same file names and the same grid,
-so ONE tile index (app/forest_typology_index.json) serves every year. Each file is in its own UTM projection, 10 m, 7 uint8 bands, zstd, 512 pixel
+so ONE tile index (deforestation_engine/forest_typology_index.json) serves every year. Each file is in its own UTM projection, 10 m, 7 uint8 bands, zstd, 512 pixel
 blocks, overviews 2 to 64.
 
 Bands (the TIFFs carry no band names; the order and names come from the Epoch source.coop STAC item, raster:bands of the data asset):

@@ -13,12 +13,12 @@ from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 from rasterio.warp import transform as warp_transform
 
-from app import agent_tools as tools
-from app import batch, hansen, main, report
-from app import natural_forest as nf
-from app.main import app
+from deforestation_engine import agent_tools as tools
+from deforestation_engine import batch, hansen, main, report
+from deforestation_engine import natural_forest as nf
+from deforestation_engine.main import app
 from webpage import page_source
-from app.summary import CAVEAT, summarize_check
+from deforestation_engine.summary import CAVEAT, summarize_check
 from test_api import SQUARE, fake_read
 from test_summary import BANNED
 
@@ -345,7 +345,7 @@ def test_default_check_has_the_block_with_attribution_threshold_and_unresolved_l
 
 
 def test_check_with_all_extras_in_one_response_keeps_blocks_independent(monkeypatch, hansen_fake):
-    from app import jrc
+    from deforestation_engine import jrc
 
     monkeypatch.setattr(jrc, "read_forest_fraction", lambda x, y, r, c: (np.ones((r, c), dtype=np.float32), False))
     monkeypatch.setattr(nf, "read_natural_fraction", reads(0.0))
@@ -557,7 +557,7 @@ def test_report_endpoint_echoes_the_option_and_block(monkeypatch, hansen_fake):
 def test_agent_tool_output_has_the_block_and_fits_the_cap(monkeypatch, hansen_fake):
     import asyncio
 
-    from app import jrc
+    from deforestation_engine import jrc
 
     monkeypatch.setattr(jrc, "read_forest_fraction", lambda x, y, r, c: (np.ones((r, c), dtype=np.float32), False))
     monkeypatch.setattr(nf, "read_natural_fraction", reads(1.0))

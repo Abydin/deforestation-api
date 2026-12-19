@@ -1,5 +1,5 @@
 import numpy as np
-from app import hansen
+from deforestation_engine import hansen
 
 
 def test_tile_id_matches_hansen_naming():

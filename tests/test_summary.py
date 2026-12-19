@@ -5,9 +5,9 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from app import hansen
-from app.main import app
-from app.summary import CAVEAT, summarize_check
+from deforestation_engine import hansen
+from deforestation_engine.main import app
+from deforestation_engine.summary import CAVEAT, summarize_check
 from test_api import SQUARE, fake_read
 
 client = TestClient(app)

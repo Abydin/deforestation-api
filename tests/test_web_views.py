@@ -9,7 +9,7 @@ import subprocess
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
+from deforestation_engine.main import app
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 ROOT = os.path.dirname(WEB)
@@ -102,7 +102,7 @@ def test_cloud_suggestions_call_the_server_endpoint_serially_and_say_what_the_pe
 
 
 def test_no_em_dash_in_the_files_this_work_added():
-    for path in ("web/about.js", "web/about.css", "web/imagery.css", "app/cloudcover.py", "tests/test_imagery_dates.py", "tests/test_web_views.py"):
+    for path in ("web/about.js", "web/about.css", "web/imagery.css", "deforestation_engine/cloudcover.py", "tests/test_imagery_dates.py", "tests/test_web_views.py"):
         assert chr(0x2014) not in open(os.path.join(ROOT, path), encoding="utf-8").read(), path
 
 

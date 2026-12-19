@@ -8,8 +8,8 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from app import hansen, imagery, overlays
-from app.main import app
+from deforestation_engine import hansen, imagery, overlays
+from deforestation_engine.main import app
 
 TODAY = date(2026, 12, 14)
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -133,7 +133,7 @@ def test_openapi_and_docs_describe_the_imagery_block(client):
     ok = spec["paths"]["/v1/check"]["post"]["responses"]["200"]["content"]["application/json"]["example"]
     assert "imagery" in ok and "url_template" not in json.dumps(ok["imagery"])
     assert "imagery" in spec["paths"]["/v1/check"]["post"]["description"]
-    from app import apidocs
+    from deforestation_engine import apidocs
     assert "imagery.before" in {f[0] for f in apidocs.CHECK_FIELDS}
     docs = client.get("/api-docs").text
     assert "imagery.suggested_date" in docs and "imagery" in client.get("/llms.txt").text
@@ -234,7 +234,7 @@ def test_check_response_and_docs_carry_the_years(client):
     j = client.post("/v1/check", json=body()).json()
     im = j["imagery"]
     assert [y["year"] for y in im["years"]][:2] == [2013, 2014] and im["search_days"] == 15 and set(im["layers"]) >= {"gibs_hls_s30"}
-    from app import apidocs, discovery
+    from deforestation_engine import apidocs, discovery
     assert {"imagery.years", "imagery.layers", "imagery.search_days"} <= {f[0] for f in apidocs.CHECK_FIELDS}
     ex = client.get("/openapi.json").json()["paths"]["/v1/check"]["post"]["responses"]["200"]["content"]["application/json"]["example"]["imagery"]
     assert ex["years"] and "url_template" not in json.dumps(ex) and ex["search_days"] == 15

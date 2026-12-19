@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app import jrc
+from deforestation_engine import jrc
 
 REAL_READ = jrc.read_forest_fraction  # conftest replaces the module attribute for every test
 pytestmark = pytest.mark.skipif(os.environ.get("JRC_LIVE") != "1", reason="set JRC_LIVE=1 to read the real JRC map")

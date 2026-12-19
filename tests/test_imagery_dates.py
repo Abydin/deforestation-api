@@ -8,8 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 from shapely.geometry import shape
 
-from app import apidocs, cloudcover, discovery, errors, limits, nasa
-from app.main import app
+from deforestation_engine import apidocs, cloudcover, discovery, errors, limits, nasa
+from deforestation_engine.main import app
 
 client = TestClient(app)
 SQUARE = {"type": "Polygon", "coordinates": [[[-62.80, -10.20], [-62.79, -10.20], [-62.79, -10.19], [-62.80, -10.19], [-62.80, -10.20]]]}

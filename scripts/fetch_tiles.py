@@ -8,7 +8,7 @@ Usage (from the project root):
     options: [--out data/hansen] [--workers 6] [--layers treecover2000 lossyear] [--dry-run]
 
 Resumable: finished chunks are kept in data/_raw/ and skipped on restart. The API also caches
-tiles on its own the first time they are requested (see app/tilecache.py); this script is for
+tiles on its own the first time they are requested (see deforestation_engine/tilecache.py); this script is for
 warming the cache ahead of time.
 """
 import argparse
@@ -17,7 +17,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from app import hansen, tilecache  # noqa: E402
+from deforestation_engine import hansen, tilecache  # noqa: E402
 
 TILE_RE = re.compile(r"^\d{2}[NS]_\d{3}[EW]$")
 

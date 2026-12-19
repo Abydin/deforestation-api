@@ -5,10 +5,11 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 from typing import List, Literal, Optional
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
@@ -19,8 +20,9 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, keys, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
-from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
+from . import __version__, apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
+from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block, register_error_codes
+from .metering import default_meter, meter_for
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
 
@@ -39,28 +41,9 @@ async def _lifespan(_app):
     yield
 
 
-app = FastAPI(
-    lifespan=_lifespan,
-    title="Global deforestation check API",
-    version="0.3.0",
-    description=discovery.OPENAPI_DESCRIPTION,
-    license_info={"name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only", "url": "https://github.com/Abydin/deforestation-api"},
-    openapi_tags=discovery.OPENAPI_TAGS,
-    docs_url=None,  # /docs and /redoc are routes of our own below: FastAPI's load their scripts from jsdelivr
-    redoc_url=None,
-)
-
-# Read-only API with no cookies or credentials. Locally any origin may call it; with PUBLIC_MODE on, no origin may unless
-# CORS_ORIGINS="https://a.example,https://b.example" names it. Last added is outermost, so the header covers every response.
-app.add_middleware(ErrorGuard)  # innermost: an unhandled error becomes a JSON 500 that every middleware below still wraps
-app.add_middleware(BodyLimit)
-app.add_middleware(DynamicCORS)
-app.add_middleware(PublicModeHeader)
-app.add_middleware(SecurityHeaders)
-app.add_middleware(GZipMiddleware, minimum_size=1024)  # outermost: compresses the finished response, headers already set
+router = APIRouter()  # every engine route; create_app() puts it on an app, then any extra routers, then the static files
 
 
-@app.exception_handler(StarletteHTTPException)
 async def _http_error(request: Request, exc: StarletteHTTPException):
     """Keep the old `detail` string and add the machine-readable `error` block."""
     return JSONResponse(
@@ -68,7 +51,6 @@ async def _http_error(request: Request, exc: StarletteHTTPException):
     )
 
 
-@app.exception_handler(Exception)
 async def _unexpected_error(request: Request, exc: Exception):
     """Last-resort net behind ErrorGuard (which normally answers first, with every header). Same body; the traceback goes to the log only."""
     logging.getLogger("uvicorn.error").error("unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path, exc_info=exc)
@@ -77,10 +59,11 @@ async def _unexpected_error(request: Request, exc: Exception):
     return JSONResponse({"detail": message, "error": error}, status_code=500)
 
 
-@app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, exc: RequestValidationError):
     problems = exc.errors()
-    if request.url.path.startswith("/v1/billing/"):
+    # the route that matched, not the URL: under a sub-app mount (host.mount("/engine", app)) the URL carries the mount prefix
+    route = request.scope.get("route")
+    if (getattr(route, "path", None) or request.url.path).startswith(request.app.state.redact_422):
         # a rejected checkout/claim body holds an email, a claim token or a key: never echo it back
         problems = [{k: v for k, v in p.items() if k not in ("input", "ctx")} for p in problems]
     first = problems[0] if problems else {}
@@ -229,7 +212,7 @@ async def _upstream(fn, *args):
         raise ApiError(502, "upstream_unavailable", str(e))
 
 
-@app.post(
+@router.post(
     "/v1/fires", dependencies=[Depends(limits.rate_limit)], tags=["recent"],
     summary="NASA FIRMS active fire detections inside a polygon", description=discovery.FIRES_DESCRIPTION, responses=discovery.ERROR_RESPONSES,
 )
@@ -239,7 +222,7 @@ async def fires(req: FiresRequest):
     return {**res, "method": FIRES_NOTE}
 
 
-@app.post(
+@router.post(
     "/v1/dist-alerts", dependencies=[Depends(limits.rate_limit)], tags=["recent"],
     summary="NASA OPERA DIST-ALERT vegetation disturbance alerts (UNVERIFIED)", description=discovery.DIST_DESCRIPTION, responses=discovery.ERROR_RESPONSES,
 )
@@ -249,7 +232,7 @@ async def dist_alerts(req: DistRequest):
     return {**{k: (round(v, 3) if isinstance(v, float) else v) for k, v in res.items()}, "method": DIST_NOTE}
 
 
-@app.post(
+@router.post(
     "/v1/imagery", dependencies=[Depends(limits.imagery_rate_limit)], tags=["check"],
     summary="Before and after satellite imagery suggestions for a polygon (NASA GIBS), no tree cover reads",
     description=discovery.IMAGERY_DESCRIPTION, responses=discovery.IMAGERY_RESPONSES,
@@ -262,7 +245,7 @@ def imagery_for_plot(req: ImageryRequest):
     return imagery.suggest(geom.centroid.y, req.from_year, req.to_year)
 
 
-@app.post(
+@router.post(
     "/v1/imagery-dates", dependencies=[Depends(limits.imagery_dates_rate_limit)], tags=["check"],
     summary="Nearest less cloudy days of NASA HLS imagery over a polygon (NASA CMR scene metadata)",
     description=discovery.IMAGERY_DATES_DESCRIPTION, responses=discovery.IMAGERY_DATES_RESPONSES,
@@ -314,19 +297,19 @@ def _page(request, key, build, headers=None):
     return HTMLResponse(html, headers=out)
 
 
-@app.get("/docs", include_in_schema=False)
-def swagger_docs():
+@router.get("/docs", include_in_schema=False)
+def swagger_docs(request: Request):
     _interactive_docs_off()
-    return get_swagger_ui_html(openapi_url=app.openapi_url, title=f"{app.title} - Swagger UI")
+    return get_swagger_ui_html(openapi_url=request.app.openapi_url, title=f"{request.app.title} - Swagger UI")
 
 
-@app.get("/redoc", include_in_schema=False)
-def redoc_docs():
+@router.get("/redoc", include_in_schema=False)
+def redoc_docs(request: Request):
     _interactive_docs_off()
-    return get_redoc_html(openapi_url=app.openapi_url, title=f"{app.title} - ReDoc")
+    return get_redoc_html(openapi_url=request.app.openapi_url, title=f"{request.app.title} - ReDoc")
 
 
-@app.get("/api-docs", include_in_schema=False)
+@router.get("/api-docs", include_in_schema=False)
 def api_docs(request: Request):
     """The human-readable API documentation, built from the models and modules that own the numbers (so it works in public mode)."""
     base = config.base_url(request)
@@ -335,12 +318,12 @@ def api_docs(request: Request):
         {"Content-Security-Policy": config.DOCS_CSP})
 
 
-@app.get("/health", tags=["meta"], summary="Liveness check")
+@router.get("/health", tags=["meta"], summary="Liveness check")
 def health():
     return {"ok": True}
 
 
-@app.get("/v1/web-config", tags=["meta"], summary="Settings the drawing page needs: basemap, which layers are on, polygon size cap")
+@router.get("/v1/web-config", tags=["meta"], summary="Settings the drawing page needs: basemap, which layers are on, polygon size cap")
 def web_config():
     """Used by the drawing page. Holds no credentials; FIRMS, Earthdata and GFW keys stay server side and are never returned."""
     return config.web_config()
@@ -521,7 +504,7 @@ async def run_check(req: CheckRequest):
     return {"summary": summarize_check(out), **out}
 
 
-@app.post(
+@router.post(
     "/v1/check",
     dependencies=[Depends(limits.rate_limit)],
     tags=["check"],
@@ -530,17 +513,17 @@ async def run_check(req: CheckRequest):
     responses=discovery.CHECK_RESPONSES,
 )
 async def check(req: CheckRequest, request: Request, response: Response):
-    rec = keys.current(request)
+    rec = meter_for(request).current(request)
     if rec is None:
         return await run_check(req)  # anonymous: exactly as before
-    await keys.acharge(rec, 1, request)
+    await meter_for(request).charge(rec, 1, request)
     try:
         out = await run_check(req)
     except Exception:
-        await keys.arefund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
+        await meter_for(request).refund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
         raise
-    await keys.arecord_usage(rec, "/v1/check", request)
-    await _set_credits_header(response.headers, rec)
+    await meter_for(request).record_usage(rec, "/v1/check", request)
+    await _set_credits_header(request, response.headers, rec)
     return out
 
 
@@ -570,10 +553,10 @@ class BatchRequest(BaseModel):
 CREDITS_HEADER = "X-Credits-Remaining"
 
 
-async def _set_credits_header(headers, rec):
+async def _set_credits_header(request, headers, rec):
     """Add the balance header. The customer has already been charged and the answer computed, so a store fault while reading the balance
     only drops the header; it never turns the paid answer into an error."""
-    left = await keys.abalance_header(rec)
+    left = await meter_for(request).balance_header(rec)
     if left is not None:
         headers[CREDITS_HEADER] = left
 
@@ -582,13 +565,13 @@ async def _bill_batch(rec, plots, request):
     """Take the credits for the plots of a batch that will really be checked (not the ones that failed to parse), all or nothing.
     Returns how many were taken."""
     n = sum(1 for p in plots if not p.get("parse_error"))
-    await keys.acharge(rec, n, request)
+    await meter_for(request).charge(rec, n, request)
     return n
 
 
 async def _refund_failed(rec, plots, items, request):
     """Give back one credit for every charged plot that did not come back ok: the price is per plot checked."""
-    await keys.arefund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")), request)
+    await meter_for(request).refund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")), request)
 
 
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
@@ -646,7 +629,9 @@ def admit_batch(req: BatchRequest, request: Request):
     3. parse; if the real count is higher than the estimate, take the difference too (so the estimate can never undercharge).
     """
     estimate = batch.estimate_plots(req.csv, req.geojson)
-    cap = keys.keyed_max_batch_plots() if keys.current(request) is not None else config.max_batch_plots()
+    cap = meter_for(request).max_batch_plots(request)
+    if cap is None:
+        cap = config.max_batch_plots()
     if estimate > cap:
         raise ApiError(422, "too_many_plots", f"{estimate} plots sent; the limit is {cap} per request")
     paid = limits.charge_batch(request, estimate) if estimate else 1
@@ -698,7 +683,7 @@ async def run_batch(req: BatchRequest, plots=None):
     }
 
 
-@app.post(
+@router.post(
     "/v1/check-batch",
     dependencies=[Depends(limits.rate_limit)],
     tags=["check"],
@@ -708,18 +693,18 @@ async def run_batch(req: BatchRequest, plots=None):
 )
 async def check_batch(req: BatchRequest, request: Request, response: Response):
     plots = admit_batch(req, request)
-    rec = keys.current(request)
+    rec = meter_for(request).current(request)
     if rec is None:
         return await run_batch(req, plots)  # anonymous: exactly as before
     taken = await _bill_batch(rec, plots, request)
     try:
         out = await run_batch(req, plots)
     except Exception:
-        await keys.arefund(rec, taken, request)
+        await meter_for(request).refund(rec, taken, request)
         raise
     await _refund_failed(rec, plots, out["plots"], request)
-    await keys.arecord_usage(rec, "/v1/check-batch", request)
-    await _set_credits_header(response.headers, rec)
+    await meter_for(request).record_usage(rec, "/v1/check-batch", request)
+    await _set_credits_header(request, response.headers, rec)
     return out
 
 
@@ -758,20 +743,20 @@ async def _report_document(req: ReportRequest, request: Request):
         raise ApiError(422, "invalid_input", "send exactly one of geometry (one plot), geojson (a FeatureCollection) or csv")
     key = report_cache_key(req)
     doc = report.cache_get(key)
-    rec = keys.current(request)
+    rec = meter_for(request).current(request)
     if doc is not None and rec is not None:
-        await keys.acharge(rec, sum(1 for p in doc["plots"] if p.get("ok")), request)  # a cached report is still a report of those plots: the price is per plot that came back ok
+        await meter_for(request).charge(rec, sum(1 for p in doc["plots"] if p.get("ok")), request)  # a cached report is still a report of those plots: the price is per plot that came back ok
     if doc is None:
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
             if rec is not None:
-                await keys.acharge(rec, 1, request)
+                await meter_for(request).charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
             except Exception:
                 if rec is not None:
-                    await keys.arefund(rec, 1, request)
+                    await meter_for(request).refund(rec, 1, request)
                 raise
             res.pop("imagery", None)  # the report is a record of the numbers; the suggested image dates are for the web map
             method = res.pop("method")
@@ -784,7 +769,7 @@ async def _report_document(req: ReportRequest, request: Request):
                 out = await run_batch(req, plots)
             except Exception:
                 if rec is not None:
-                    await keys.arefund(rec, taken, request)
+                    await meter_for(request).refund(rec, taken, request)
                 raise
             if rec is not None:
                 await _refund_failed(rec, plots, out["plots"], request)
@@ -796,7 +781,7 @@ async def _report_document(req: ReportRequest, request: Request):
     return report.build(doc["kind"], doc["request"], doc["plots"], doc["method"], doc["summary"], doc["summary_text"], doc["computed_at"])
 
 
-@app.post(
+@router.post(
     "/v1/report",
     dependencies=[Depends(limits.rate_limit)],
     tags=["report"],
@@ -808,16 +793,16 @@ async def _report_document(req: ReportRequest, request: Request):
 async def make_report(req: ReportRequest, request: Request):
     rep = await _report_document(req, request)
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-    rec = keys.current(request)
+    rec = meter_for(request).current(request)
     if rec is not None:
-        await keys.arecord_usage(rec, "/v1/report", request)
-        await _set_credits_header(headers, rec)
+        await meter_for(request).record_usage(rec, "/v1/report", request)
+        await _set_credits_header(request, headers, rec)
     if req.format == "html":
         return HTMLResponse(report.render_html(rep), headers={**headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
     return JSONResponse(rep, headers={**headers, "Content-Disposition": 'attachment; filename="tree-cover-loss-report.json"'})
 
 
-@app.get(
+@router.get(
     "/v1/overlays", dependencies=[Depends(limits.rate_limit)], tags=["meta"],
     summary="Tile URLs, versions and credit text for the web map layers (satellite imagery, tree cover loss, alerts)",
 )
@@ -826,59 +811,89 @@ async def map_layers():
     return await limits.run_guarded(overlays.build, timeout=20, sem=limits.overlay_slots)
 
 
-@app.get("/llms.txt", response_class=PlainTextResponse, tags=["meta"], summary="Plain-text description of this API for LLMs and agents")
-@app.get("/.well-known/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
+@router.get("/llms.txt", response_class=PlainTextResponse, tags=["meta"], summary="Plain-text description of this API for LLMs and agents")
+@router.get("/.well-known/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
 def llms_txt(request: Request):
     return PlainTextResponse(discovery.render_llms_txt(config.base_url(request), docs=not config.public_mode()), media_type="text/plain; charset=utf-8")
 
 
-@app.get("/.well-known/api-catalog", include_in_schema=False)
+@router.get("/.well-known/api-catalog", include_in_schema=False)
 def api_catalog(request: Request):
     """RFC 9727 API catalog: points machines at the OpenAPI document and llms.txt."""
     return JSONResponse(discovery.api_catalog(config.base_url(request), docs=not config.public_mode()), media_type="application/linkset+json")
 
 
-@app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
+@router.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
 def robots_txt(request: Request):
     return PlainTextResponse(seo.robots_txt(config.base_url(request)), media_type="text/plain; charset=utf-8")
 
 
-@app.get("/sitemap.xml", include_in_schema=False)
+@router.get("/sitemap.xml", include_in_schema=False)
 def sitemap_xml(request: Request):
     return Response(seo.sitemap_xml(config.base_url(request)), media_type="application/xml")
 
 
-@app.get("/.well-known/security.txt", response_class=PlainTextResponse, include_in_schema=False)
+@router.get("/.well-known/security.txt", response_class=PlainTextResponse, include_in_schema=False)
 def security_txt():
     return PlainTextResponse(seo.security_txt(), media_type="text/plain; charset=utf-8")
 
 
 # The drawing page. Mounted last so the API routes above win.
-WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+def default_web_dir():
+    """Where the drawing page lives when create_app() is not told: $WEB_DIR if set (the Dockerfile sets it), else web/ in a repo checkout
+    (pyproject.toml next to the package, the same test hansen._default_cache uses), else None. Installed as a package, the folder above
+    the package is site-packages, whose own web/ folder may belong to another project and must never be served, so no page is mounted
+    and the caller passes web_dir explicitly."""
+    explicit = os.environ.get("WEB_DIR", "").strip()
+    if explicit:
+        return explicit
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "web") if os.path.isfile(os.path.join(root, "pyproject.toml")) else None
 
 
-def _home_page(request: Request):
-    """web/index.html with the head tags that need an absolute URL (canonical, Open Graph, JSON-LD) put in at the <!--seo--> marker."""
-    path = os.path.join(WEB_DIR, "index.html")
-    base = config.base_url(request)
-
-    def build():
-        with open(path, encoding="utf-8") as f:
-            html = f.read()
-        tags = seo.head(base, "/", seo.HOME_TITLE, seo.HOME_DESC, seo.site_graph(base), basic=False)
-        return optiondocs.web_markers(html.replace("<!--seo-->", tags, 1))
-
-    return _page(request, ("home", base, os.stat(path).st_mtime_ns), build)
+_DEFAULT = object()
 
 
-def _allowed_methods(path):
+def _home_page_for(web_dir):
+    """The handler for / and /index.html: web/index.html with the head tags that need an absolute URL (canonical, Open Graph, JSON-LD)
+    put in at the <!--seo--> marker."""
+    path = os.path.join(web_dir, "index.html")
+
+    def home_page(request: Request):
+        base = config.base_url(request)
+
+        def build():
+            with open(path, encoding="utf-8") as f:
+                html = f.read()
+            tags = seo.head(base, "/", seo.HOME_TITLE, seo.HOME_DESC, seo.site_graph(base), basic=False)
+            return optiondocs.web_markers(html.replace("<!--seo-->", tags, 1))
+
+        return _page(request, ("home", base, os.stat(path).st_mtime_ns), build)
+
+    return home_page
+
+
+def _allowed_methods(routes, path):
     """Methods of the API routes that match `path`, for an Allow header. The static mount at / would otherwise answer 404 for the
     wrong method, because Starlette lets a later mount win over a route that matched the path but not the method."""
     found = set()
-    for route in app.routes:
-        if hasattr(route, "path_regex") and getattr(route, "methods", None) and route.path_regex.match(path):
-            found |= set(route.methods)
+    _collect_methods(routes, path, found)
     return sorted(found)
+
+
+def _collect_methods(routes, path, found):
+    """Add to `found` the methods of every route under `routes` that matches `path`. Newer FastAPI wraps each included router in an
+    _IncludedRouter whose real routes (with the prefix already applied) come from effective_candidates(); older FastAPI flattens them
+    into app.routes. Handle both, and never raise: an unreadable branch just contributes nothing."""
+    for route in routes:
+        try:
+            candidates = getattr(route, "effective_candidates", None)
+            if callable(candidates):
+                _collect_methods(candidates(), path, found)
+            elif hasattr(route, "path_regex") and getattr(route, "methods", None) and route.path_regex.match(path):
+                found |= set(route.methods)
+        except Exception:
+            continue
 
 
 class _WebFiles(StaticFiles):
@@ -886,15 +901,15 @@ class _WebFiles(StaticFiles):
 
     async def get_response(self, path, scope):
         full = scope.get("path", "")
-        methods = _allowed_methods(full)
+        methods = _allowed_methods(scope["app"].routes, full)
         if scope["method"] not in ("GET", "HEAD") or (methods and scope["method"] not in methods):
             if methods:
                 raise StarletteHTTPException(405, "Method Not Allowed", headers={"Allow": ", ".join(methods)})
         response = await super().get_response(path, scope)
-        return _with_page_csp(response)
+        return _with_page_csp(response, self.directory)
 
 
-def _with_page_csp(response):
+def _with_page_csp(response, web_dir):
     """Give every static HTML page a Content-Security-Policy, decided from the file that was RESOLVED (not the request string, which
     can spell the same file many ways). The drawing page gets its own policy; any other HTML file (the buy page, which holds a claim
     token and a new key in memory, and anything added later) gets the strict docs policy. A response that sets its own CSP keeps it."""
@@ -903,14 +918,70 @@ def _with_page_csp(response):
         return response
     if not str(response.media_type or response.headers.get("content-type", "")).lower().startswith("text/html"):
         return response
-    drawing_page = os.path.basename(str(path)) == "index.html" and os.path.dirname(os.path.abspath(str(path))) == os.path.abspath(WEB_DIR)
+    drawing_page = os.path.basename(str(path)) == "index.html" and os.path.dirname(os.path.abspath(str(path))) == os.path.abspath(str(web_dir))
     response.headers["Content-Security-Policy"] = config.page_csp() if drawing_page else config.DOCS_CSP
     return response
 
 
-app.include_router(billing.router)  # every route answers 404 until BILLING_ENABLED=true
+def create_app(meter=None, routers=(), web_dir=_DEFAULT):
+    """Build the app: handlers and middleware, the engine routes, the routes of `routers`, and the static files LAST so that nothing
+    registered before them can be shadowed by the mount at /. Routes added to the returned app afterwards are unreachable (the mount at /
+    answers first), so extra routes go in `routers=`, the supported way. `meter` is who identifies, charges and records callers (see metering.py;
+    the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, a folder that does not exist, or one with no index.html, mounts no page)."""
+    web_dir = default_web_dir() if web_dir is _DEFAULT else web_dir
+    meter = default_meter() if meter is None else meter
+    register_error_codes(meter.error_codes())
+    app = FastAPI(
+        lifespan=_lifespan,
+        title="Global deforestation check API",
+        version=__version__,
+        description=discovery.OPENAPI_DESCRIPTION,
+        license_info={"name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only", "url": "https://github.com/Abydin/deforestation-api"},
+        openapi_tags=discovery.OPENAPI_TAGS,
+        docs_url=None,  # /docs and /redoc are routes of our own: FastAPI's load their scripts from jsdelivr
+        redoc_url=None,
+    )
 
-if os.path.isdir(WEB_DIR):
-    app.get("/", include_in_schema=False)(_home_page)
-    app.get("/index.html", include_in_schema=False)(_home_page)
-    app.mount("/", _WebFiles(directory=WEB_DIR, html=True), name="web")
+    # Read-only API with no cookies or credentials. Locally any origin may call it; with PUBLIC_MODE on, no origin may unless
+    # CORS_ORIGINS="https://a.example,https://b.example" names it. Last added is outermost, so the header covers every response.
+    app.add_middleware(ErrorGuard)  # innermost: an unhandled error becomes a JSON 500 that every middleware below still wraps
+    app.add_middleware(BodyLimit)
+    app.add_middleware(DynamicCORS)
+    app.add_middleware(PublicModeHeader)
+    app.add_middleware(SecurityHeaders)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)  # outermost: compresses the finished response, headers already set
+
+    app.add_exception_handler(StarletteHTTPException, _http_error)
+    app.add_exception_handler(Exception, _unexpected_error)
+    app.add_exception_handler(RequestValidationError, _validation_error)
+
+    app.include_router(router)
+    mounted = (*meter.routers(), *routers)  # the meter's own routes (billing, for the in-tree key store), then the caller's
+    for extra in mounted:
+        app.include_router(extra)
+    # A billing body holds an email, a claim token or a key, so wherever the billing router is mounted its 422s never echo the input.
+    app.state.meter = meter
+    app.state.redact_422 = tuple(meter.redact_422_prefixes()) + (("/v1/billing/",) if billing.router in mounted else ())
+
+    if web_dir and os.path.isfile(os.path.join(web_dir, "index.html")):  # a folder without the page mounts nothing: / answers 404, never a 500
+        home_page = _home_page_for(web_dir)
+        app.get("/", include_in_schema=False)(home_page)
+        app.get("/index.html", include_in_schema=False)(home_page)
+        app.mount("/", _WebFiles(directory=web_dir, html=True), name="web")
+    return app
+
+
+_default_app = None
+_default_app_lock = threading.Lock()
+
+
+def __getattr__(name):
+    """`app` is built on first access, so importing this module has no side effect: `uvicorn deforestation_engine.main:app` and
+    `from deforestation_engine.main import app` get the default app (the in-tree key store), built once."""
+    global _default_app
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    with _default_app_lock:
+        if _default_app is None:
+            _default_app = create_app()
+    return _default_app

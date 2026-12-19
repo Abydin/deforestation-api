@@ -11,7 +11,7 @@ Data layout (verified from the bucket listing and file headers, see scripts/buil
 Cloud Storage bucket forest_typology, anonymous reads work and it is not Requester Pays. 37,166 Cloud Optimized GeoTIFFs named
 raster_<UTM zone><MGRS latitude band>_10_<row>_<col>.tif, each zone and band cut into a 10 x 10 grid. Each file is in its own
 UTM projection (EPSG:326xx north, 327xx south), 10 m pixels, uint8, zstd, 512 pixel blocks, overviews 2 to 32. The grid lines are
-rounded to the block size, so tile sizes differ; app/natural_forest_index.json records every tile's edges. Nothing is downloaded:
+rounded to the block size, so tile sizes differ; deforestation_engine/natural_forest_index.json records every tile's edges. Nothing is downloaded:
 only the window a plot needs is read over HTTP range requests, then resampled to the 1/12000 degree grid (exactly 1/3 of a Hansen
 pixel) so each Hansen pixel holds a 3x3 block, the same arrangement as worldcover.py and jrc.py.
 

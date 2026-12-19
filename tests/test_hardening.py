@@ -13,9 +13,9 @@ from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 from shapely.geometry import Polygon
 
-from app import apidocs, config, deadline, discovery, errors, forest_typology, hansen, jrc, limits, natural_forest, worldcover
-from app.errors import ApiError
-from app.main import app
+from deforestation_engine import apidocs, config, deadline, discovery, errors, forest_typology, hansen, jrc, limits, natural_forest, worldcover
+from deforestation_engine.errors import ApiError
+from deforestation_engine.main import app
 
 ROOT = Path(__file__).resolve().parent.parent
 client = TestClient(app, raise_server_exceptions=False)
@@ -203,7 +203,7 @@ def test_page_render_is_memoised(monkeypatch):
     calls = []
     real = apidocs.render
     monkeypatch.setattr(apidocs, "render", lambda *a, **k: calls.append(1) or real(*a, **k))
-    from app import main
+    from deforestation_engine import main
     main._PAGE_CACHE.clear()
     for _ in range(3):
         assert client.get("/api-docs").status_code == 200
@@ -253,6 +253,30 @@ def test_get_on_a_post_endpoint_is_405_with_allow(path):
     r = client.get(path)
     assert r.status_code == 405 and r.headers.get("allow") == "POST"
     assert r.json()["error"]["code"] == "http_error"
+
+
+def test_allowed_methods_sees_routes_in_nested_included_routers(tmp_path):
+    """_allowed_methods must find routes whether FastAPI flattens included routers (old) or wraps them (new), nested or not."""
+    from fastapi import APIRouter, FastAPI
+
+    from deforestation_engine.main import _WebFiles, _allowed_methods
+
+    inner, outer = APIRouter(), APIRouter()
+
+    @inner.post("/leaf")
+    def leaf():
+        return {}
+
+    outer.include_router(inner, prefix="/inner")
+    app_ = FastAPI()
+    app_.include_router(outer, prefix="/outer")
+    assert _allowed_methods(app_.routes, "/outer/inner/leaf") == ["POST"]
+    assert _allowed_methods(app_.routes, "/outer/inner/nope") == []
+
+    (tmp_path / "index.html").write_text("<p>x</p>")
+    app_.mount("/", _WebFiles(directory=str(tmp_path), html=True), name="web")
+    r = TestClient(app_).get("/outer/inner/leaf")
+    assert r.status_code == 405 and r.headers.get("allow") == "POST"
 
 
 def test_apidocs_describes_the_get_on_post_behaviour_and_retry_after():

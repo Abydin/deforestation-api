@@ -2,8 +2,8 @@ import numpy as np
 from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 
-from app import hansen
-from app.main import app
+from deforestation_engine import hansen
+from deforestation_engine.main import app
 from webpage import page_source
 
 client = TestClient(app)

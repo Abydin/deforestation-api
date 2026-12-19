@@ -1,12 +1,12 @@
-"""Every option and result field is explained, from one source (app/optiondocs.py), and the page, docs, OpenAPI, llms.txt and README agree."""
+"""Every option and result field is explained, from one source (deforestation_engine/optiondocs.py), and the page, docs, OpenAPI, llms.txt and README agree."""
 import os
 import re
 from html import escape
 
 from fastapi.testclient import TestClient
 
-from app import apidocs, optiondocs
-from app.main import BatchRequest, CheckRequest, app
+from deforestation_engine import apidocs, optiondocs
+from deforestation_engine.main import BatchRequest, CheckRequest, app
 
 client = TestClient(app)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

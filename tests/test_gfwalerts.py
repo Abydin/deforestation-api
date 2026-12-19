@@ -9,7 +9,7 @@ import pytest
 from rasterio import MemoryFile
 from shapely.geometry import box, shape
 
-from app import gfwalerts, nasa, recent
+from deforestation_engine import gfwalerts, nasa, recent
 
 HERE = os.path.dirname(__file__)
 TODAY = date(2026, 12, 12)
@@ -252,8 +252,8 @@ def test_check_reports_alert_source_and_freshest_date_and_validates_inputs(monke
     from fastapi.testclient import TestClient
     from rasterio.transform import from_origin
 
-    from app import hansen
-    from app.main import app
+    from deforestation_engine import hansen
+    from deforestation_engine.main import app
 
     client = TestClient(app)
     poly = {"type": "Polygon", "coordinates": [[[114.0, 1.0], [114.01, 1.0], [114.01, 1.01], [114.0, 1.01], [114.0, 1.0]]]}

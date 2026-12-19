@@ -1,4 +1,4 @@
-"""Build app/forest_typology_index.json: where every Forest Typology (ForTy) v2 beta tile sits.
+"""Build deforestation_engine/forest_typology_index.json: where every Forest Typology (ForTy) v2 beta tile sits.
 
 The bucket (gs://nature-trace, public, anonymous) has no manifest. Files are named
 export_rasters/forest_typology/v2_beta/<year>/raster_<utm zone><mgrs lat band>_20_<row>_<col>.tif, each zone and band is cut
@@ -15,7 +15,7 @@ Orientation: every tile checked is stored south-up (positive y pixel size, row 0
 index records geographic extents (west, south, east, north), never raw bounds order. forest_typology.py reads with the file's own transform.
 
 Usage:  .venv/bin/python scripts/build_forest_typology_index.py [--check N]
-Needs network. Takes a few minutes. Writes app/forest_typology_index.json.
+Needs network. Takes a few minutes. Writes deforestation_engine/forest_typology_index.json.
 """
 import argparse
 import json
@@ -36,7 +36,7 @@ YEARS = list(range(2017, 2026))
 REF_YEAR = 2025
 GRID = 20
 BASE = f"https://storage.googleapis.com/{BUCKET}/{PREFIX}"
-OUT = Path(__file__).resolve().parent.parent / "app" / "forest_typology_index.json"
+OUT = Path(__file__).resolve().parent.parent / "deforestation_engine" / "forest_typology_index.json"
 NAME = re.compile(rf"raster_(\d+)([A-Z])_{GRID}_(\d+)_(\d+)\.tif$")
 
 

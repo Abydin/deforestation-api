@@ -1,4 +1,4 @@
--- Schema for the optional Postgres key store (app/keys_postgres.py, selected by KEYS_DATABASE_URL).
+-- Schema for the optional Postgres key store (deforestation_engine/keys_postgres.py, selected by KEYS_DATABASE_URL).
 -- Run it ONCE, by the operator, as the project owner (the `postgres` role in the Supabase SQL editor). The app never runs it and
 -- never creates anything: it assumes the schema and tables below exist. Safe to run again (everything is IF NOT EXISTS / guarded).
 --
@@ -22,7 +22,7 @@
 --   safe to repeat, and they apply to NEW connections of the role, so they are not part of the idempotent script below):
 --     ALTER ROLE deforestation_api SET statement_timeout = '5s';   -- no statement of this app needs longer; a stuck one is cancelled
 --     ALTER ROLE deforestation_api CONNECTION LIMIT 10;            -- the app opens one short connection per call, 8 at a time at most
---   (CONNECTION LIMIT 10 leaves headroom over the app's 8 store threads, see STORE_THREADS in app/keys.py; keep it above that number.
+--   (CONNECTION LIMIT 10 leaves headroom over the app's 8 store threads, see STORE_THREADS in deforestation_engine/keys.py; keep it above that number.
 --   Behind Supabase's pooler the limit applies to the pooler's server connections for this role.) Check with:
 --     SELECT rolconnlimit, rolconfig FROM pg_roles WHERE rolname = 'deforestation_api';
 

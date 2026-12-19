@@ -7,9 +7,9 @@ import time
 import httpx
 import pytest
 
-from app import keys, limits
-from app.errors import ApiError
-from app.main import app
+from deforestation_engine import keys, limits
+from deforestation_engine.errors import ApiError
+from deforestation_engine.main import app
 from test_keys_billing import make_key
 
 DELAY = 0.2

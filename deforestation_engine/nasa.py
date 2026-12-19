@@ -4,6 +4,8 @@ FIRMS needs a free MAP_KEY in the FIRMS_MAP_KEY env var (or a gitignored .env fi
 DIST-ALERT granule search is public, but the data files need an Earthdata login:
 set EARTHDATA_TOKEN (env or the gitignored .env; generate it yourself at urs.earthdata.nasa.gov) or add a
 urs.earthdata.nasa.gov entry to ~/.netrc. That path is UNVERIFIED end to end.
+
+The .env file is read only from a repo checkout (the folder above the package). Installed as a package, set these as environment variables.
 """
 import csv
 import io
@@ -49,7 +51,12 @@ def require_shared_keys_allowed():
 
 
 def _env_file_value(name):
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    """A value from the .env beside the package, read only in a repo checkout (pyproject.toml next to the package, the same test
+    hansen._default_cache uses). Installed as a package, that folder is site-packages, whose .env would belong to something else."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not os.path.isfile(os.path.join(root, "pyproject.toml")):
+        return None
+    path = os.path.join(root, ".env")
     try:
         with open(path) as f:
             for line in f:

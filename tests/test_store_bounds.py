@@ -9,8 +9,8 @@ import anyio
 import httpx
 import pytest
 
-from app import keys, limits
-from app.main import app
+from deforestation_engine import keys, limits
+from deforestation_engine.main import app
 from test_keys_billing import make_key
 
 DELAY = 0.2

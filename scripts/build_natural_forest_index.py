@@ -1,4 +1,4 @@
-"""Build app/natural_forest_index.json: where every Natural Forests of the World 2020 tile sits.
+"""Build deforestation_engine/natural_forest_index.json: where every Natural Forests of the World 2020 tile sits.
 
 The bucket has no manifest. Files are named raster_<utm zone><mgrs lat band>_10_<row>_<col>.tif, each zone and band
 is cut into a 10 x 10 grid, but the cut lines are rounded to the 512 pixel block size so tile sizes differ. Row and
@@ -6,7 +6,7 @@ column edges are shared by every tile in the same row or column, so reading the 
 per column recovers the whole grid. The script checks that those edges are consistent, then spot checks random tiles.
 
 Usage:  .venv/bin/python scripts/build_natural_forest_index.py [--check N]
-Needs network. Takes a few minutes. Writes app/natural_forest_index.json.
+Needs network. Takes a few minutes. Writes deforestation_engine/natural_forest_index.json.
 """
 import argparse
 import json
@@ -23,7 +23,7 @@ import rasterio
 BUCKET = "forest_typology"
 PREFIX = "natural_forest_2020_v1_0/"
 BASE = f"https://storage.googleapis.com/{BUCKET}/{PREFIX}"
-OUT = Path(__file__).resolve().parent.parent / "app" / "natural_forest_index.json"
+OUT = Path(__file__).resolve().parent.parent / "deforestation_engine" / "natural_forest_index.json"
 NAME = re.compile(r"raster_(\d+)([A-Z])_10_(\d)_(\d)\.tif$")
 
 
