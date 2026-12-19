@@ -1,4 +1,4 @@
-"""stdio MCP server. A thin shell: input schemas and descriptions here, all logic in app.agent_tools,
+"""stdio MCP server. A thin shell: input schemas and descriptions here, all logic in deforestation_engine.agent_tools,
 which calls the same pipeline as the HTTP API.
 
 Run:  python -m mcp_server
@@ -10,8 +10,8 @@ from mcp.server.fastmcp.exceptions import ToolError as McpToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from app import agent_tools as tools
-from app import hansen, recent
+from deforestation_engine import agent_tools as tools
+from deforestation_engine import hansen, recent
 
 INSTRUCTIONS = (
     "Tree cover loss checks for plots worldwide (60S to 80N). Results are satellite-detected tree cover loss, not legal "

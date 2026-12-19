@@ -15,12 +15,12 @@ from fastapi.testclient import TestClient
 from rasterio.transform import Affine, from_origin
 from rasterio.warp import transform as warp_transform
 
-from app import agent_tools as tools
-from app import batch, hansen, main, report
-from app import forest_typology as ft
-from app.main import app
+from deforestation_engine import agent_tools as tools
+from deforestation_engine import batch, hansen, main, report
+from deforestation_engine import forest_typology as ft
+from deforestation_engine.main import app
 from webpage import page_source
-from app.summary import CAVEAT, summarize_check
+from deforestation_engine.summary import CAVEAT, summarize_check
 from test_api import SQUARE, fake_read
 from test_natural_forest import BAND, LAT, LON, ZONE, expected_value, square, window
 from test_summary import BANNED
@@ -608,7 +608,7 @@ def test_decimated_flag_reaches_the_response(monkeypatch, hansen_fake):
 
 
 def test_works_next_to_the_other_blocks(monkeypatch, hansen_fake):
-    from app import jrc, natural_forest
+    from deforestation_engine import jrc, natural_forest
 
     monkeypatch.setattr(jrc, "read_forest_fraction", lambda x, y, r, c: (np.ones((r, c), dtype=np.float32), False))
     monkeypatch.setattr(natural_forest, "read_natural_fraction", lambda x, y, r, c: (np.ones((r, c), dtype=np.float32), np.zeros((r, c), dtype=np.float32), False))

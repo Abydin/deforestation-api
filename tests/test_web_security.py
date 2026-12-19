@@ -70,7 +70,7 @@ import hashlib  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.main import app  # noqa: E402
+from deforestation_engine.main import app  # noqa: E402
 
 client = TestClient(app)
 VENDOR = os.path.join(WEB, "vendor")

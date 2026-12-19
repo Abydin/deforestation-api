@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from app import agent_tools as t
-from app import hansen, main, recent
+from deforestation_engine import agent_tools as t
+from deforestation_engine import hansen, main, recent
 from test_api import fake_read
 
 BBOX = [7.0, 6.0, 7.01, 6.01]
@@ -133,7 +133,7 @@ def test_cap_output_truncates_and_keeps_summary_and_says_so():
 
 def test_upstream_busy_becomes_structured_error(monkeypatch):
     monkeypatch.setattr(hansen, "read_window", fake_read)
-    from app import limits
+    from deforestation_engine import limits
 
     def busy(*a, **k):
         raise limits.ApiError(503, "server_busy", "server is busy, retry shortly")

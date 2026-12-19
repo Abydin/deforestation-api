@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 from starlette.requests import Request
 
-from app import hansen, limits
-from app.main import app
+from deforestation_engine import hansen, limits
+from deforestation_engine.main import app
 
 client = TestClient(app)
 SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.01], [7.0, 6.01], [7.0, 6.0]]]}

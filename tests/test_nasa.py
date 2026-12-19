@@ -5,8 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 from shapely.geometry import shape
 
-from app import nasa
-from app.main import app
+from deforestation_engine import nasa
+from deforestation_engine.main import app
 
 client = TestClient(app)
 SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.01], [7.0, 6.01], [7.0, 6.0]]]}

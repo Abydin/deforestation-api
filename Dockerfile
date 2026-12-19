@@ -18,7 +18,7 @@ COPY requirements-docker.txt .
 RUN pip install --require-hashes --no-deps -r requirements-docker.txt
 
 # The code is owned by root and read-only for the app user, which can write only the tile cache below.
-COPY app ./app
+COPY deforestation_engine ./deforestation_engine
 COPY web ./web
 # The AGPL-3.0 licence text and the data attributions ship with the image.
 COPY LICENSE DATA-LICENCES.md ./
@@ -36,4 +36,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import os,sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('PORT','7860'), timeout=4).status == 200 else 1)"
 
 # One worker on purpose: the rate limiter and concurrency cap are in memory, per process.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
+CMD ["sh", "-c", "exec uvicorn deforestation_engine.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

@@ -1,6 +1,6 @@
 import pytest
 
-from app import forest_typology, jrc, keys, limits, nasa, natural_forest, tilecache, worldcover
+from deforestation_engine import forest_typology, jrc, keys, limits, nasa, natural_forest, tilecache, worldcover
 
 
 @pytest.fixture(autouse=True)

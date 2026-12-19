@@ -8,8 +8,8 @@ pytest.importorskip("mcp")
 
 from mcp.server.fastmcp.exceptions import ToolError  # noqa: E402
 
-from app import agent_tools as t  # noqa: E402
-from app import hansen  # noqa: E402
+from deforestation_engine import agent_tools as t  # noqa: E402
+from deforestation_engine import hansen  # noqa: E402
 from mcp_server.server import mcp  # noqa: E402
 from test_api import fake_read  # noqa: E402
 
@@ -85,7 +85,7 @@ def test_check_many_errors_carry_code_and_hint():
 def test_forest_typology_option_is_exposed_defaults_on_and_reaches_the_pipeline(monkeypatch):
     import numpy as np
 
-    from app import forest_typology as ft
+    from deforestation_engine import forest_typology as ft
 
     ts = tools()
     p = ts["check_deforestation"].inputSchema["properties"]

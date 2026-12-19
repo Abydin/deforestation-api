@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from app import main, publicmode
+from deforestation_engine import main, publicmode
 from test_keys_billing import billing_on, client, mocked  # noqa: F401  (fixtures)
 
 

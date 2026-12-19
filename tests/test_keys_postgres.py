@@ -14,10 +14,10 @@ import types
 import pytest
 from fastapi.testclient import TestClient
 
-from app import keys, keys_postgres
-from app.errors import ApiError
-from app.keys_postgres import PostgresKeyStore
-from app.main import app
+from deforestation_engine import keys, keys_postgres
+from deforestation_engine.errors import ApiError
+from deforestation_engine.keys_postgres import PostgresKeyStore
+from deforestation_engine.main import app
 
 URL = "postgresql://deforestation_api:s3cr3t-pw@db.example.invalid:6543/postgres"
 

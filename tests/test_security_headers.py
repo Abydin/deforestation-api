@@ -6,8 +6,8 @@ from urllib.parse import urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, hansen, overlays
-from app.main import app
+from deforestation_engine import config, hansen, overlays
+from deforestation_engine.main import app
 from test_api import SQUARE, fake_read
 from webpage import WEB, page_source
 

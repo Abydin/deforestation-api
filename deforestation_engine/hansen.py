@@ -4,7 +4,7 @@ Data: UMD / Hansen et al. Global Forest Change v1.13 (2000 to 2025), 30 m,
 public tiles, worldwide between 80N and 60S. HANSEN_BASE can point at a local folder of the same files.
 A local cache of Cloud Optimized GeoTIFFs in HANSEN_CACHE (default data/hansen) is preferred when a
 tile is present there. A tile that is missing is read over HTTP and, unless HANSEN_AUTOCACHE=0, also
-queued for background caching (app/tilecache.py), so the next request for that area is fast.
+queued for background caching (deforestation_engine/tilecache.py), so the next request for that area is fast.
 scripts/fetch_tiles.py pre-fetches tiles by name or bounding box.
 """
 import math

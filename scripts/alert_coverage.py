@@ -11,7 +11,7 @@ import sys
 sys.path.insert(0, ".")
 from shapely.geometry import Point  # noqa: E402
 
-from app import gfwalerts, nasa  # noqa: E402
+from deforestation_engine import gfwalerts, nasa  # noqa: E402
 
 SITES = [
     ("Brazil, Rondonia", -62.5, -10.8), ("Brazil, central Amazon", -60.0, -3.0), ("Peru, Madre de Dios", -70.5, -12.5),

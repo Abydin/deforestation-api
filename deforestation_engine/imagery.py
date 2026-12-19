@@ -1,7 +1,7 @@
 """Before and after satellite imagery suggestions for a check, from NASA GIBS only. Pure functions, no network.
 
 Nothing here fetches, renders or stores an image. For a plot's latitude and the two years of a check it says which GIBS layer to
-show, the tile URL template (taken from app.overlays, never repeated here), the credit text and a suggested date inside the local
+show, the tile URL template (taken from deforestation_engine.overlays, never repeated here), the credit text and a suggested date inside the local
 dry season, or why a year has no imagery. The web page then loads the tiles straight from NASA.
 
 Facts checked live against the GIBS WMTS capabilities (https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/1.0.0/WMTSCapabilities.xml)

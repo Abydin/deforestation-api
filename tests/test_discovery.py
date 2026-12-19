@@ -1,10 +1,10 @@
 """HTTP discovery and machine-readable errors."""
 from fastapi.testclient import TestClient
 
-from app import hansen, limits
+from deforestation_engine import hansen, limits
 from test_api import fake_read
-from app.discovery import ERROR_CODES
-from app.main import app
+from deforestation_engine.discovery import ERROR_CODES
+from deforestation_engine.main import app
 
 client = TestClient(app)
 SQUARE = {"type": "Polygon", "coordinates": [[[7.0, 6.0], [7.01, 6.0], [7.01, 6.01], [7.0, 6.01], [7.0, 6.0]]]}

@@ -7,9 +7,9 @@ from html import unescape
 import pytest
 from fastapi.testclient import TestClient
 
-from app import apidocs, config, discovery, forest_typology, hansen, limits, nasa
-from app.errors import ERROR_CODES
-from app.main import BatchRequest, CheckRequest, DistRequest, FiresRequest, ImageryRequest, ReportRequest, app
+from deforestation_engine import apidocs, config, discovery, forest_typology, hansen, limits, nasa
+from deforestation_engine.errors import ERROR_CODES
+from deforestation_engine.main import BatchRequest, CheckRequest, DistRequest, FiresRequest, ImageryRequest, ReportRequest, app
 from test_api import SQUARE, fake_read
 from webpage import WEB
 
@@ -265,7 +265,7 @@ def test_the_curl_example_is_valid_and_the_documented_response_fields_exist_in_a
     block = section(html, "response-check")
     documented = re.findall(r'<code class="field">([a-z_0-9.]+)</code>', block)
     assert {"summary", "loss_ha_between", "loss_ha_by_year", "forest_ha_at_from_year", "datasets_disagree", "recent_activity", "recent_activity.available"} <= set(documented)
-    sources = " ".join(open(os.path.join(os.path.dirname(WEB), "app", f), encoding="utf-8").read() for f in os.listdir(os.path.join(os.path.dirname(WEB), "app")) if f.endswith(".py") and f != "apidocs.py")
+    sources = " ".join(open(os.path.join(os.path.dirname(WEB), "deforestation_engine", f), encoding="utf-8").read() for f in os.listdir(os.path.join(os.path.dirname(WEB), "deforestation_engine")) if f.endswith(".py") and f != "apidocs.py")
     conditional = {"sub_pixel_plot"}  # documented, but present only for a plot smaller than one pixel (see tests/test_small_plots.py)
     for name in documented:
         if name in conditional:

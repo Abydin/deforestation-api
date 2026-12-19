@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from app import natural_forest as nf
+from deforestation_engine import natural_forest as nf
 
 REAL_READ = nf.read_natural_fraction  # conftest replaces the module attribute for every test
 pytestmark = pytest.mark.skipif(os.environ.get("NATURAL_FOREST_LIVE") != "1", reason="set NATURAL_FOREST_LIVE=1 to read the real map")

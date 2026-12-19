@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 from shapely.geometry import Polygon, shape
 
-from app import forest_typology, hansen, jrc, natural_forest, worldcover
-from app.main import app
+from deforestation_engine import forest_typology, hansen, jrc, natural_forest, worldcover
+from deforestation_engine.main import app
 
 client = TestClient(app, raise_server_exceptions=False)
 PX = hansen.PIXEL_DEG

@@ -63,7 +63,7 @@ def main(argv=None):
     if args.db:
         os.environ["KEYS_DB_PATH"] = args.db
 
-    from app import keys
+    from deforestation_engine import keys
 
     store = keys.store()
     if args.cmd == "create":

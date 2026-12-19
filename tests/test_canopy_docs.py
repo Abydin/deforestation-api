@@ -3,8 +3,8 @@ import os
 
 from fastapi.testclient import TestClient
 
-from app import discovery
-from app.main import app
+from deforestation_engine import discovery
+from deforestation_engine.main import app
 
 client = TestClient(app)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -5,8 +5,8 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from app import batch, hansen, limits, main, recent, report
-from app.main import app
+from deforestation_engine import batch, hansen, limits, main, recent, report
+from deforestation_engine.main import app
 from webpage import page_source
 from test_api import SQUARE, fake_read
 

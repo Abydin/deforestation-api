@@ -19,7 +19,7 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, keys, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
+from . import __version__, apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, keys, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
@@ -42,7 +42,7 @@ async def _lifespan(_app):
 app = FastAPI(
     lifespan=_lifespan,
     title="Global deforestation check API",
-    version="0.3.0",
+    version=__version__,
     description=discovery.OPENAPI_DESCRIPTION,
     license_info={"name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only", "url": "https://github.com/Abydin/deforestation-api"},
     openapi_tags=discovery.OPENAPI_TAGS,

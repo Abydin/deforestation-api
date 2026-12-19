@@ -1,8 +1,8 @@
 """Usage log (written on each successful keyed call) and the `usage` admin command."""
 import sqlite3
 
-from app import keys, main
-from app.errors import ApiError
+from deforestation_engine import keys, main
+from deforestation_engine.errors import ApiError
 from test_keys_billing import CSV3, check, client, hdr, make_key, mocked, run_cli  # noqa: F401  (mocked is an autouse fixture there)
 
 

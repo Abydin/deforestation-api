@@ -40,7 +40,7 @@ def test_docker_top_level_pins_are_exact():
 def test_image_ships_the_licences_and_the_code_is_not_writable_by_the_app_user():
     docker = read("Dockerfile")
     assert "COPY LICENSE DATA-LICENCES.md" in docker
-    app_copies = [l for l in docker.splitlines() if l.startswith("COPY app") or l.startswith("COPY web")]
+    app_copies = [l for l in docker.splitlines() if l.startswith("COPY deforestation_engine") or l.startswith("COPY web")]
     assert len(app_copies) == 2 and not any("--chown" in l for l in app_copies)
     chowns = [l for l in docker.splitlines() if "chown" in l]
     assert len(chowns) == 1 and "/app/data" in chowns[0] and "-R app:app /app/data" in chowns[0]

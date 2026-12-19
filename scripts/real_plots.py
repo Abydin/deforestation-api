@@ -14,7 +14,7 @@ os.environ.setdefault("HANSEN_AUTOCACHE", "0")
 sys.path.insert(0, ".")
 from shapely.geometry import box  # noqa: E402
 
-from app import hansen  # noqa: E402
+from deforestation_engine import hansen  # noqa: E402
 
 PLOTS = {
     # South America

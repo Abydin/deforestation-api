@@ -13,9 +13,9 @@ from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 from shapely.geometry import Polygon
 
-from app import apidocs, config, deadline, discovery, errors, forest_typology, hansen, jrc, limits, natural_forest, worldcover
-from app.errors import ApiError
-from app.main import app
+from deforestation_engine import apidocs, config, deadline, discovery, errors, forest_typology, hansen, jrc, limits, natural_forest, worldcover
+from deforestation_engine.errors import ApiError
+from deforestation_engine.main import app
 
 ROOT = Path(__file__).resolve().parent.parent
 client = TestClient(app, raise_server_exceptions=False)
@@ -203,7 +203,7 @@ def test_page_render_is_memoised(monkeypatch):
     calls = []
     real = apidocs.render
     monkeypatch.setattr(apidocs, "render", lambda *a, **k: calls.append(1) or real(*a, **k))
-    from app import main
+    from deforestation_engine import main
     main._PAGE_CACHE.clear()
     for _ in range(3):
         assert client.get("/api-docs").status_code == 200
