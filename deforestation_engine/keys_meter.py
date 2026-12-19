@@ -2,7 +2,7 @@
 
 Every method forwards to the existing key code with the arguments and the order it always had, looking the function up at call time.
 """
-from . import errors, keys, limits
+from . import billing, errors, keys, limits
 
 
 class KeysMeter:
@@ -38,3 +38,6 @@ class KeysMeter:
 
     def redact_422_prefixes(self):
         return ("/v1/billing/",)
+
+    def routers(self):
+        return (billing.router,)  # every route answers 404 until BILLING_ENABLED=true

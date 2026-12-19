@@ -7,7 +7,7 @@ charge before the work, refund when nothing was checked, record usage only on su
 
 One meter is installed per process (install, called by create_app), the same way the rate limiters are per process.
 """
-from typing import Optional, Protocol, Tuple
+from typing import Optional, Protocol, Sequence, Tuple
 
 
 class Meter(Protocol):
@@ -44,6 +44,10 @@ class Meter(Protocol):
 
     def redact_422_prefixes(self) -> Tuple[str, ...]:
         """Path prefixes whose rejected request bodies must never be echoed in a 422 (they hold emails, keys or tokens)."""
+
+    def routers(self) -> Sequence:
+        """The extra API routers this meter owns (its billing or key-management routes), which create_app mounts. A meter that sells
+        nothing returns none, so a plain engine exposes no billing routes at all."""
 
 
 class NullMeter:
@@ -82,6 +86,9 @@ class NullMeter:
         return {}
 
     def redact_422_prefixes(self):
+        return ()
+
+    def routers(self):
         return ()
 
 

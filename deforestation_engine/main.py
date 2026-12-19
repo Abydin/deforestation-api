@@ -60,7 +60,7 @@ async def _unexpected_error(request: Request, exc: Exception):
 
 async def _validation_error(request: Request, exc: RequestValidationError):
     problems = exc.errors()
-    if request.url.path.startswith(meter().redact_422_prefixes()):
+    if request.url.path.startswith(request.app.state.redact_422):
         # a rejected checkout/claim body holds an email, a claim token or a key: never echo it back
         problems = [{k: v for k, v in p.items() if k not in ("input", "ctx")} for p in problems]
     first = problems[0] if problems else {}
@@ -927,9 +927,11 @@ def create_app(meter=None, routers=(), web_dir=DEFAULT_WEB_DIR):
     app.add_exception_handler(RequestValidationError, _validation_error)
 
     app.include_router(router)
-    app.include_router(billing.router)  # every route answers 404 until BILLING_ENABLED=true
-    for extra in routers:
+    mounted = (*meter.routers(), *routers)  # the meter's own routes (billing, for the in-tree key store), then the caller's
+    for extra in mounted:
         app.include_router(extra)
+    # A billing body holds an email, a claim token or a key, so wherever the billing router is mounted its 422s never echo the input.
+    app.state.redact_422 = tuple(meter.redact_422_prefixes()) + (("/v1/billing/",) if billing.router in mounted else ())
 
     if web_dir and os.path.isdir(web_dir):
         home_page = _home_page_for(web_dir)
