@@ -5,7 +5,7 @@
    - tree cover loss (umd_tree_cover_loss, dynamic tiles): blue = loss year - 2000, alpha > 0 where there is tree cover.
    - alerts (gfw_integrated_alerts, wur_radd_alerts): day = red * 255 + green, days since 2014-12-31 (0 = no alert);
      blue 100..199 = low confidence, 200 and up = high confidence.
-   Same decoding as app/gfwalerts.py and GFW's own front end. */
+   Same decoding as deforestation_engine/gfwalerts.py and GFW's own front end. */
 (function (root) {
   'use strict';
   var EPOCH_MS = Date.UTC(2014, 11, 31);

@@ -910,7 +910,8 @@ def _with_page_csp(response, web_dir):
 
 def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     """Build the app: handlers and middleware, the engine routes, the routes of `routers`, and the static files LAST so that nothing
-    registered before them can be shadowed by the mount at /. `meter` is who identifies, charges and records callers (see metering.py;
+    registered before them can be shadowed by the mount at /. Routes added to the returned app afterwards are unreachable (the mount at /
+    answers first), so extra routes go in `routers=`, the supported way. `meter` is who identifies, charges and records callers (see metering.py;
     the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, or a folder that does not exist, mounts no page)."""
     web_dir = default_web_dir() if web_dir is _DEFAULT else web_dir
     meter = default_meter() if meter is None else meter

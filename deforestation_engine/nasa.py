@@ -4,6 +4,8 @@ FIRMS needs a free MAP_KEY in the FIRMS_MAP_KEY env var (or a gitignored .env fi
 DIST-ALERT granule search is public, but the data files need an Earthdata login:
 set EARTHDATA_TOKEN (env or the gitignored .env; generate it yourself at urs.earthdata.nasa.gov) or add a
 urs.earthdata.nasa.gov entry to ~/.netrc. That path is UNVERIFIED end to end.
+
+The .env file is read only from a repo checkout (the folder above the package). Installed as a package, set these as environment variables.
 """
 import csv
 import io
