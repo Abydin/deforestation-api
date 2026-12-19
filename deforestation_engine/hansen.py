@@ -22,9 +22,17 @@ HANSEN_BASE = os.environ.get(
     "https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13",
 )
 HANSEN_NAME = os.environ.get("HANSEN_NAME", "Hansen_GFC-2025-v1.13")
-HANSEN_CACHE = os.environ.get(
-    "HANSEN_CACHE", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "hansen")
-)
+
+
+def _default_cache():
+    """data/hansen in a repo checkout (pyproject.toml next to the package). Installed as a package, the folder above the package is
+    site-packages, which must never receive a cache, so it is data/hansen under the working directory instead."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    base = root if os.path.isfile(os.path.join(root, "pyproject.toml")) else os.getcwd()
+    return os.path.join(base, "data", "hansen")
+
+
+HANSEN_CACHE = os.environ.get("HANSEN_CACHE", _default_cache())
 LATEST_YEAR = 2025
 MAX_SIDE_DEG = config.max_side_deg()  # refuse polygons whose bounding box is wider or taller than this (docs text; parse_geometry reads config live)
 PIXEL_DEG = 0.00025
