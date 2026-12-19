@@ -12,6 +12,7 @@ counted from the right. A header shorter than N, or an entry that is not an IP a
 import asyncio
 import contextvars
 import ipaddress
+import logging
 import os
 import threading
 import time
@@ -20,7 +21,7 @@ from collections import defaultdict, deque
 from fastapi import Request
 
 from . import config, keys
-from .errors import TIMEOUT_MESSAGE, ApiError
+from .errors import INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError
 from .metering import meter_for
 
 RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.check reads config live
@@ -203,7 +204,8 @@ async def _admit_presented(m, request, plaintext, spend_ip):
     per-key bucket is keyed on m.current(request), so a lax meter would otherwise hand out free, unmetered checks."""
     await m.admit(request, plaintext, spend_ip)
     if m.current(request) is None:
-        raise ApiError(500, "internal_error", "meter admitted a key but attached no record")
+        logging.getLogger("uvicorn.error").error("meter %s admitted a key but attached no record; refusing to serve an unmetered check", type(m).__name__)
+        raise ApiError(500, "internal_error", INTERNAL_MESSAGE)
 
 
 def _spend_ip_hit(ip):

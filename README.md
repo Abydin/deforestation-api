@@ -356,6 +356,7 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 | `FIRMS_MAP_KEY` | unset | Optional, NASA FIRMS fires |
 | `EARTHDATA_TOKEN` | unset | Optional, DIST-ALERT last-resort alerts |
 | `GFW_API_KEY` | unset | Not read by this version: the GFW sources used here need no key, so setting it does nothing |
+| `WEB_DIR` | `web/` in a checkout; the Docker image sets `/app/web` | Folder served at `/` (the drawing page needs `index.html` in it). Unset and not in a checkout, no page is mounted and only the API answers |
 | `HANSEN_CACHE_MAX_MB` | 4096 | Cap on the local tile cache; `HANSEN_AUTOCACHE=0` turns the cache off |
 
 <details>

@@ -2,11 +2,11 @@
 import os
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from deforestation_engine import billing, hansen, main, metering
-from deforestation_engine.errors import ERROR_CODES
+from deforestation_engine.errors import ERROR_CODES, INTERNAL_MESSAGE
 from deforestation_engine.main import create_app
 from deforestation_engine.metering import NullMeter
 
@@ -58,11 +58,15 @@ def test_null_meter_sends_no_credits_header_and_does_not_charge():
 
 
 @pytest.mark.parametrize("path", ["/v1/check", "/v1/imagery-dates"])
-def test_a_lax_meter_that_attaches_nothing_is_a_500_never_a_200(path):
-    r = api(LaxMeter()).post(path, json={"geometry": SQUARE}, headers=KEY)
+def test_a_lax_meter_that_attaches_nothing_is_a_500_never_a_200(path, caplog):
+    with caplog.at_level("ERROR", logger="uvicorn.error"):
+        r = api(LaxMeter()).post(path, json={"geometry": SQUARE}, headers=KEY)
+    assert "LaxMeter admitted a key but attached no record" in caplog.text
+    assert "dfk_" not in caplog.text
     assert r.status_code == 500
     assert r.json()["error"]["code"] == "internal_error"
-    assert "attached no record" in r.json()["detail"]
+    assert r.json()["detail"] == INTERNAL_MESSAGE  # the cause goes to the log, not to the caller
+    assert "attached no record" not in r.text
 
 
 @pytest.mark.parametrize("meter", [RaisingMeter(), AdmitRaisingMeter()])
@@ -73,7 +77,7 @@ def test_a_raising_meter_fails_closed(meter, path):
     assert r.json()["error"]["code"] == "internal_error"
 
 
-def test_an_app_without_a_meter_fails_closed():
+def test_an_app_whose_meter_is_missing_fails_closed():
     app = create_app(NullMeter())
     del app.state.meter
     assert TestClient(app, raise_server_exceptions=False).post("/v1/check", json={}).status_code == 500
@@ -117,6 +121,87 @@ def test_billing_422_is_redacted_whenever_the_billing_router_is_mounted(monkeypa
         assert "SENTINEL" not in r.text
     r = api().post("/v1/check", json={"geometry": "SENTINEL"})  # other routes keep their 422 detail
     assert r.status_code == 422 and "SENTINEL" in r.text
+
+
+class SecretMeter(NullMeter):
+    """Asks for the 422s under /secret/ to be redacted, as the key store does for billing."""
+
+    def redact_422_prefixes(self):
+        return ("/secret/",)
+
+
+def _secret_router(prefix):
+    from pydantic import BaseModel
+
+    class Body(BaseModel):
+        email: str
+
+    r = APIRouter(prefix=prefix)
+
+    @r.post("/claim")
+    def claim(body: Body):
+        return {"ok": True}
+
+    return r
+
+
+def _leak(c, path):
+    r = c.post(path, json={"email": {"leak": "SENTINEL"}})
+    assert r.status_code == 422
+    return r.text
+
+
+def test_422_redaction_follows_the_matched_route_for_a_prefixed_router():
+    c = api(SecretMeter(), routers=[_secret_router("/secret")])
+    assert "SENTINEL" not in _leak(c, "/secret/claim")
+    assert "SENTINEL" in _leak(api(SecretMeter(), routers=[_secret_router("/open")]), "/open/claim")  # other prefixes keep their detail
+
+
+def test_422_redaction_survives_a_sub_app_mount(monkeypatch):
+    monkeypatch.setenv("BILLING_ENABLED", "true")
+    host = FastAPI()
+    host.mount("/engine", create_app(SecretMeter(), routers=[_secret_router("/secret")]))
+    host.mount("/keyed", create_app())
+    c = TestClient(host, raise_server_exceptions=False)
+    assert "SENTINEL" not in _leak(c, "/engine/secret/claim")  # the URL says /engine/secret/..., the route says /secret/...
+    r = c.post("/keyed/v1/billing/checkout", json={"email": {"leak": "SENTINEL"}, "pack": "x"})
+    assert r.status_code == 422 and "SENTINEL" not in r.text
+
+
+def test_a_meter_cannot_override_a_built_in_error_code():
+    class Overriding(NullMeter):
+        def error_codes(self):
+            return {"not_found": "a different hint"}
+
+    before = ERROR_CODES["not_found"]
+    with pytest.raises(ValueError, match="not_found"):
+        create_app(Overriding())
+    assert ERROR_CODES["not_found"] == before
+
+
+def test_a_meter_adds_new_codes_but_the_first_hint_wins():
+    class First(NullMeter):
+        def error_codes(self):
+            return {"seam_test_code": "first"}
+
+    class Second(First):
+        def error_codes(self):
+            return {"seam_test_code": "second"}
+
+    try:
+        create_app(First())
+        create_app(Second())
+        assert ERROR_CODES["seam_test_code"] == "first"
+    finally:
+        ERROR_CODES.pop("seam_test_code", None)
+
+
+def test_web_dir_without_an_index_html_mounts_no_page(tmp_path):
+    (tmp_path / "other.html").write_text("<p>x</p>")
+    c = api(NullMeter(), web_dir=str(tmp_path))
+    assert c.get("/health").status_code == 200
+    for path in ("/", "/index.html", "/other.html"):
+        assert c.get(path).status_code == 404
 
 
 def test_null_meter_leaves_the_error_table_alone():

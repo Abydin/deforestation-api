@@ -85,3 +85,13 @@ def test_dist_endpoint_with_fake_reader(monkeypatch):
 def test_earthdata_token_builds_bearer_header(monkeypatch):
     monkeypatch.setenv("EARTHDATA_TOKEN", "tok")
     assert nasa.earthdata_env() == {"GDAL_HTTP_HEADERS": "Authorization: Bearer tok"}
+
+
+def test_env_file_is_read_only_from_a_checkout(monkeypatch, tmp_path):
+    root = tmp_path / "pkgroot"
+    (root / "pkg").mkdir(parents=True)
+    (root / ".env").write_text("FIRMS_MAP_KEY=from_file\n")
+    monkeypatch.setattr(nasa, "__file__", str(root / "pkg" / "nasa.py"))
+    assert nasa._env_file_value("FIRMS_MAP_KEY") is None  # no pyproject.toml beside the package: installed, site-packages is not ours
+    (root / "pyproject.toml").write_text("")
+    assert nasa._env_file_value("FIRMS_MAP_KEY") == "from_file"

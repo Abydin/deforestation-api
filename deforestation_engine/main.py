@@ -21,7 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from . import __version__, apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
-from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
+from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block, register_error_codes
 from .metering import default_meter, meter_for
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
@@ -61,7 +61,9 @@ async def _unexpected_error(request: Request, exc: Exception):
 
 async def _validation_error(request: Request, exc: RequestValidationError):
     problems = exc.errors()
-    if request.url.path.startswith(request.app.state.redact_422):
+    # the route that matched, not the URL: under a sub-app mount (host.mount("/engine", app)) the URL carries the mount prefix
+    route = request.scope.get("route")
+    if (getattr(route, "path", None) or request.url.path).startswith(request.app.state.redact_422):
         # a rejected checkout/claim body holds an email, a claim token or a key: never echo it back
         problems = [{k: v for k, v in p.items() if k not in ("input", "ctx")} for p in problems]
     first = problems[0] if problems else {}
@@ -912,10 +914,10 @@ def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     """Build the app: handlers and middleware, the engine routes, the routes of `routers`, and the static files LAST so that nothing
     registered before them can be shadowed by the mount at /. Routes added to the returned app afterwards are unreachable (the mount at /
     answers first), so extra routes go in `routers=`, the supported way. `meter` is who identifies, charges and records callers (see metering.py;
-    the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, or a folder that does not exist, mounts no page)."""
+    the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, a folder that does not exist, or one with no index.html, mounts no page)."""
     web_dir = default_web_dir() if web_dir is _DEFAULT else web_dir
     meter = default_meter() if meter is None else meter
-    ERROR_CODES.update(meter.error_codes())
+    register_error_codes(meter.error_codes())
     app = FastAPI(
         lifespan=_lifespan,
         title="Global deforestation check API",
@@ -948,7 +950,7 @@ def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     app.state.meter = meter
     app.state.redact_422 = tuple(meter.redact_422_prefixes()) + (("/v1/billing/",) if billing.router in mounted else ())
 
-    if web_dir and os.path.isdir(web_dir):
+    if web_dir and os.path.isfile(os.path.join(web_dir, "index.html")):  # a folder without the page mounts nothing: / answers 404, never a 500
         home_page = _home_page_for(web_dir)
         app.get("/", include_in_schema=False)(home_page)
         app.get("/index.html", include_in_schema=False)(home_page)

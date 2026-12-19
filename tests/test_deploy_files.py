@@ -32,6 +32,10 @@ def test_docker_requirements_are_a_complete_hash_locked_set():
     assert "--require-hashes" in read("Dockerfile")
 
 
+def test_image_points_the_engine_at_its_web_folder():
+    assert re.search(r"^ENV .*\bWEB_DIR=/app/web(\s|$)", read("Dockerfile"), re.M)
+
+
 def test_docker_top_level_pins_are_exact():
     for l in lines("requirements-docker.in"):
         assert re.fullmatch(r"[A-Za-z0-9_.\-]+==\d[\w.]*", l), l

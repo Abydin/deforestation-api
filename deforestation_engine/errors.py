@@ -35,6 +35,18 @@ ERROR_CODES = {
 # One wording for every 504 from a check: the cause is slow upstream satellite data or a busy server, not the size of the plot.
 TIMEOUT_MESSAGE = "The satellite data for this plot took too long to load, so the check did not finish. This is usually temporary and not caused by the plot."
 
+BUILTIN_ERROR_CODES = dict(ERROR_CODES)  # the public contract as shipped; a meter may add codes, never change these
+
+
+def register_error_codes(extra):
+    """Add a meter's own codes. A code that is built in keeps its hint (a meter naming it with another hint is a bug in the meter, so it
+    fails at create_app time); a code another meter already added keeps the first hint."""
+    for code, hint in (extra or {}).items():
+        if code in BUILTIN_ERROR_CODES and BUILTIN_ERROR_CODES[code] != hint:
+            raise ValueError(f"a meter may not override the built-in error code {code!r}")
+        ERROR_CODES.setdefault(code, hint)
+
+
 INTERNAL_MESSAGE = "The server hit an unexpected problem while handling this request."
 
 _STATUS_DEFAULT = {
