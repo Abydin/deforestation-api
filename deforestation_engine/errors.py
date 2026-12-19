@@ -24,9 +24,7 @@ ERROR_CODES = {
     "upstream_unavailable": "A data provider is down or refused the request. Retry later; the other parts of a check still work.",
     "credentials_missing": "This feature needs a server-side credential that is not configured. It is not something the caller can fix.",
     "invalid_api_key": "Send a valid key in the X-API-Key header (or Authorization: Bearer). Keys start with dfk_. Drop the header to use the free anonymous limits.",
-    "credits_exhausted": "This key has no credits left (or too few for this request). Buy more credits, see buy_url, or drop the key header to use the free anonymous limits.",
-    "billing_not_configured": "Paid credits are not set up on this server. Use the free anonymous limits or run your own copy.",
-    "payment_failed": "The payment could not be started or confirmed. Try again; nothing was charged to your credits.",
+    "wrong_host": "This server does not take API keys. Remove the X-API-Key or Authorization header, or send the key to the service that issued it.",
     "not_found": "Check the path. Endpoints are listed at /llms.txt and /openapi.json.",
     "internal_error": "This is a fault on the server, not in your request. Try again; if it keeps happening, open an issue with the request body.",
     "http_error": "See the message.",
@@ -52,7 +50,6 @@ INTERNAL_MESSAGE = "The server hit an unexpected problem while handling this req
 _STATUS_DEFAULT = {
     404: "not_found",
     401: "invalid_api_key",
-    402: "credits_exhausted",
     413: "payload_too_large",
     422: "invalid_input",
     429: "rate_limited",

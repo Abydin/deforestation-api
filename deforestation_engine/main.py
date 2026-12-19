@@ -20,7 +20,7 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import __version__, apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
+from . import __version__, apidocs, batch, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block, register_error_codes
 from .metering import default_meter, meter_for
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
@@ -251,7 +251,7 @@ def imagery_for_plot(req: ImageryRequest):
     description=discovery.IMAGERY_DATES_DESCRIPTION, responses=discovery.IMAGERY_DATES_RESPONSES,
 )
 async def imagery_dates(req: ImageryDatesRequest):
-    """One public NASA CMR metadata search, no image read. Shares the /v1/imagery rate-limit bucket for anonymous calls (a presented key is authenticated: 401 or 402, a valid key uses its own bucket; no credit is charged, it is a lookup) and runs in its own two light slots, so it never queues behind a check or takes the layer list's slots."""
+    """One public NASA CMR metadata search, no image read. Shares the /v1/imagery rate-limit bucket for anonymous calls (a lookup, not a check) and runs in its own two light slots, so it never queues behind a check or takes the layer list's slots."""
     if req.date < cloudcover.FIRST_DATE:
         raise ApiError(422, "invalid_input", f"date must be {cloudcover.FIRST_DATE.isoformat()} or later: NASA HLS imagery does not exist before then")
     geom = parse_geometry(req.geometry)
@@ -519,8 +519,8 @@ async def check(req: CheckRequest, request: Request, response: Response):
     await meter_for(request).charge(rec, 1, request)
     try:
         out = await run_check(req)
-    except Exception:
-        await meter_for(request).refund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
+    except BaseException:  # not Exception: a client that disconnects cancels the request, and a plot that was not checked is not paid for
+        await meter_for(request).refund(rec, 1, request)  # a fault, a refused plot or a disconnect: nothing was checked
         raise
     await meter_for(request).record_usage(rec, "/v1/check", request)
     await _set_credits_header(request, response.headers, rec)
@@ -699,7 +699,7 @@ async def check_batch(req: BatchRequest, request: Request, response: Response):
     taken = await _bill_batch(rec, plots, request)
     try:
         out = await run_batch(req, plots)
-    except Exception:
+    except BaseException:  # includes a client disconnect (cancellation)
         await meter_for(request).refund(rec, taken, request)
         raise
     await _refund_failed(rec, plots, out["plots"], request)
@@ -754,7 +754,7 @@ async def _report_document(req: ReportRequest, request: Request):
                 await meter_for(request).charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
-            except Exception:
+            except BaseException:  # includes a client disconnect (cancellation)
                 if rec is not None:
                     await meter_for(request).refund(rec, 1, request)
                 raise
@@ -767,7 +767,7 @@ async def _report_document(req: ReportRequest, request: Request):
             taken = await _bill_batch(rec, plots, request) if rec is not None else 0
             try:
                 out = await run_batch(req, plots)
-            except Exception:
+            except BaseException:  # includes a client disconnect (cancellation)
                 if rec is not None:
                     await meter_for(request).refund(rec, taken, request)
                 raise
@@ -911,8 +911,8 @@ class _WebFiles(StaticFiles):
 
 def _with_page_csp(response, web_dir):
     """Give every static HTML page a Content-Security-Policy, decided from the file that was RESOLVED (not the request string, which
-    can spell the same file many ways). The drawing page gets its own policy; any other HTML file (the buy page, which holds a claim
-    token and a new key in memory, and anything added later) gets the strict docs policy. A response that sets its own CSP keeps it."""
+    can spell the same file many ways). The drawing page gets its own policy; any other HTML file (a page a service adds,
+    and anything added later) gets the strict docs policy. A response that sets its own CSP keeps it."""
     path = getattr(response, "path", None)
     if path is None or "content-security-policy" in response.headers:
         return response
@@ -927,7 +927,7 @@ def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     """Build the app: handlers and middleware, the engine routes, the routes of `routers`, and the static files LAST so that nothing
     registered before them can be shadowed by the mount at /. Routes added to the returned app afterwards are unreachable (the mount at /
     answers first), so extra routes go in `routers=`, the supported way. `meter` is who identifies, charges and records callers (see metering.py;
-    the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, a folder that does not exist, or one with no index.html, mounts no page)."""
+    the plain anonymous NullMeter when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, a folder that does not exist, or one with no index.html, mounts no page)."""
     web_dir = default_web_dir() if web_dir is _DEFAULT else web_dir
     meter = default_meter() if meter is None else meter
     register_error_codes(meter.error_codes())
@@ -956,12 +956,10 @@ def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     app.add_exception_handler(RequestValidationError, _validation_error)
 
     app.include_router(router)
-    mounted = (*meter.routers(), *routers)  # the meter's own routes (billing, for the in-tree key store), then the caller's
-    for extra in mounted:
+    for extra in (*meter.routers(), *routers):  # the meter's own routes first, then the caller's
         app.include_router(extra)
-    # A billing body holds an email, a claim token or a key, so wherever the billing router is mounted its 422s never echo the input.
     app.state.meter = meter
-    app.state.redact_422 = tuple(meter.redact_422_prefixes()) + (("/v1/billing/",) if billing.router in mounted else ())
+    app.state.redact_422 = tuple(meter.redact_422_prefixes())  # bodies of these paths hold emails, keys or tokens and are never echoed in a 422
 
     if web_dir and os.path.isfile(os.path.join(web_dir, "index.html")):  # a folder without the page mounts nothing: / answers 404, never a 500
         home_page = _home_page_for(web_dir)
@@ -977,7 +975,7 @@ _default_app_lock = threading.Lock()
 
 def __getattr__(name):
     """`app` is built on first access, so importing this module has no side effect: `uvicorn deforestation_engine.main:app` and
-    `from deforestation_engine.main import app` get the default app (the in-tree key store), built once."""
+    `from deforestation_engine.main import app` get the default app (the anonymous NullMeter), built once."""
     global _default_app
     if name != "app":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

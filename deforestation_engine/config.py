@@ -116,6 +116,18 @@ def max_batch_plots():
     return _number("MAX_BATCH_PLOTS", int, PUBLIC_MAX_BATCH_PLOTS, LOCAL_MAX_BATCH_PLOTS)
 
 
+def larger_datasets_url():
+    """LARGER_DATASETS_URL when it is an http(s) address with a plain host (no spaces, no markup, no credentials, no fragment), else None.
+    It is only ever shown as a link and named in a message; the server never calls it."""
+    raw = os.environ.get("LARGER_DATASETS_URL", "").strip()
+    if not raw or re.search(r"[\s<>\"'`\\\x00-\x1f]", raw):
+        return None
+    parts = urlsplit(raw)
+    if parts.scheme in ("http", "https") and "@" not in parts.netloc and valid_host(parts.netloc) and not parts.fragment:
+        return raw
+    return None
+
+
 def max_body_bytes():
     """Largest accepted request body in bytes; 0 means no cap (the local default)."""
     return _number("MAX_BODY_BYTES", int, PUBLIC_MAX_BODY_BYTES, 0)
@@ -221,6 +233,7 @@ def web_config():
             "recent_activity": recent_allowed(),
         },
         "max_side_deg": max_side_deg(),
+        "larger_datasets_url": larger_datasets_url(),
         "docs": not public_mode(),
     }
 

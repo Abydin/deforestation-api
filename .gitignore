@@ -11,3 +11,9 @@ prodes_gt.json
 !.env.example
 *.pem
 .DS_Store
+# Plot and customer data never belongs in the repository. Only the small test fixtures may be data files.
+*.geojson
+*.csv
+*.kml
+*.zip
+!tests/fixtures/**

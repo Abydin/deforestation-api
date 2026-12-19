@@ -106,7 +106,7 @@ CMR granule search (no key needed) for scenes whose `cloud_cover` is at or below
 `layer_id` (`gibs_hls_s30` or `gibs_hls_l30`, the same ids as `imagery.layers`, so a client knows which tile layer carries that day) and `days_from_centre`.
 It reads no image. `cloud_cover` is a percentage for the whole scene (an area roughly 110 km square), NOT for your plot: a listed day can still be cloudy over the plot,
 and a day left out could have been clear over it, so treat the list as a shortlist to try. Days newer than about {cloudcover.imagery.LATENCY_DAYS} days ago are left out because
-the map imagery arrives later. It shares the `/v1/imagery` rate-limit bucket (anonymous calls), costs no credit, and a key you send is still checked: an unknown or revoked key is `invalid_api_key` (401) and a key with no credits is `credits_exhausted` (402); a valid key uses its own per-key bucket. It runs in the light overlay slots (it never waits behind a check), and returns
+the map imagery arrives later. It shares the `/v1/imagery` rate-limit bucket (anonymous calls) and is a lookup, not a check. It runs in the light overlay slots (it never waits behind a check), and returns
 `upstream_unavailable` (502) when NASA CMR does not answer within {cloudcover.TIMEOUT_S} seconds. Imagery is context, not evidence of deforestation.
 """.strip()
 
@@ -290,7 +290,7 @@ MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools
 - Polygon bounding box at most {config.max_side_deg():g} degree wide and tall (about {config.max_side_deg() * 111.32:.0f} km at the equator). Split bigger areas and check each piece.
 - Latitudes -60 to 80, longitudes -180 to 180, lon/lat order (EPSG:4326). Years 2000 to {latest}, from_year < to_year.
 - {config.rate_limit_per_min()} requests per minute per IP, {limits.MAX_CONCURRENT} analyses at once, {int(limits.REQUEST_TIMEOUT_S)} s timeout. 429, 502, 503 and 504 set Retry-After.
-- Optional API keys with prepaid credits (the operator issues them): send `X-API-Key: dfk_...` or `Authorization: Bearer dfk_...`. One credit per plot that comes back ok (`/v1/check`, `/v1/check-batch`, `/v1/report`); failed plots are refunded. No credits is 402 `credits_exhausted` with `credits_remaining` and `buy_url`; an unknown or revoked key is 401 `invalid_api_key`. Successful keyed calls send `X-Credits-Remaining`. Without a key everything above applies unchanged.
+- This server takes no API keys: a request that carries one (`X-API-Key: dfk_...` or `Authorization: Bearer dfk_...`) is answered 400 `wrong_host`.
 - Disagreement rule (WorldCover, and the same rule for the JRC map in `jrc_gfc2020.datasets_disagree`): more than {int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} ha.
 
 ## Errors

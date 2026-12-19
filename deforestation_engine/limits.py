@@ -20,7 +20,7 @@ from collections import defaultdict, deque
 
 from fastapi import Request
 
-from . import config, keys
+from . import config
 from .errors import INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError
 from .metering import meter_for
 
@@ -29,7 +29,7 @@ MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "30"))  # recent_activity (fires, alerts) is an extra and runs alongside Hansen, so it gets a short deadline and fails soft
 DEFAULT_MAX_INFLIGHT_PER_IP = 2
-DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT = 4  # key lookups one address may have in flight before its further lookups use the small suspect lane
+DEFAULT_KEY_RATE_LIMIT_PER_MIN = 120
 WINDOW_S = 60.0
 BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
 
@@ -84,9 +84,13 @@ class RateLimiter:
 
 
 limiter = RateLimiter()
-key_limiter = RateLimiter(default=keys.rate_limit_per_min)  # one bucket per API key (see keys.py); a keyed request never spends the per-IP bucket
-bad_key_limiter = RateLimiter(default=keys.bad_key_limit_per_min)  # confirmed failed key lookups per client address; past the limit its lookups use the small suspect lane (see rate_limit)
-bad_key_hard_limiter = RateLimiter(default=lambda: keys.HARD_FAIL_FACTOR * keys.bad_key_limit_per_min())  # the same failures, counted up to a far higher limit: past it a repeated known-bad key is refused outright
+def key_rate_limit_per_min():
+    return _env_int("KEY_RATE_LIMIT_PER_MIN", DEFAULT_KEY_RATE_LIMIT_PER_MIN)
+
+
+# One bucket per caller that a Meter identifies (see metering.py); a metered request never spends the per-IP bucket. The engine's own
+# NullMeter identifies nobody, so nothing here is used until a service passes a meter that does.
+key_limiter = RateLimiter(default=key_rate_limit_per_min)
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
@@ -151,7 +155,6 @@ def _client_address(request: Request) -> str:
 _caller = contextvars.ContextVar("caller_ip", default=None)
 _inflight = defaultdict(int)  # (ip, id(semaphore)) -> analyses this caller has running
 _inflight_lock = threading.Lock()
-_lookups_in_flight = defaultdict(int)  # ip -> key lookups running or queued right now (touched only on the event loop)
 
 
 def inflight_cap():
@@ -241,56 +244,9 @@ def _spend_imagery_hit(ip):
         raise ApiError(429, "rate_limited", _imagery_rate_message("imagery rate limit exceeded, slow down"), headers={"Retry-After": str(wait)})
 
 
-async def _admit_key(request, plaintext, spend_ip):
-    """Authenticate a presented key and spend its own per-key bucket. Only a key that is NOT valid (unknown, revoked, malformed) spends
-    `spend_ip`, an IP-bucket hit, so guessing keys is throttled like any anonymous request. A valid key never touches the IP bucket,
-    whatever the outcome: that includes a key with no credits (402), which spends its own small per-key bucket instead."""
-    ip = client_ip(request)
-    # A key is NEVER refused because of how many wrong keys its address has sent: a valid customer can share an address (NAT, proxy)
-    # with someone guessing. What an address loses is capacity, not access: its lookups go through the small "suspect" lane
-    # (keys.SUSPECT_THREADS) when it has many confirmed failures OR many lookups in flight right now (the second catches a burst before
-    # the first failure is even counted), so guessed keys cannot occupy the threads everyone else's store calls need. The two limits
-    # below only ever refuse keys already seen to fail, never a key the store has not yet judged.
-    try:
-        if not keys.well_formed(plaintext):
-            raise keys.invalid()  # can never match: no store call, and not counted as a failed lookup (it costs nothing but this hit)
-        if keys.recently_failed(plaintext) and bad_key_hard_limiter.full(ip):
-            # far past the failure limit AND this exact key already failed: answer without a store call. A valid key is never in that list.
-            raise ApiError(429, "rate_limited", "too many failed API key attempts from this address, slow down", headers={"Retry-After": str(bad_key_hard_limiter.retry_after(ip))})
-        suspect = bad_key_limiter.full(ip) or _lookups_in_flight[ip] >= _env_int("KEY_LOOKUPS_BEFORE_SUSPECT", DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT)
-        _lookups_in_flight[ip] += 1
-        try:
-            rec = await keys.aauthenticate(request, suspect=suspect, ip=ip)  # off the event loop: Postgres blocks for a round trip
-        finally:
-            _lookups_in_flight[ip] -= 1
-            if not _lookups_in_flight[ip]:
-                del _lookups_in_flight[ip]
-    except ApiError as e:
-        if e.status_code == 402:
-            # Only a valid key reaches 402, so these buckets stay bounded by the number of keys. It spends its OWN small bucket, never the
-            # IP's, so an exhausted key sent from many addresses cannot keep the store lane saturated, and a neighbour on its address is unaffected.
-            wait = key_limiter.check("x402:" + keys.hash_key(plaintext))
-            if wait:
-                raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down; it also has no credits left", headers={"Retry-After": str(wait)})
-            raise
-        if e.status_code in (429, 503):
-            raise  # our own refusal (the hard limit), or a "retry" from a busy store: not a failed lookup, and no IP hit
-        # a key that is unknown, revoked or empty still spends an IP hit, so guessing keys is throttled like any other request
-        if e.status_code == 401 and keys.well_formed(plaintext):
-            bad_key_limiter.check(ip)  # a confirmed failed lookup
-            bad_key_hard_limiter.check(ip)
-            keys.remember_failed(plaintext)
-        spend_ip(ip)
-        raise
-    request.state.api_key = rec
-    wait = key_limiter.check(f"key:{rec.id}")
-    if wait:
-        raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down", headers={"Retry-After": str(wait)})
-
-
 async def anonymous_rate_limit(request: Request):
     """The per-IP bucket alone, whatever key header the request carries. Used by the anonymous path above and by the billing routes
-    (an exhausted key must still be able to start a top-up)."""
+    (a service that sells access keeps its own payment routes reachable)."""
     ip = client_ip(request)
     _caller.set(ip)
     wait = limiter.check(ip)
