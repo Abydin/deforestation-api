@@ -268,7 +268,7 @@ def imagery_for_plot(req: ImageryRequest):
     description=discovery.IMAGERY_DATES_DESCRIPTION, responses=discovery.IMAGERY_DATES_RESPONSES,
 )
 async def imagery_dates(req: ImageryDatesRequest):
-    """One public NASA CMR metadata search, no image read. Shares the /v1/imagery rate-limit bucket and runs in its own two light slots, so it never queues behind a check or takes the layer list's slots."""
+    """One public NASA CMR metadata search, no image read. Shares the /v1/imagery rate-limit bucket for anonymous calls (a presented key is authenticated: 401 or 402, a valid key uses its own bucket; no credit is charged, it is a lookup) and runs in its own two light slots, so it never queues behind a check or takes the layer list's slots."""
     if req.date < cloudcover.FIRST_DATE:
         raise ApiError(422, "invalid_input", f"date must be {cloudcover.FIRST_DATE.isoformat()} or later: NASA HLS imagery does not exist before then")
     geom = parse_geometry(req.geometry)

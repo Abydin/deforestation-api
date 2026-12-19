@@ -152,6 +152,53 @@ def test_keyed_requests_skip_the_ip_bucket_and_use_their_own(monkeypatch):
     assert limits.limiter.hits  # the anonymous bucket was only ever spent by the anonymous caller
 
 
+def test_an_exhausted_valid_key_never_spends_the_shared_ip_bucket():
+    limits.limiter.limit = 2
+    empty, _ = make_key(0)
+    assert [check(empty).status_code for _ in range(5)] == [402] * 5  # never 429, however often it asks
+    assert sum(len(q) for q in limits.limiter.hits.values()) == 0  # the address's anonymous quota is untouched
+    assert check().status_code == 200 and check().status_code == 200  # a neighbour on the same address still has all of it
+
+
+def test_imagery_dates_authenticates_a_presented_key_and_charges_nothing(monkeypatch):
+    from app import cloudcover
+
+    monkeypatch.setattr(cloudcover, "fetch_granules", lambda *a: ([], 0))
+    cloudcover._cache.clear()
+    body = {"geometry": SQUARE, "date": "2025-08-01"}
+
+    def post(plain=None):
+        return client.post("/v1/imagery-dates", json=body, headers=hdr(plain) if plain else {})
+
+    assert post().status_code == 200  # anonymous still works
+    assert post("dfk_" + "x" * 43).status_code == 401  # unknown
+    revoked, rec = make_key(5)
+    keys.store().revoke(rec.id)
+    assert post(revoked).status_code == 401
+    assert post("not-even-a-key").status_code == 401
+    empty, _ = make_key(0)
+    r = post(empty)
+    assert r.status_code == 402 and r.json()["error"]["code"] == "credits_exhausted"
+    plain, good = make_key(3)
+    assert post(plain).status_code == 200 and post(plain).status_code == 200
+    assert credits_of(good) == 3  # a lookup, not a check: no credit taken
+    assert sum(len(q) for q in limits.limiter.hits.values()) == 0  # the check bucket is never spent
+
+
+def test_imagery_dates_bad_key_spends_the_imagery_bucket_and_valid_key_its_own(monkeypatch):
+    from app import cloudcover
+
+    monkeypatch.setattr(cloudcover, "fetch_granules", lambda *a: ([], 0))
+    cloudcover._cache.clear()
+    body = {"geometry": SQUARE, "date": "2025-08-01"}
+    limits.imagery_limiter.limit = 1
+    plain, _ = make_key(5)
+    assert all(client.post("/v1/imagery-dates", json=body, headers=hdr(plain)).status_code == 200 for _ in range(3))  # valid key: own bucket, not the per-IP imagery one
+    assert client.post("/v1/imagery-dates", json=body, headers=hdr("dfk_" + "y" * 43)).status_code == 401
+    assert client.post("/v1/imagery-dates", json=body, headers=hdr("dfk_" + "y" * 43)).status_code == 429  # guessing is throttled by the imagery bucket
+    assert sum(len(q) for q in limits.limiter.hits.values()) == 0
+
+
 def test_bad_key_spends_an_anonymous_hit():
     limits.limiter.limit = 2
     assert check("dfk_" + "y" * 43).status_code == 401

@@ -189,11 +189,32 @@ def _imagery_rate_message(base):
 
 async def rate_limit(request: Request):
     # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
-    ip = client_ip(request)
     plaintext = keys.presented_key(request)
     if plaintext is None:
         await anonymous_rate_limit(request)
         return
+    await _admit_key(request, plaintext, _spend_ip_hit)
+
+
+def _spend_ip_hit(ip):
+    """One hit of the per-IP anonymous bucket, or 429."""
+    wait = limiter.check(ip)
+    if wait:
+        raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
+
+
+def _spend_imagery_hit(ip):
+    """One hit of the per-IP imagery bucket, or 429."""
+    wait = imagery_limiter.check(ip)
+    if wait:
+        raise ApiError(429, "rate_limited", _imagery_rate_message("imagery rate limit exceeded, slow down"), headers={"Retry-After": str(wait)})
+
+
+async def _admit_key(request, plaintext, spend_ip):
+    """Authenticate a presented key and spend its own per-key bucket. Only a key that is NOT valid (unknown, revoked, malformed) spends
+    `spend_ip`, an IP-bucket hit, so guessing keys is throttled like any anonymous request. A valid key never touches the IP bucket,
+    whatever the outcome: that includes a key with no credits (402), whose repeated requests must not eat the shared address's quota."""
+    ip = client_ip(request)
     # A key is NEVER refused because of how many wrong keys its address has sent: a valid customer can share an address (NAT, proxy)
     # with someone guessing. What an address loses is capacity, not access: its lookups go through the small "suspect" lane
     # (keys.SUSPECT_THREADS) when it has many confirmed failures OR many lookups in flight right now (the second catches a burst before
@@ -214,16 +235,14 @@ async def rate_limit(request: Request):
             if not _lookups_in_flight[ip]:
                 del _lookups_in_flight[ip]
     except ApiError as e:
-        if e.status_code == 429 or e.status_code == 503:
-            raise  # our own refusal (the hard limit) or a "retry" from a busy store: not a failed lookup, and no extra hit
-        # a key that is unknown, revoked or empty still spends an anonymous hit, so guessing keys is throttled like any other request
+        if e.status_code in (402, 429, 503):
+            raise  # a valid key with no credits, our own refusal (the hard limit), or a "retry" from a busy store: not a failed lookup, and no IP hit
+        # a key that is unknown, revoked or empty still spends an IP hit, so guessing keys is throttled like any other request
         if e.status_code == 401 and keys.well_formed(plaintext):
             bad_key_limiter.check(ip)  # a confirmed failed lookup
             bad_key_hard_limiter.check(ip)
             keys.remember_failed(plaintext)
-        wait = limiter.check(ip)
-        if wait:
-            raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
+        spend_ip(ip)
         raise
     request.state.api_key = rec
     who = f"key:{rec.id}"
@@ -244,16 +263,20 @@ async def anonymous_rate_limit(request: Request):
 
 
 async def imagery_dates_rate_limit(request: Request):
-    """Same bucket as /v1/imagery, but also records the caller so the per-client in-flight cap applies to /v1/imagery-dates."""
-    _caller.set(client_ip(request))
-    await imagery_rate_limit(request)
+    """Anonymous: the /v1/imagery per-IP bucket, and the caller is recorded so the per-client in-flight cap applies to /v1/imagery-dates.
+    A presented key is authenticated like on every keyed endpoint (401 unknown or revoked, 402 no credits) and then uses its own per-key
+    bucket; a bad key spends the imagery bucket, never the check bucket. The call costs no credit: it is a lookup, not a check."""
+    plaintext = keys.presented_key(request)
+    if plaintext is None:
+        _caller.set(client_ip(request))
+        await imagery_rate_limit(request)
+        return
+    await _admit_key(request, plaintext, _spend_imagery_hit)
 
 
 async def imagery_rate_limit(request: Request):
     """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs."""
-    wait = imagery_limiter.check(client_ip(request))
-    if wait:
-        raise ApiError(429, "rate_limited", _imagery_rate_message("imagery rate limit exceeded, slow down"), headers={"Retry-After": str(wait)})
+    _spend_imagery_hit(client_ip(request))
 
 
 def charge_batch(request: Request, plot_count, paid=1):

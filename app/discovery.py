@@ -106,7 +106,7 @@ CMR granule search (no key needed) for scenes whose `cloud_cover` is at or below
 `layer_id` (`gibs_hls_s30` or `gibs_hls_l30`, the same ids as `imagery.layers`, so a client knows which tile layer carries that day) and `days_from_centre`.
 It reads no image. `cloud_cover` is a percentage for the whole scene (an area roughly 110 km square), NOT for your plot: a listed day can still be cloudy over the plot,
 and a day left out could have been clear over it, so treat the list as a shortlist to try. Days newer than about {cloudcover.imagery.LATENCY_DAYS} days ago are left out because
-the map imagery arrives later. It shares the `/v1/imagery` rate-limit bucket, runs in the light overlay slots (it never waits behind a check), and returns
+the map imagery arrives later. It shares the `/v1/imagery` rate-limit bucket (anonymous calls), costs no credit, and a key you send is still checked: an unknown or revoked key is `invalid_api_key` (401) and a key with no credits is `credits_exhausted` (402); a valid key uses its own per-key bucket. It runs in the light overlay slots (it never waits behind a check), and returns
 `upstream_unavailable` (502) when NASA CMR does not answer within {cloudcover.TIMEOUT_S} seconds. Imagery is context, not evidence of deforestation.
 """.strip()
 
