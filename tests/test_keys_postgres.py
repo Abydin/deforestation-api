@@ -9,6 +9,7 @@ import re
 import sqlite3
 import sys
 import threading
+import types
 
 import pytest
 from fastapi.testclient import TestClient
@@ -54,9 +55,16 @@ class FakeConn:
         self.db = sqlite3.connect(path, timeout=30, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.log = log
+        self.settings, self.ran = getattr(log, "settings", []), False
         self.db.execute("BEGIN IMMEDIATE")  # the single writer lock: concurrent store calls queue, like row locks on one row
 
     def execute(self, sql, params=()):
+        if sql.startswith("SET LOCAL "):  # a Postgres-only session setting: recorded apart, sqlite has no such statement
+            assert not self.ran, "the timeout must be the first statement of the transaction"
+            self.ran = True
+            self.settings.append(sql)
+            return FakeCursor(self.db.execute("SELECT 1"))
+        self.ran = True
         self.log.append((sql, tuple(params)))
         assert "%s" not in sql or sql.count("%s") == len(params), sql
         lite = sql.replace("deforestation.", "").replace(" FOR UPDATE", "").replace("now()", "CURRENT_TIMESTAMP").replace("%s", "?")
@@ -77,7 +85,11 @@ def fake_pg(tmp_path):
     setup = sqlite3.connect(path)
     setup.executescript(FAKE_DDL)
     setup.close()
-    log = []
+    class Log(list):
+        settings = []
+
+    log = Log()
+    log.settings = []
     store = PostgresKeyStore(URL, connect=lambda url: FakeConn(path, log))
     store.log = log
     return store
@@ -402,3 +414,41 @@ def test_the_schema_file_is_present_and_safe():
     assert sql.count("ENABLE ROW LEVEL SECURITY") == 3 and not [g for g in grants if "ALL" in g.split("ON")[0] or "DELETE" in g or "TRUNCATE" in g]
     assert not re.search(r"PASSWORD\s+'(?!<|')", sql)  # only placeholders in angle brackets, never a real password
     assert chr(8212) not in sql
+
+
+# ---------- timeouts: a hung query or a dead connection must not hold a worker thread ----------
+
+
+def test_every_transaction_starts_with_a_local_statement_timeout(fake_pg):
+    rec = mk(fake_pg, 2)
+    fake_pg.spend(rec.id, 1)
+    fake_pg.get(rec.id)
+    assert fake_pg.log.settings == ["SET LOCAL statement_timeout = '5s'"] * 3  # one per transaction, never a startup option
+
+
+def test_the_connection_asks_for_keepalives_and_a_tcp_user_timeout(monkeypatch):
+    seen = {}
+    fake = types.ModuleType("psycopg")
+    fake.connect = lambda url, **kw: seen.update(url=url, **kw) or (_ for _ in ()).throw(OperationalError("stop"))
+    rows = types.ModuleType("psycopg.rows")
+    rows.dict_row = object()
+    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    monkeypatch.setitem(sys.modules, "psycopg.rows", rows)
+    with pytest.raises(ApiError):
+        PostgresKeyStore(URL).get(1)
+    for name in ("keepalives", "keepalives_idle", "keepalives_interval", "keepalives_count", "tcp_user_timeout"):
+        assert seen[name] > 0
+    assert "options" not in seen  # not a startup option: poolers reject them
+
+
+def test_a_keepalive_the_operator_put_in_the_url_is_not_overridden(monkeypatch):
+    seen = {}
+    fake = types.ModuleType("psycopg")
+    fake.connect = lambda url, **kw: seen.update(kw) or (_ for _ in ()).throw(OperationalError("stop"))
+    rows = types.ModuleType("psycopg.rows")
+    rows.dict_row = object()
+    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    monkeypatch.setitem(sys.modules, "psycopg.rows", rows)
+    with pytest.raises(ApiError):
+        PostgresKeyStore(URL + "?keepalives_idle=5").get(1)
+    assert "keepalives_idle" not in seen and "keepalives_count" in seen

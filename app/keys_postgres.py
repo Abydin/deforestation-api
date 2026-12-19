@@ -30,6 +30,9 @@ from .errors import INTERNAL_MESSAGE, ApiError
 from .keys import KeyRecord, KeyStore, _check_spend
 
 CONNECT_TIMEOUT_S = 5
+STATEMENT_TIMEOUT = "5s"
+_SET_STATEMENT_TIMEOUT = f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"
+TCP_PARAMS = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3, "tcp_user_timeout": 30000}  # tcp_user_timeout in ms
 
 # SQL is plain constants (no string building): values are bound with %s, and the schema name is written out.
 _INSERT_KEYS_1 = "INSERT INTO deforestation.keys (key_hash, prefix, label, email, credits_remaining) VALUES (%s,%s,%s,%s,%s) RETURNING *"
@@ -92,6 +95,11 @@ class PostgresKeyStore(KeyStore):
             from psycopg.rows import dict_row
 
             extra = {} if _sslmode_chosen(self._url) else {"sslmode": "require"}  # never fall back to a plaintext connection by omission
+            # keepalives and a user timeout make a connection that a NAT or pooler silently dropped fail in seconds, not at the OS default
+            # (hours); anything the operator already put in the URL wins. Connection parameters, so a pooler never sees them as startup options.
+            for name, value in TCP_PARAMS.items():
+                if not re.search(rf"(^|[?&\s]){name}=", self._url):
+                    extra[name] = value
             return psycopg.connect(self._url, connect_timeout=CONNECT_TIMEOUT_S, prepare_threshold=None, row_factory=dict_row, **extra)
         except ImportError:
             logging.getLogger("uvicorn.error").error("KEYS_DATABASE_URL is set but psycopg is not installed")
@@ -106,6 +114,9 @@ class PostgresKeyStore(KeyStore):
         conn = self._open()
         try:
             with conn:
+                # A query that hangs (a lock, a stalled disk) must not hold a worker thread for ever. SET LOCAL lasts for this transaction only and
+                # is a statement, not a startup option: poolers (pgbouncer, Supabase) reject startup options.
+                conn.execute(_SET_STATEMENT_TIMEOUT)
                 yield conn
         except ApiError:
             raise
