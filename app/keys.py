@@ -12,13 +12,17 @@ body, coordinates or IP.
 
 Env: KEYS_DATABASE_URL, KEYS_DB_PATH, KEY_RATE_LIMIT_PER_MIN (default 120), KEY_FAIL_LIMIT_PER_MIN (default 20), KEYED_MAX_BATCH_PLOTS (default 50), BILLING_BUY_URL (optional).
 """
+import asyncio
 import hashlib
 import hmac
 import logging
+import math
 import os
 import secrets
 import sqlite3
 import threading
+import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -37,6 +41,7 @@ DEFAULT_DB_PATH = "data/keys.db"
 DEFAULT_RATE_LIMIT_PER_MIN = 120
 DEFAULT_KEYED_MAX_BATCH_PLOTS = 50
 DEFAULT_BAD_KEY_LIMIT_PER_MIN = 20
+HARD_FAIL_FACTOR = 5  # an address with this many times the failure limit has its REPEATED known-bad keys refused outright (see limits.rate_limit)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS keys (
@@ -417,6 +422,32 @@ def lookup(plaintext):
     return rec
 
 
+# Key hashes whose lookup just came back unknown or revoked. A well formed key is 128 bits of randomness and is never created after it was
+# presented, so a key that failed once keeps failing: a repeat of it from an address already far past its failure limit is refused without
+# a store call. Only failed hashes are kept (never a valid one), so a valid key can never be refused by this cache.
+NEGATIVE_TTL_S = 300.0
+NEGATIVE_MAX = 2048
+_negative = OrderedDict()  # key_hash -> monotonic time it failed
+_negative_lock = threading.Lock()
+
+
+def remember_failed(plaintext):
+    h = hash_key(plaintext)
+    now = time.monotonic()
+    with _negative_lock:
+        _negative[h] = now
+        _negative.move_to_end(h)
+        while len(_negative) > NEGATIVE_MAX or (_negative and now - next(iter(_negative.values())) > NEGATIVE_TTL_S):
+            _negative.popitem(last=False)
+
+
+def recently_failed(plaintext):
+    h = hash_key(plaintext)
+    with _negative_lock:
+        t = _negative.get(h)
+        return t is not None and time.monotonic() - t <= NEGATIVE_TTL_S
+
+
 def authenticate(request):
     """None when the request carries no key (anonymous: the old path). The KeyRecord of a valid key with credits.
     Raises ApiError 401 (unknown or revoked) or 402 (no credits)."""
@@ -460,8 +491,8 @@ def refund(rec, n, request=None):
         try:
             store().add_credits(rec.id, n)
             _tally(request, -n)
-        except Exception:  # noqa: BLE001 - a refund problem must not hide the real answer
-            pass
+        except Exception as e:  # noqa: BLE001 - a refund problem must not hide the real answer, but it must not vanish either
+            logging.getLogger("uvicorn.error").warning("could not refund %d credit(s) to a key (%s)", n, type(e).__name__)  # class only: no ids, no store text
 
 
 def record_usage(rec, endpoint, request):
@@ -519,7 +550,34 @@ async def offload(fn, *args, suspect=False, **kwargs):
 
 
 async def acharge(rec, n, request=None):
-    return await offload(charge, rec, n, request)
+    """Take the credits off the event loop. If the caller is cancelled (a client that disconnects, a timeout) the charge is settled first
+    and, if it went through, given back before the cancellation continues: a charge is never left standing for work that was not done.
+    A charge still waiting for a thread when the cancel arrives is skipped, so it takes nothing and refunds nothing."""
+    lock, state = threading.Lock(), {"cancelled": False, "took": False}
+
+    def run():
+        with lock:
+            if state["cancelled"]:
+                return None
+        out = charge(rec, n, request)
+        with lock:
+            state["took"] = True  # only after the spend succeeded
+        return out
+
+    work = asyncio.ensure_future(offload(run))
+    try:
+        return await asyncio.shield(work)  # the spend itself is never interrupted half way
+    except asyncio.CancelledError:
+        with lock:
+            state["cancelled"] = True
+        with anyio.CancelScope(shield=True):
+            try:
+                await work  # settle: a queued run skips itself, a running one finishes
+            except Exception:  # noqa: BLE001 - the cancellation is what the caller sees; a refused charge (402) took nothing
+                pass
+            if state["took"]:
+                await offload(refund, rec, n, request)
+        raise
 
 
 async def arefund(rec, n, request=None):
@@ -527,7 +585,11 @@ async def arefund(rec, n, request=None):
 
 
 async def arecord_usage(rec, endpoint, request):
-    return await offload(record_usage, rec, endpoint, request)
+    """Never raises: usage is only a log, and by now the customer has been charged and the answer computed."""
+    try:
+        return await offload(record_usage, rec, endpoint, request)
+    except Exception as e:  # noqa: BLE001 - a lane or thread fault must not turn a paid answer into an error
+        logging.getLogger("uvicorn.error").warning("could not record key usage (%s)", type(e).__name__)
 
 
 async def abalance_header(rec):
@@ -540,5 +602,69 @@ async def alookup(plaintext):
     return await offload(lookup, plaintext)
 
 
-async def aauthenticate(request, suspect=False):
-    return await offload(authenticate, request, suspect=suspect)
+LOOKUP_TIMEOUT_S = 2.0  # most a key lookup may wait for a thread plus run before the caller is told to retry
+SUSPECT_MAX_WAITERS = 32  # lookups queued for the suspect lane, all addresses together
+SUSPECT_PER_IP = 8  # lookups one address may have queued or running in the suspect lane: one flooding address cannot starve another
+_suspect_ip = {}  # ip -> lookups queued or running in the suspect lane (touched only on the event loop)
+_no_cap = None  # the lanes are the real bound; this only lets to_thread skip the shared 40-thread default
+
+
+def busy(retry_after=2):
+    return ApiError(503, "server_busy", "the key store is busy, try again in a moment", headers={"Retry-After": str(retry_after)})
+
+
+def _unbounded():
+    global _no_cap
+    if _no_cap is None:
+        _no_cap = anyio.CapacityLimiter(math.inf)
+    return _no_cap
+
+
+async def _bounded_lookup(lane, fn, timeout=None):
+    """Run fn in a worker thread holding one token of `lane`, waiting and running together for at most `timeout` seconds, then ApiError 503.
+    Unlike to_thread's own limiter, the token is held until the thread REALLY finishes even when the caller gave up, so the lane stays a true
+    bound on threads. Only for reads: an abandoned thread finishes by itself, bounded by the store's own timeouts."""
+    token, loop, lock, state, released = object(), asyncio.get_running_loop(), threading.Lock(), ["new"], []
+
+    def release():  # on the event loop only, once
+        if not released:
+            released.append(1)
+            lane.release_on_behalf_of(token)
+
+    def run():
+        with lock:
+            if state[0] == "abandoned":  # the caller gave up before this thread ever started: do not touch the store
+                return None
+            state[0] = "started"
+        try:
+            return fn()
+        finally:
+            loop.call_soon_threadsafe(release)
+
+    with anyio.move_on_after(LOOKUP_TIMEOUT_S if timeout is None else timeout) as scope:
+        await lane.acquire_on_behalf_of(token)
+        try:
+            return await to_thread.run_sync(run, abandon_on_cancel=True, limiter=_unbounded())
+        finally:
+            with lock:
+                if state[0] == "new":  # never started: nothing will release the token for us
+                    state[0] = "abandoned"
+                    release()
+    raise busy()  # only a timeout of our own scope gets here
+
+
+async def aauthenticate(request, suspect=False, ip=None):
+    """authenticate() off the event loop with a bounded wait. suspect=True uses the small shared lane, capped overall and per address; a
+    lookup that cannot get a thread or finish in LOOKUP_TIMEOUT_S answers 503 with Retry-After (a retry, never a verdict on the key)."""
+    if not suspect:
+        return await _bounded_lookup(_limiter(), partial(authenticate, request))
+    lane = _suspect_lane()
+    if lane.statistics().tasks_waiting >= SUSPECT_MAX_WAITERS or _suspect_ip.get(ip, 0) >= SUSPECT_PER_IP:
+        raise busy()
+    _suspect_ip[ip] = _suspect_ip.get(ip, 0) + 1
+    try:
+        return await _bounded_lookup(lane, partial(authenticate, request))
+    finally:
+        _suspect_ip[ip] -= 1
+        if not _suspect_ip[ip]:
+            del _suspect_ip[ip]

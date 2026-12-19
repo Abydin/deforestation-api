@@ -1,6 +1,6 @@
 import pytest
 
-from app import forest_typology, jrc, limits, nasa, natural_forest, tilecache, worldcover
+from app import forest_typology, jrc, keys, limits, nasa, natural_forest, tilecache, worldcover
 
 
 @pytest.fixture(autouse=True)
@@ -8,10 +8,14 @@ def fresh_limits():
     limits.limiter.hits.clear()
     limits.imagery_limiter.hits.clear()
     limits.bad_key_limiter.hits.clear()
+    limits.bad_key_hard_limiter.hits.clear()
+    keys._negative.clear()
     limits.limiter.limit = 1000
     limits.imagery_limiter.limit = 1000
     yield
     limits.bad_key_limiter.hits.clear()
+    limits.bad_key_hard_limiter.hits.clear()
+    keys._negative.clear()
     limits.limiter.hits.clear()
     limits.imagery_limiter.hits.clear()
     limits.limiter.limit = None

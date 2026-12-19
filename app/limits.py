@@ -27,6 +27,7 @@ MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "30"))  # recent_activity (fires, alerts) is an extra and runs alongside Hansen, so it gets a short deadline and fails soft
 DEFAULT_MAX_INFLIGHT_PER_IP = 2
+DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT = 4  # key lookups one address may have in flight before its further lookups use the small suspect lane
 WINDOW_S = 60.0
 BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
 
@@ -53,6 +54,13 @@ class RateLimiter:
                 q.popleft()
             return len(q) >= limit
 
+    def retry_after(self, key):
+        """Seconds until the oldest hit of `key` leaves the window (at least 1)."""
+        now = self.clock()
+        with self.lock:
+            q = self.hits.get(key)
+            return max(1, int(self.window - (now - q[0])) + 1) if q else 1
+
     def check(self, key, cost=1):
         """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
         all or nothing: it is refused whole, never half counted."""
@@ -76,6 +84,7 @@ class RateLimiter:
 limiter = RateLimiter()
 key_limiter = RateLimiter(default=keys.rate_limit_per_min)  # one bucket per API key (see keys.py); a keyed request never spends the per-IP bucket
 bad_key_limiter = RateLimiter(default=keys.bad_key_limit_per_min)  # confirmed failed key lookups per client address; past the limit its lookups use the small suspect lane (see rate_limit)
+bad_key_hard_limiter = RateLimiter(default=lambda: keys.HARD_FAIL_FACTOR * keys.bad_key_limit_per_min())  # the same failures, counted up to a far higher limit: past it a repeated known-bad key is refused outright
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
@@ -140,6 +149,7 @@ def _client_address(request: Request) -> str:
 _caller = contextvars.ContextVar("caller_ip", default=None)
 _inflight = defaultdict(int)  # (ip, id(semaphore)) -> analyses this caller has running
 _inflight_lock = threading.Lock()
+_lookups_in_flight = defaultdict(int)  # ip -> key lookups running or queued right now (touched only on the event loop)
 
 
 def inflight_cap():
@@ -185,16 +195,32 @@ async def rate_limit(request: Request):
         await anonymous_rate_limit(request)
         return
     # A key is NEVER refused because of how many wrong keys its address has sent: a valid customer can share an address (NAT, proxy)
-    # with someone guessing. What an address with many confirmed failures loses is capacity, not access: its lookups go through the small
-    # "suspect" lane (keys.SUSPECT_THREADS), so guessed keys cannot occupy the threads everyone else's store calls need.
+    # with someone guessing. What an address loses is capacity, not access: its lookups go through the small "suspect" lane
+    # (keys.SUSPECT_THREADS) when it has many confirmed failures OR many lookups in flight right now (the second catches a burst before
+    # the first failure is even counted), so guessed keys cannot occupy the threads everyone else's store calls need. The two limits
+    # below only ever refuse keys already seen to fail, never a key the store has not yet judged.
     try:
         if not keys.well_formed(plaintext):
             raise keys.invalid()  # can never match: no store call, and not counted as a failed lookup (it costs nothing but this hit)
-        rec = await keys.aauthenticate(request, suspect=bad_key_limiter.full(ip))  # off the event loop: Postgres blocks for a round trip
+        if keys.recently_failed(plaintext) and bad_key_hard_limiter.full(ip):
+            # far past the failure limit AND this exact key already failed: answer without a store call. A valid key is never in that list.
+            raise ApiError(429, "rate_limited", "too many failed API key attempts from this address, slow down", headers={"Retry-After": str(bad_key_hard_limiter.retry_after(ip))})
+        suspect = bad_key_limiter.full(ip) or _lookups_in_flight[ip] >= _env_int("KEY_LOOKUPS_BEFORE_SUSPECT", DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT)
+        _lookups_in_flight[ip] += 1
+        try:
+            rec = await keys.aauthenticate(request, suspect=suspect, ip=ip)  # off the event loop: Postgres blocks for a round trip
+        finally:
+            _lookups_in_flight[ip] -= 1
+            if not _lookups_in_flight[ip]:
+                del _lookups_in_flight[ip]
     except ApiError as e:
+        if e.status_code == 429 or e.status_code == 503:
+            raise  # our own refusal (the hard limit) or a "retry" from a busy store: not a failed lookup, and no extra hit
         # a key that is unknown, revoked or empty still spends an anonymous hit, so guessing keys is throttled like any other request
         if e.status_code == 401 and keys.well_formed(plaintext):
             bad_key_limiter.check(ip)  # a confirmed failed lookup
+            bad_key_hard_limiter.check(ip)
+            keys.remember_failed(plaintext)
         wait = limiter.check(ip)
         if wait:
             raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
