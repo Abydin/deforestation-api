@@ -24,10 +24,40 @@ async def _html_through(path):
     return dict(sent[0]["headers"])
 
 
-@pytest.mark.parametrize("path", ["/buy.html", "/buy.html/", "/Buy.HTML", "/BUY.html/", "/buy.html//"])
-def test_the_buy_page_gets_the_strict_csp_for_trailing_slash_and_case_variants(path):
-    h = asyncio.run(_html_through(path))
-    assert h[b"content-security-policy"] == main.config.DOCS_CSP.encode()
+BUY_VARIANTS = ["/buy.html", "/buy.html/", "/BUY.html", "/./buy.html", "//buy.html", "/x/../buy.html", "/%2e/buy.html", "/buy.html%2f",
+                "/buy%2ehtml", "/buy.HTML", "/buy.html?x=1"]
+
+
+@pytest.mark.parametrize("path", BUY_VARIANTS)
+def test_every_spelling_that_serves_the_buy_page_carries_the_strict_csp(path, monkeypatch):
+    """The policy follows the RESOLVED file, not the request string: whichever variant the file server maps to buy.html gets it."""
+    monkeypatch.setenv("PUBLIC_MODE", "1")
+    buy = client.get("/buy.html").text
+    r = client.get(path)  # (httpx reads "//buy.html" as host "buy.html", so that one reaches "/": still must carry a policy)
+    if r.status_code == 200 and "text/html" in r.headers.get("content-type", ""):
+        assert r.headers.get("content-security-policy"), path
+        if r.text == buy:
+            assert r.headers["content-security-policy"] == main.config.DOCS_CSP, path
+            assert r.headers["x-frame-options"] == "DENY", path
+    else:
+        assert r.status_code == 404, path
+
+
+def test_the_plain_buy_path_serves_the_page_with_the_strict_csp():
+    r = client.get("/buy.html")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    assert r.headers["content-security-policy"] == main.config.DOCS_CSP
+
+
+@pytest.mark.parametrize("path", ["/buy.html;a", "/web/buy.html"])
+def test_odd_buy_paths_stay_404(path):
+    assert client.get(path).status_code == 404
+
+
+def test_the_drawing_page_keeps_its_own_policy_through_the_file_server():
+    for path in ("/", "/index.html", "/./index.html"):
+        csp = client.get(path).headers["content-security-policy"]
+        assert csp != main.config.DOCS_CSP and "style-src 'self' 'unsafe-inline'" in csp, path
 
 
 def test_other_html_paths_do_not_get_the_buy_csp():

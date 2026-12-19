@@ -882,7 +882,22 @@ class _WebFiles(StaticFiles):
         if scope["method"] not in ("GET", "HEAD") or (methods and scope["method"] not in methods):
             if methods:
                 raise StarletteHTTPException(405, "Method Not Allowed", headers={"Allow": ", ".join(methods)})
-        return await super().get_response(path, scope)
+        response = await super().get_response(path, scope)
+        return _with_page_csp(response)
+
+
+def _with_page_csp(response):
+    """Give every static HTML page a Content-Security-Policy, decided from the file that was RESOLVED (not the request string, which
+    can spell the same file many ways). The drawing page gets its own policy; any other HTML file (the buy page, which holds a claim
+    token and a new key in memory, and anything added later) gets the strict docs policy. A response that sets its own CSP keeps it."""
+    path = getattr(response, "path", None)
+    if path is None or "content-security-policy" in response.headers:
+        return response
+    if not str(response.media_type or response.headers.get("content-type", "")).lower().startswith("text/html"):
+        return response
+    drawing_page = os.path.basename(str(path)) == "index.html" and os.path.dirname(os.path.abspath(str(path))) == os.path.abspath(WEB_DIR)
+    response.headers["Content-Security-Policy"] = config.page_csp() if drawing_page else config.DOCS_CSP
+    return response
 
 
 app.include_router(billing.router)  # every route answers 404 until BILLING_ENABLED=true
