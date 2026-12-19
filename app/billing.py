@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from anyio import to_thread
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -138,6 +139,19 @@ def _require_enabled():
 router = APIRouter(prefix="/v1/billing", tags=["billing"], dependencies=[Depends(_require_enabled)], include_in_schema=False)
 
 
+def _is_paystack_url(url):
+    """True only for an https URL whose host is paystack.com or a subdomain of it: the buyer is sent there to pay, so nothing else is passed on."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+        parts.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        return False
+    return parts.scheme == "https" and not parts.username and not parts.password and (host == "paystack.com" or host.endswith(".paystack.com"))
+
+
 def _not_configured():
     return ApiError(503, "billing_not_configured", "billing is not configured on this server")
 
@@ -166,25 +180,25 @@ async def checkout(req: CheckoutRequest, request: Request):
     if pack is None:
         raise ApiError(422, "invalid_input", "pack: unknown pack id, see GET /v1/billing/packs")
     presented = keys.presented_key(request)  # a live key in the header means "top up this key", even one with no credits left
-    rec = keys.lookup(presented) if presented else None
+    rec = await keys.alookup(presented) if presented else None
     if presented and rec is None:
         raise keys.invalid()
     topup = rec.id if rec is not None else None
     reference = "dfp_" + secrets.token_urlsafe(24)
     amount_kobo = pack["amount_ngn"] * 100
     claim_token = secrets.token_urlsafe(32)
-    keys.store().begin_payment(reference, email, pack["id"], pack["credits"], amount_kobo, CURRENCY, topup, keys.hash_key(claim_token))
+    await keys.offload(keys.store().begin_payment, reference, email, pack["id"], pack["credits"], amount_kobo, CURRENCY, topup, keys.hash_key(claim_token))
     payload = {"email": email, "amount": amount_kobo, "currency": CURRENCY, "reference": reference, "metadata": {"pack": pack["id"], **({"key_id": topup} if topup is not None else {})}}
     callback = os.environ.get("BILLING_CALLBACK_URL", "").strip()
     if callback:
         payload["callback_url"] = callback
     try:
-        out = _http_json("POST", "/transaction/initialize", payload)
+        out = await to_thread.run_sync(_http_json, "POST", "/transaction/initialize", payload)
     except PaystackError:
         raise ApiError(502, "payment_failed", "the payment provider could not be reached, try again", headers={"Retry-After": "10"}) from None
     data = out.get("data") if isinstance(out.get("data"), dict) else {}
     url = data.get("authorization_url")
-    if not out.get("status") or not isinstance(url, str) or not url.startswith("https://"):
+    if not out.get("status") or not _is_paystack_url(url):
         raise ApiError(502, "payment_failed", "the payment provider did not start the payment, try again")
     return JSONResponse(
         {"authorization_url": url, "reference": reference, "claim_token": claim_token,
@@ -223,13 +237,13 @@ async def webhook(request: Request):
     if not isinstance(reference, str) or not _REF_RE.fullmatch(reference):
         return {"status": "ignored"}
     store = keys.store()
-    pay = store.get_payment(reference)
+    pay = await keys.offload(store.get_payment, reference)
     if pay is None:
         return {"status": "ignored"}  # not a checkout this server started
     if pay["status"] == "credited":
         return {"status": "duplicate"}
     try:
-        out = _http_json("GET", "/transaction/verify/" + urllib.parse.quote(reference, safe=""))
+        out = await to_thread.run_sync(_http_json, "GET", "/transaction/verify/" + urllib.parse.quote(reference, safe=""))
     except PaystackError:
         raise ApiError(502, "payment_failed", "could not confirm the payment with the provider yet", headers={"Retry-After": "30"}) from None
     paid = out.get("data") if isinstance(out.get("data"), dict) else {}
@@ -241,7 +255,7 @@ async def webhook(request: Request):
     if not good:
         raise ApiError(400, "payment_failed", "the confirmed payment does not match the pack, nothing was credited")
     plaintext = derive_key(reference)
-    result = store.credit_payment(reference, keys.hash_key(plaintext), keys.display_prefix(plaintext))
+    result = await keys.offload(store.credit_payment, reference, keys.hash_key(plaintext), keys.display_prefix(plaintext))
     return {"status": "duplicate" if result == "duplicate" else "credited"}
 
 
@@ -267,23 +281,23 @@ async def claim(req: ClaimRequest):
     if not configured():
         raise _not_configured()  # the key is derived under the secret: never mark a payment claimed without being able to show it
     no_store = {"Cache-Control": "no-store"}
-    known = keys.store().get_payment(reference)
+    known = await keys.offload(keys.store().get_payment, reference)
     stored = known["claim_hash"] if known else ""
     # Always hash and compare, so an unknown reference and a wrong token take the same path. An empty stored hash (a row from before
     # claim tokens existed) never matches. A mismatch returns before claim_payment, so a wrong token never consumes the one-time claim.
     if not hmac.compare_digest(stored.encode(), keys.hash_key(req.claim_token).encode()) or not stored:
         raise _no_such_payment()
-    state, pay = keys.store().claim_payment(reference)
+    state, pay = await keys.offload(keys.store().claim_payment, reference)
     if state == "unknown":
         raise _no_such_payment()
     if state == "pending":
         return JSONResponse({"status": "pending", "message": "the payment has not been confirmed yet, try again in a few seconds"}, status_code=202, headers={**no_store, "Retry-After": "5"})
     if state == "topup":
-        left = keys.store().get(pay["key_id"])
+        left = await keys.offload(keys.store().get, pay["key_id"])
         return JSONResponse({"status": "credited", "credits_added": pay["credits"], "credits_remaining": left.credits_remaining if left else 0}, headers=no_store)
     if state == "claimed":
         raise ApiError(410, "not_found", "this key was already claimed; it is shown only once", hint="If you lost it, contact the operator with your payment reference.")
-    left = keys.store().get(pay["key_id"])
+    left = await keys.offload(keys.store().get, pay["key_id"])
     return JSONResponse(
         {"status": "claimed", "api_key": derive_key(reference), "credits": left.credits_remaining if left else pay["credits"],
          "note": "This key is shown once and cannot be shown again. Store it now."},

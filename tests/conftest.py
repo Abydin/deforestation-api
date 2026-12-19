@@ -7,9 +7,11 @@ from app import forest_typology, jrc, limits, nasa, natural_forest, tilecache, w
 def fresh_limits():
     limits.limiter.hits.clear()
     limits.imagery_limiter.hits.clear()
+    limits.bad_key_limiter.hits.clear()
     limits.limiter.limit = 1000
     limits.imagery_limiter.limit = 1000
     yield
+    limits.bad_key_limiter.hits.clear()
     limits.limiter.hits.clear()
     limits.imagery_limiter.hits.clear()
     limits.limiter.limit = None

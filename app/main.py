@@ -533,14 +533,14 @@ async def check(req: CheckRequest, request: Request, response: Response):
     rec = keys.current(request)
     if rec is None:
         return await run_check(req)  # anonymous: exactly as before
-    keys.charge(rec, 1, request)
+    await keys.acharge(rec, 1, request)
     try:
         out = await run_check(req)
     except Exception:
-        keys.refund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
+        await keys.arefund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
         raise
-    keys.record_usage(rec, "/v1/check", request)
-    response.headers[CREDITS_HEADER] = str(keys.balance(rec))
+    await keys.arecord_usage(rec, "/v1/check", request)
+    await _set_credits_header(response.headers, rec)
     return out
 
 
@@ -570,17 +570,25 @@ class BatchRequest(BaseModel):
 CREDITS_HEADER = "X-Credits-Remaining"
 
 
-def _bill_batch(rec, plots, request):
+async def _set_credits_header(headers, rec):
+    """Add the balance header. The customer has already been charged and the answer computed, so a store fault while reading the balance
+    only drops the header; it never turns the paid answer into an error."""
+    left = await keys.abalance_header(rec)
+    if left is not None:
+        headers[CREDITS_HEADER] = left
+
+
+async def _bill_batch(rec, plots, request):
     """Take the credits for the plots of a batch that will really be checked (not the ones that failed to parse), all or nothing.
     Returns how many were taken."""
     n = sum(1 for p in plots if not p.get("parse_error"))
-    keys.charge(rec, n, request)
+    await keys.acharge(rec, n, request)
     return n
 
 
-def _refund_failed(rec, plots, items, request):
+async def _refund_failed(rec, plots, items, request):
     """Give back one credit for every charged plot that did not come back ok: the price is per plot checked."""
-    keys.refund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")), request)
+    await keys.arefund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")), request)
 
 
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
@@ -703,15 +711,15 @@ async def check_batch(req: BatchRequest, request: Request, response: Response):
     rec = keys.current(request)
     if rec is None:
         return await run_batch(req, plots)  # anonymous: exactly as before
-    taken = _bill_batch(rec, plots, request)
+    taken = await _bill_batch(rec, plots, request)
     try:
         out = await run_batch(req, plots)
     except Exception:
-        keys.refund(rec, taken, request)
+        await keys.arefund(rec, taken, request)
         raise
-    _refund_failed(rec, plots, out["plots"], request)
-    keys.record_usage(rec, "/v1/check-batch", request)
-    response.headers[CREDITS_HEADER] = str(keys.balance(rec))
+    await _refund_failed(rec, plots, out["plots"], request)
+    await keys.arecord_usage(rec, "/v1/check-batch", request)
+    await _set_credits_header(response.headers, rec)
     return out
 
 
@@ -752,18 +760,18 @@ async def _report_document(req: ReportRequest, request: Request):
     doc = report.cache_get(key)
     rec = keys.current(request)
     if doc is not None and rec is not None:
-        keys.charge(rec, sum(1 for p in doc["plots"] if p.get("ok")), request)  # a cached report is still a report of those plots: the price is per plot that came back ok
+        await keys.acharge(rec, sum(1 for p in doc["plots"] if p.get("ok")), request)  # a cached report is still a report of those plots: the price is per plot that came back ok
     if doc is None:
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
             if rec is not None:
-                keys.charge(rec, 1, request)
+                await keys.acharge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
             except Exception:
                 if rec is not None:
-                    keys.refund(rec, 1, request)
+                    await keys.arefund(rec, 1, request)
                 raise
             res.pop("imagery", None)  # the report is a record of the numbers; the suggested image dates are for the web map
             method = res.pop("method")
@@ -771,15 +779,15 @@ async def _report_document(req: ReportRequest, request: Request):
             doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
         else:
             plots = admit_batch(req, request)
-            taken = _bill_batch(rec, plots, request) if rec is not None else 0
+            taken = await _bill_batch(rec, plots, request) if rec is not None else 0
             try:
                 out = await run_batch(req, plots)
             except Exception:
                 if rec is not None:
-                    keys.refund(rec, taken, request)
+                    await keys.arefund(rec, taken, request)
                 raise
             if rec is not None:
-                _refund_failed(rec, plots, out["plots"], request)
+                await _refund_failed(rec, plots, out["plots"], request)
             doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
                    "summary_text": out["summary_text"], "method": out["method"]}
         doc["computed_at"] = computed_at
@@ -802,8 +810,8 @@ async def make_report(req: ReportRequest, request: Request):
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
     rec = keys.current(request)
     if rec is not None:
-        keys.record_usage(rec, "/v1/report", request)
-        headers[CREDITS_HEADER] = str(keys.balance(rec))
+        await keys.arecord_usage(rec, "/v1/report", request)
+        await _set_credits_header(headers, rec)
     if req.format == "html":
         return HTMLResponse(report.render_html(rep), headers={**headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
     return JSONResponse(rep, headers={**headers, "Content-Disposition": 'attachment; filename="tree-cover-loss-report.json"'})

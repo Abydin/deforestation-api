@@ -41,6 +41,13 @@ class RateLimiter:
     def effective_limit(self):
         return self.default() if self.limit is None else self.limit
 
+    def release(self, key):
+        """Take back the newest hit of `key` (a hit reserved up front for a lookup that turned out fine)."""
+        with self.lock:
+            q = self.hits.get(key)
+            if q:
+                q.pop()
+
     def check(self, key, cost=1):
         """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
         all or nothing: it is refused whole, never half counted."""
@@ -63,6 +70,7 @@ class RateLimiter:
 
 limiter = RateLimiter()
 key_limiter = RateLimiter(default=keys.rate_limit_per_min)  # one bucket per API key (see keys.py); a keyed request never spends the per-IP bucket
+bad_key_limiter = RateLimiter(default=keys.bad_key_limit_per_min)  # failed key lookups per client address, read BEFORE the store is asked (see rate_limit)
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
@@ -167,23 +175,35 @@ def _imagery_rate_message(base):
 async def rate_limit(request: Request):
     # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
     ip = client_ip(request)
+    plaintext = keys.presented_key(request)
+    if plaintext is None:
+        await anonymous_rate_limit(request)
+        return
+    # Every key lookup reserves a hit on its address BEFORE the key store is asked, and gives it back when the key turns out valid. So an
+    # address that presents keys that do not exist (even many at once, while earlier lookups are still running) is refused here and
+    # guessed keys cannot turn into a stream of database round trips. Valid keys end up costing nothing.
+    wait = bad_key_limiter.check(ip)
+    if wait:
+        raise ApiError(429, "rate_limited", "too many invalid API keys from this address, slow down", headers={"Retry-After": str(wait)})
     try:
-        rec = keys.authenticate(request)
-    except ApiError:
+        if not keys.well_formed(plaintext):
+            raise keys.invalid()  # can never match: no store call
+        rec = await keys.aauthenticate(request)  # off the event loop: the Postgres store blocks for a database round trip
+    except ApiError as e:
         # a key that is unknown, revoked or empty still spends an anonymous hit, so guessing keys is throttled like any other request
+        if e.status_code != 401:
+            bad_key_limiter.release(ip)  # an exhausted or unreachable-store answer is not a wrong key
         wait = limiter.check(ip)
         if wait:
             raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
         raise
-    if rec is not None:
-        request.state.api_key = rec
-        who = f"key:{rec.id}"
-        _caller.set(who)  # the in-flight cap then counts per key, not per IP
-        wait = key_limiter.check(who)
-        if wait:
-            raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down", headers={"Retry-After": str(wait)})
-        return
-    await anonymous_rate_limit(request)
+    bad_key_limiter.release(ip)
+    request.state.api_key = rec
+    who = f"key:{rec.id}"
+    _caller.set(who)  # the in-flight cap then counts per key, not per IP
+    wait = key_limiter.check(who)
+    if wait:
+        raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down", headers={"Retry-After": str(wait)})
 
 
 async def anonymous_rate_limit(request: Request):

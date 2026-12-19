@@ -10,7 +10,7 @@ stored, with an 8 character display prefix. A plaintext key is shown once (at cr
 stored or logged. A usage table records one row per successful keyed call (key id, endpoint, plots charged, time): no request
 body, coordinates or IP.
 
-Env: KEYS_DATABASE_URL, KEYS_DB_PATH, KEY_RATE_LIMIT_PER_MIN (default 120), KEYED_MAX_BATCH_PLOTS (default 50), BILLING_BUY_URL (optional).
+Env: KEYS_DATABASE_URL, KEYS_DB_PATH, KEY_RATE_LIMIT_PER_MIN (default 120), KEY_FAIL_LIMIT_PER_MIN (default 20), KEYED_MAX_BATCH_PLOTS (default 50), BILLING_BUY_URL (optional).
 """
 import hashlib
 import hmac
@@ -36,6 +36,7 @@ MAX_KEY_LEN = 200  # a presented key longer than this is never hashed
 DEFAULT_DB_PATH = "data/keys.db"
 DEFAULT_RATE_LIMIT_PER_MIN = 120
 DEFAULT_KEYED_MAX_BATCH_PLOTS = 50
+DEFAULT_BAD_KEY_LIMIT_PER_MIN = 20
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS keys (
@@ -117,6 +118,14 @@ def rate_limit_per_min():
         return max(1, int(os.environ.get("KEY_RATE_LIMIT_PER_MIN", "").strip()))
     except ValueError:
         return DEFAULT_RATE_LIMIT_PER_MIN
+
+
+def bad_key_limit_per_min():
+    """Failed key lookups one client address may make per minute before further keyed requests are refused without touching the store."""
+    try:
+        return max(1, int(os.environ.get("KEY_FAIL_LIMIT_PER_MIN", "").strip()))
+    except ValueError:
+        return DEFAULT_BAD_KEY_LIMIT_PER_MIN
 
 
 def keyed_max_batch_plots():
@@ -392,9 +401,14 @@ def invalid():
     return ApiError(401, "invalid_api_key", "the API key is missing, unknown or revoked")
 
 
+def well_formed(plaintext):
+    """False for a presented key that can never match (empty, too long, wrong prefix): no store call is needed to refuse it."""
+    return bool(plaintext) and len(plaintext) <= MAX_KEY_LEN and plaintext.startswith(KEY_PREFIX)
+
+
 def lookup(plaintext):
     """The live KeyRecord for a presented key, or None. Compared in constant time."""
-    if not plaintext or len(plaintext) > MAX_KEY_LEN or not plaintext.startswith(KEY_PREFIX):
+    if not well_formed(plaintext):
         return None
     h = hash_key(plaintext)
     rec = store().get_by_hash(h)
