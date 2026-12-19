@@ -24,8 +24,27 @@ from datetime import datetime, timezone
 from .errors import ApiError
 from .keys import KeyRecord, KeyStore
 
-SCHEMA = "deforestation"
 CONNECT_TIMEOUT_S = 5
+
+# SQL is plain constants (no string building): values are bound with %s, and the schema name is written out.
+_INSERT_KEYS_1 = "INSERT INTO deforestation.keys (key_hash, prefix, label, email, credits_remaining) VALUES (%s,%s,%s,%s,%s) RETURNING *"
+_SELECT_KEYS_2 = "SELECT * FROM deforestation.keys WHERE key_hash=%s"
+_SELECT_KEYS_3 = "SELECT * FROM deforestation.keys WHERE id=%s"
+_SELECT_KEYS_4 = "SELECT * FROM deforestation.keys WHERE prefix=%s ORDER BY id"
+_SELECT_KEYS_5 = "SELECT * FROM deforestation.keys ORDER BY id"
+_UPDATE_KEYS_6 = "UPDATE deforestation.keys SET credits_remaining = credits_remaining + %s WHERE id=%s RETURNING credits_remaining"
+_UPDATE_KEYS_7 = "UPDATE deforestation.keys SET credits_remaining = credits_remaining - %s WHERE id=%s AND NOT revoked AND credits_remaining >= %s RETURNING credits_remaining"
+_UPDATE_KEYS_8 = "UPDATE deforestation.keys SET revoked=true WHERE id=%s"
+_INSERT_PAYMENTS_9 = "INSERT INTO deforestation.payments (reference, email, pack_id, credits, amount_kobo, currency, topup_key_id, claim_hash) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"
+_SELECT_PAYMENTS_10 = "SELECT * FROM deforestation.payments WHERE reference=%s"
+_SELECT_PAYMENTS_11 = "SELECT * FROM deforestation.payments WHERE reference=%s FOR UPDATE"
+_SELECT_KEYS_12 = "SELECT id, revoked FROM deforestation.keys WHERE id=%s FOR UPDATE"
+_UPDATE_PAYMENTS_13 = "UPDATE deforestation.payments SET status='credited', key_id=%s, new_key=%s, credited_at=now() WHERE reference=%s AND status <> 'credited'"
+_UPDATE_PAYMENTS_14 = "UPDATE deforestation.payments SET claimed=true WHERE reference=%s AND NOT claimed"
+_INSERT_USAGE_15 = "INSERT INTO deforestation.usage (key_id, endpoint, plots) VALUES (%s,%s,%s)"
+_SELECT_USAGE_16 = "SELECT key_id, COUNT(*) AS calls, SUM(plots) AS plots, MAX(created_at) AS last_used FROM deforestation.usage GROUP BY key_id ORDER BY SUM(plots) DESC, key_id"
+_SELECT_USAGE_17 = "SELECT key_id, endpoint, plots, created_at FROM deforestation.usage ORDER BY id DESC LIMIT %s"
+_SELECT_USAGE_18 = "SELECT key_id, endpoint, plots, created_at FROM deforestation.usage WHERE key_id=%s ORDER BY id DESC LIMIT %s"
 
 
 def _unavailable():
@@ -99,26 +118,26 @@ class PostgresKeyStore(KeyStore):
 
     def _insert_key(self, db, key_hash, prefix, label, email, credits):
         row = db.execute(
-            f"INSERT INTO {SCHEMA}.keys (key_hash, prefix, label, email, credits_remaining) VALUES (%s,%s,%s,%s,%s) RETURNING *",
+            _INSERT_KEYS_1,
             (key_hash, prefix, label, email, int(credits)),
         ).fetchone()
         return self._rec(row)
 
     def get_by_hash(self, key_hash):
         with self._tx() as db:
-            return self._rec(db.execute(f"SELECT * FROM {SCHEMA}.keys WHERE key_hash=%s", (key_hash,)).fetchone())
+            return self._rec(db.execute(_SELECT_KEYS_2, (key_hash,)).fetchone())
 
     def get(self, key_id):
         with self._tx() as db:
-            return self._rec(db.execute(f"SELECT * FROM {SCHEMA}.keys WHERE id=%s", (int(key_id),)).fetchone())
+            return self._rec(db.execute(_SELECT_KEYS_3, (int(key_id),)).fetchone())
 
     def find_by_prefix(self, prefix):
         with self._tx() as db:
-            return [self._rec(r) for r in db.execute(f"SELECT * FROM {SCHEMA}.keys WHERE prefix=%s ORDER BY id", (prefix,)).fetchall()]
+            return [self._rec(r) for r in db.execute(_SELECT_KEYS_4, (prefix,)).fetchall()]
 
     def list_keys(self):
         with self._tx() as db:
-            return [self._rec(r) for r in db.execute(f"SELECT * FROM {SCHEMA}.keys ORDER BY id").fetchall()]
+            return [self._rec(r) for r in db.execute(_SELECT_KEYS_5).fetchall()]
 
     def add_credits(self, key_id, n):
         """Add n credits (n may not be negative). Returns the new balance, or None for an unknown key."""
@@ -130,7 +149,7 @@ class PostgresKeyStore(KeyStore):
         if n < 0:
             raise ValueError("credits to add must not be negative")
         row = db.execute(
-            f"UPDATE {SCHEMA}.keys SET credits_remaining = credits_remaining + %s WHERE id=%s RETURNING credits_remaining", (int(n), int(key_id))
+            _UPDATE_KEYS_6, (int(n), int(key_id))
         ).fetchone()
         return row["credits_remaining"] if row else None
 
@@ -140,14 +159,14 @@ class PostgresKeyStore(KeyStore):
         concurrent spends cannot overdraw."""
         with self._tx() as db:
             row = db.execute(
-                f"UPDATE {SCHEMA}.keys SET credits_remaining = credits_remaining - %s WHERE id=%s AND NOT revoked AND credits_remaining >= %s RETURNING credits_remaining",
+                _UPDATE_KEYS_7,
                 (int(n), int(key_id), int(n)),
             ).fetchone()
             return row["credits_remaining"] if row else None
 
     def revoke(self, key_id):
         with self._tx() as db:
-            return db.execute(f"UPDATE {SCHEMA}.keys SET revoked=true WHERE id=%s", (int(key_id),)).rowcount > 0
+            return db.execute(_UPDATE_KEYS_8, (int(key_id),)).rowcount > 0
 
     # ---- Paystack payments ----
 
@@ -155,13 +174,13 @@ class PostgresKeyStore(KeyStore):
         """claim_hash is the sha256 of the buyer's claim token (the plaintext is never stored)."""
         with self._tx() as db:
             db.execute(
-                f"INSERT INTO {SCHEMA}.payments (reference, email, pack_id, credits, amount_kobo, currency, topup_key_id, claim_hash) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                _INSERT_PAYMENTS_9,
                 (reference, email, pack_id, int(credits), int(amount_kobo), currency, topup_key_id, claim_hash),
             )
 
     def get_payment(self, reference):
         with self._tx() as db:
-            row = db.execute(f"SELECT * FROM {SCHEMA}.payments WHERE reference=%s", (reference,)).fetchone()
+            row = db.execute(_SELECT_PAYMENTS_10, (reference,)).fetchone()
             return _row_dict(row) if row else None
 
     def credit_payment(self, reference, key_hash, prefix):
@@ -170,20 +189,20 @@ class PostgresKeyStore(KeyStore):
         UPDATE also carries status <> 'credited', and a zero rowcount rolls the whole transaction back, as a second guard."""
         try:
             with self._tx() as db:
-                pay = db.execute(f"SELECT * FROM {SCHEMA}.payments WHERE reference=%s FOR UPDATE", (reference,)).fetchone()
+                pay = db.execute(_SELECT_PAYMENTS_11, (reference,)).fetchone()
                 if pay is None:
                     return "unknown"
                 if pay["status"] == "credited":
                     return "duplicate"
                 target = pay["topup_key_id"]
-                row = db.execute(f"SELECT id, revoked FROM {SCHEMA}.keys WHERE id=%s FOR UPDATE", (target,)).fetchone() if target is not None else None
+                row = db.execute(_SELECT_KEYS_12, (target,)).fetchone() if target is not None else None
                 if row is not None and not row["revoked"]:
                     self._add(db, row["id"], pay["credits"])
                     key_id, new_key = row["id"], False
                 else:
                     key_id, new_key = self._insert_key(db, key_hash, prefix, f"paystack:{pay['pack_id']}", pay["email"], pay["credits"]).id, True
                 done = db.execute(
-                    f"UPDATE {SCHEMA}.payments SET status='credited', key_id=%s, new_key=%s, credited_at=now() WHERE reference=%s AND status <> 'credited'",
+                    _UPDATE_PAYMENTS_13,
                     (key_id, new_key, reference),
                 )
                 if done.rowcount != 1:
@@ -196,7 +215,7 @@ class PostgresKeyStore(KeyStore):
         """Mark a new-key payment claimed. Returns (state, payment): "claim", "claimed", "topup", "pending" or "unknown"
         (see SqliteKeyStore.claim_payment). The flag flips with a conditional UPDATE under the row lock, so only one caller wins."""
         with self._tx() as db:
-            pay = db.execute(f"SELECT * FROM {SCHEMA}.payments WHERE reference=%s FOR UPDATE", (reference,)).fetchone()
+            pay = db.execute(_SELECT_PAYMENTS_11, (reference,)).fetchone()
             if pay is None:
                 return "unknown", None
             pay = _row_dict(pay)
@@ -206,7 +225,7 @@ class PostgresKeyStore(KeyStore):
                 return "topup", pay
             if pay["claimed"]:
                 return "claimed", pay
-            won = db.execute(f"UPDATE {SCHEMA}.payments SET claimed=true WHERE reference=%s AND NOT claimed", (reference,))
+            won = db.execute(_UPDATE_PAYMENTS_14, (reference,))
             if won.rowcount != 1:
                 return "claimed", pay
             return "claim", pay
@@ -215,12 +234,12 @@ class PostgresKeyStore(KeyStore):
 
     def record_usage(self, key_id, endpoint, plots):
         with self._tx() as db:
-            db.execute(f"INSERT INTO {SCHEMA}.usage (key_id, endpoint, plots) VALUES (%s,%s,%s)", (int(key_id), endpoint, max(0, int(plots))))
+            db.execute(_INSERT_USAGE_15, (int(key_id), endpoint, max(0, int(plots))))
 
     def usage_totals(self):
         with self._tx() as db:
             rows = db.execute(
-                f"SELECT key_id, COUNT(*) AS calls, SUM(plots) AS plots, MAX(created_at) AS last_used FROM {SCHEMA}.usage GROUP BY key_id ORDER BY SUM(plots) DESC, key_id"
+                _SELECT_USAGE_16
             ).fetchall()
             return [{**_row_dict(r), "calls": int(r["calls"]), "plots": int(r["plots"])} for r in rows]
 
@@ -228,10 +247,10 @@ class PostgresKeyStore(KeyStore):
         limit = max(1, int(limit))
         with self._tx() as db:
             if key_id is None:
-                rows = db.execute(f"SELECT key_id, endpoint, plots, created_at FROM {SCHEMA}.usage ORDER BY id DESC LIMIT %s", (limit,)).fetchall()
+                rows = db.execute(_SELECT_USAGE_17, (limit,)).fetchall()
             else:
                 rows = db.execute(
-                    f"SELECT key_id, endpoint, plots, created_at FROM {SCHEMA}.usage WHERE key_id=%s ORDER BY id DESC LIMIT %s", (int(key_id), limit)
+                    _SELECT_USAGE_18, (int(key_id), limit)
                 ).fetchall()
             return [_row_dict(r) for r in rows]
 
