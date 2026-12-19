@@ -837,7 +837,19 @@ def security_txt():
 
 
 # The drawing page. Mounted last so the API routes above win.
-DEFAULT_WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+def default_web_dir():
+    """Where the drawing page lives when create_app() is not told: $WEB_DIR if set (the Dockerfile sets it), else web/ in a repo checkout
+    (pyproject.toml next to the package, the same test hansen._default_cache uses), else None. Installed as a package, the folder above
+    the package is site-packages, whose own web/ folder may belong to another project and must never be served, so no page is mounted
+    and the caller passes web_dir explicitly."""
+    explicit = os.environ.get("WEB_DIR", "").strip()
+    if explicit:
+        return explicit
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "web") if os.path.isfile(os.path.join(root, "pyproject.toml")) else None
+
+
+_DEFAULT = object()
 
 
 def _home_page_for(web_dir):
@@ -896,10 +908,11 @@ def _with_page_csp(response, web_dir):
     return response
 
 
-def create_app(meter=None, routers=(), web_dir=DEFAULT_WEB_DIR):
+def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     """Build the app: handlers and middleware, the engine routes, the routes of `routers`, and the static files LAST so that nothing
     registered before them can be shadowed by the mount at /. `meter` is who identifies, charges and records callers (see metering.py;
-    the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (none is mounted when it is missing)."""
+    the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, or a folder that does not exist, mounts no page)."""
+    web_dir = default_web_dir() if web_dir is _DEFAULT else web_dir
     meter = default_meter() if meter is None else meter
     ERROR_CODES.update(meter.error_codes())
     app = FastAPI(

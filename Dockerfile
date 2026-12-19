@@ -29,7 +29,7 @@ USER app
 
 # A container is a deployment, so it starts in public mode (licence-unresolved layers off, no street basemap, tighter limits).
 # Run with -e PUBLIC_MODE=false for a private copy. Secrets are never set here; pass FIRMS_MAP_KEY etc. at run time.
-ENV PUBLIC_MODE=true PORT=7860 HANSEN_CACHE=/app/data/hansen
+ENV PUBLIC_MODE=true PORT=7860 HANSEN_CACHE=/app/data/hansen WEB_DIR=/app/web
 EXPOSE 7860
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
