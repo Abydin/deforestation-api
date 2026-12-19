@@ -328,6 +328,23 @@ def test_a_constraint_violation_is_not_disguised_as_an_outage(fake_pg):
         mk(fake_pg, 1)
 
 
+def test_a_psycopg_data_error_is_logged_without_its_detail_line_and_answers_a_plain_500(caplog):
+    leaked = "Key (key_hash)=(" + "ab" * 32 + ") already exists."
+    UniqueViolation = type("UniqueViolation", (Exception,), {"__module__": "psycopg.errors", "sqlstate": "23505"})
+
+    class Rejecting(FakeConn):
+        def execute(self, sql, params=()):
+            raise UniqueViolation("duplicate key value violates unique constraint\nDETAIL:  " + leaked)
+
+    s = PostgresKeyStore(URL, connect=lambda url: Rejecting(":memory:", []))
+    with caplog.at_level(logging.DEBUG), pytest.raises(ApiError) as e:
+        s.get(1)
+    assert e.value.status_code == 500 and e.value.code == "internal_error"
+    assert e.value.__cause__ is None and e.value.__suppress_context__
+    assert "UniqueViolation" in caplog.text and "23505" in caplog.text
+    assert "DETAIL" not in caplog.text and "ab" * 32 not in caplog.text and not any(r.exc_info for r in caplog.records)
+
+
 def test_over_http_a_dead_database_answers_502_without_details(monkeypatch):
     keys._stores.clear()
     monkeypatch.setenv("KEYS_DATABASE_URL", URL)

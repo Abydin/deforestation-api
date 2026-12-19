@@ -21,7 +21,7 @@ import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from .errors import ApiError
+from .errors import INTERNAL_MESSAGE, ApiError
 from .keys import KeyRecord, KeyStore, _check_spend
 
 CONNECT_TIMEOUT_S = 5
@@ -102,7 +102,12 @@ class PostgresKeyStore(KeyStore):
             if _is_transport_error(e):
                 logging.getLogger("uvicorn.error").warning("key store: Postgres connection failed (%s)", type(e).__name__)
                 raise _unavailable() from None
-            raise  # a constraint violation or a bug: the generic 500 handler hides the text
+            if type(e).__module__.split(".")[0] == "psycopg":
+                # A constraint or data error: its message carries a DETAIL line with the offending values, for example the key_hash. Log
+                # the class and SQLSTATE only, and answer with the generic 500 so no traceback with that text is ever written.
+                logging.getLogger("uvicorn.error").error("key store: database error (%s, sqlstate %s)", type(e).__name__, getattr(e, "sqlstate", None))
+                raise ApiError(500, "internal_error", INTERNAL_MESSAGE) from None
+            raise  # a bug of our own: the generic 500 handler hides the text
 
     @staticmethod
     def _rec(row):
