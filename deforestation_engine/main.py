@@ -19,8 +19,9 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import __version__, apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, keys, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
+from . import __version__, apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
+from .metering import default_meter, install as install_meter, meter
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
 
@@ -59,7 +60,7 @@ async def _unexpected_error(request: Request, exc: Exception):
 
 async def _validation_error(request: Request, exc: RequestValidationError):
     problems = exc.errors()
-    if request.url.path.startswith("/v1/billing/"):
+    if request.url.path.startswith(meter().redact_422_prefixes()):
         # a rejected checkout/claim body holds an email, a claim token or a key: never echo it back
         problems = [{k: v for k, v in p.items() if k not in ("input", "ctx")} for p in problems]
     first = problems[0] if problems else {}
@@ -509,16 +510,16 @@ async def run_check(req: CheckRequest):
     responses=discovery.CHECK_RESPONSES,
 )
 async def check(req: CheckRequest, request: Request, response: Response):
-    rec = keys.current(request)
+    rec = meter().current(request)
     if rec is None:
         return await run_check(req)  # anonymous: exactly as before
-    await keys.acharge(rec, 1, request)
+    await meter().charge(rec, 1, request)
     try:
         out = await run_check(req)
     except Exception:
-        await keys.arefund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
+        await meter().refund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
         raise
-    await keys.arecord_usage(rec, "/v1/check", request)
+    await meter().record_usage(rec, "/v1/check", request)
     await _set_credits_header(response.headers, rec)
     return out
 
@@ -552,7 +553,7 @@ CREDITS_HEADER = "X-Credits-Remaining"
 async def _set_credits_header(headers, rec):
     """Add the balance header. The customer has already been charged and the answer computed, so a store fault while reading the balance
     only drops the header; it never turns the paid answer into an error."""
-    left = await keys.abalance_header(rec)
+    left = await meter().balance_header(rec)
     if left is not None:
         headers[CREDITS_HEADER] = left
 
@@ -561,13 +562,13 @@ async def _bill_batch(rec, plots, request):
     """Take the credits for the plots of a batch that will really be checked (not the ones that failed to parse), all or nothing.
     Returns how many were taken."""
     n = sum(1 for p in plots if not p.get("parse_error"))
-    await keys.acharge(rec, n, request)
+    await meter().charge(rec, n, request)
     return n
 
 
 async def _refund_failed(rec, plots, items, request):
     """Give back one credit for every charged plot that did not come back ok: the price is per plot checked."""
-    await keys.arefund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")), request)
+    await meter().refund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")), request)
 
 
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
@@ -625,7 +626,9 @@ def admit_batch(req: BatchRequest, request: Request):
     3. parse; if the real count is higher than the estimate, take the difference too (so the estimate can never undercharge).
     """
     estimate = batch.estimate_plots(req.csv, req.geojson)
-    cap = keys.keyed_max_batch_plots() if keys.current(request) is not None else config.max_batch_plots()
+    cap = meter().max_batch_plots(request)
+    if cap is None:
+        cap = config.max_batch_plots()
     if estimate > cap:
         raise ApiError(422, "too_many_plots", f"{estimate} plots sent; the limit is {cap} per request")
     paid = limits.charge_batch(request, estimate) if estimate else 1
@@ -687,17 +690,17 @@ async def run_batch(req: BatchRequest, plots=None):
 )
 async def check_batch(req: BatchRequest, request: Request, response: Response):
     plots = admit_batch(req, request)
-    rec = keys.current(request)
+    rec = meter().current(request)
     if rec is None:
         return await run_batch(req, plots)  # anonymous: exactly as before
     taken = await _bill_batch(rec, plots, request)
     try:
         out = await run_batch(req, plots)
     except Exception:
-        await keys.arefund(rec, taken, request)
+        await meter().refund(rec, taken, request)
         raise
     await _refund_failed(rec, plots, out["plots"], request)
-    await keys.arecord_usage(rec, "/v1/check-batch", request)
+    await meter().record_usage(rec, "/v1/check-batch", request)
     await _set_credits_header(response.headers, rec)
     return out
 
@@ -737,20 +740,20 @@ async def _report_document(req: ReportRequest, request: Request):
         raise ApiError(422, "invalid_input", "send exactly one of geometry (one plot), geojson (a FeatureCollection) or csv")
     key = report_cache_key(req)
     doc = report.cache_get(key)
-    rec = keys.current(request)
+    rec = meter().current(request)
     if doc is not None and rec is not None:
-        await keys.acharge(rec, sum(1 for p in doc["plots"] if p.get("ok")), request)  # a cached report is still a report of those plots: the price is per plot that came back ok
+        await meter().charge(rec, sum(1 for p in doc["plots"] if p.get("ok")), request)  # a cached report is still a report of those plots: the price is per plot that came back ok
     if doc is None:
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
             if rec is not None:
-                await keys.acharge(rec, 1, request)
+                await meter().charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
             except Exception:
                 if rec is not None:
-                    await keys.arefund(rec, 1, request)
+                    await meter().refund(rec, 1, request)
                 raise
             res.pop("imagery", None)  # the report is a record of the numbers; the suggested image dates are for the web map
             method = res.pop("method")
@@ -763,7 +766,7 @@ async def _report_document(req: ReportRequest, request: Request):
                 out = await run_batch(req, plots)
             except Exception:
                 if rec is not None:
-                    await keys.arefund(rec, taken, request)
+                    await meter().refund(rec, taken, request)
                 raise
             if rec is not None:
                 await _refund_failed(rec, plots, out["plots"], request)
@@ -787,9 +790,9 @@ async def _report_document(req: ReportRequest, request: Request):
 async def make_report(req: ReportRequest, request: Request):
     rep = await _report_document(req, request)
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
-    rec = keys.current(request)
+    rec = meter().current(request)
     if rec is not None:
-        await keys.arecord_usage(rec, "/v1/report", request)
+        await meter().record_usage(rec, "/v1/report", request)
         await _set_credits_header(headers, rec)
     if req.format == "html":
         return HTMLResponse(report.render_html(rep), headers={**headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
@@ -892,9 +895,13 @@ def _with_page_csp(response, web_dir):
     return response
 
 
-def create_app(routers=(), web_dir=DEFAULT_WEB_DIR):
+def create_app(meter=None, routers=(), web_dir=DEFAULT_WEB_DIR):
     """Build the app: handlers and middleware, the engine routes, the routes of `routers`, and the static files LAST so that nothing
-    registered before them can be shadowed by the mount at /. `web_dir` is the folder served at / (none is mounted when it is missing)."""
+    registered before them can be shadowed by the mount at /. `meter` is who identifies, charges and records callers (see metering.py;
+    the in-tree key store when None) and becomes the process's meter. `web_dir` is the folder served at / (none is mounted when it is missing)."""
+    meter = default_meter() if meter is None else meter
+    install_meter(meter)
+    ERROR_CODES.update(meter.error_codes())
     app = FastAPI(
         lifespan=_lifespan,
         title="Global deforestation check API",

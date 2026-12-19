@@ -21,6 +21,7 @@ from fastapi import Request
 
 from . import config, keys
 from .errors import TIMEOUT_MESSAGE, ApiError
+from .metering import meter
 
 RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.check reads config live
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
@@ -166,7 +167,7 @@ def batch_cost(plots, lim=None):
 
 def _bucket_for(request):
     """(limiter, key) a request is counted under: its API key's own bucket when the rate-limit dependency attached a key, else the client IP."""
-    rec = keys.current(request)
+    rec = meter().current(request)
     return (key_limiter, f"key:{rec.id}") if rec is not None else (limiter, client_ip(request))
 
 
@@ -189,11 +190,12 @@ def _imagery_rate_message(base):
 
 async def rate_limit(request: Request):
     # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
-    plaintext = keys.presented_key(request)
+    m = meter()
+    plaintext = m.presented(request)
     if plaintext is None:
-        await anonymous_rate_limit(request)
+        await m.anonymous(request, "check")
         return
-    await _admit_key(request, plaintext, _spend_ip_hit)
+    await m.admit(request, plaintext, _spend_ip_hit)
 
 
 def _spend_ip_hit(ip):
@@ -269,16 +271,26 @@ async def anonymous_rate_limit(request: Request):
         raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
 
 
+async def admit_anonymous(request: Request, kind):
+    """What a meter does for a request with no key: "check" spends the per-IP check bucket, "imagery" the imagery bucket and records
+    the caller, so the per-client in-flight cap applies to /v1/imagery-dates."""
+    if kind == "imagery":
+        _caller.set(client_ip(request))
+        await imagery_rate_limit(request)
+    else:
+        await anonymous_rate_limit(request)
+
+
 async def imagery_dates_rate_limit(request: Request):
     """Anonymous: the /v1/imagery per-IP bucket, and the caller is recorded so the per-client in-flight cap applies to /v1/imagery-dates.
     A presented key is authenticated like on every keyed endpoint (401 unknown or revoked, 402 no credits) and then uses its own per-key
     bucket; a bad key spends the imagery bucket, never the check bucket. The call costs no credit: it is a lookup, not a check."""
-    plaintext = keys.presented_key(request)
+    m = meter()
+    plaintext = m.presented(request)
     if plaintext is None:
-        _caller.set(client_ip(request))
-        await imagery_rate_limit(request)
+        await m.anonymous(request, "imagery")
         return
-    await _admit_key(request, plaintext, _spend_imagery_hit)
+    await m.admit(request, plaintext, _spend_imagery_hit)
 
 
 async def imagery_rate_limit(request: Request):
