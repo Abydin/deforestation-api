@@ -222,6 +222,7 @@ def test_billing_routes_are_404_when_billing_is_off():
     assert client.post("/v1/billing/checkout", json={"email": "a@b.co", "pack": "small"}).status_code == 404
     assert client.post("/v1/billing/webhook", content=b"{}").status_code == 404
     assert client.get("/v1/billing/claim", params={"reference": "dfp_abcdefgh"}).status_code == 404
+    assert client.post("/v1/billing/claim", json={"reference": "dfp_abcdefgh", "claim_token": "x"}).status_code == 404
     assert "/v1/billing" not in json.dumps(client.get("/openapi.json").json())
 
 
@@ -260,7 +261,16 @@ def webhook(reference, secret=SECRET, event="charge.success", **fields):
 def start_checkout(pack="small", headers=None):
     r = client.post("/v1/billing/checkout", json={"email": "buyer@example.org", "pack": pack}, headers=headers or {})
     assert r.status_code == 200, r.text
+    TOKENS[r.json()["reference"]] = r.json()["claim_token"]
     return r.json()["reference"]
+
+
+TOKENS = {}
+
+
+def claim(ref, token="ok"):
+    """POST the claim. token="ok" sends the real token from this reference's checkout."""
+    return client.post("/v1/billing/claim", json={"reference": ref, "claim_token": TOKENS.get(ref, "none") if token == "ok" else token})
 
 
 def pay(b, ref, pack=PACKS[0], **over):
@@ -290,12 +300,13 @@ def test_malformed_pack_config_yields_no_packs(monkeypatch):
 def test_checkout_sends_kobo_currency_reference_and_pack(billing_on):
     r = client.post("/v1/billing/checkout", json={"email": "buyer@example.org", "pack": "small"})
     j = r.json()
-    assert r.status_code == 200 and j["authorization_url"] == "https://checkout.paystack.com/abc" and set(j) == {"authorization_url", "reference"}
+    assert r.status_code == 200 and j["authorization_url"] == "https://checkout.paystack.com/abc" and set(j) == {"authorization_url", "reference", "claim_token", "note"}
     method, path, payload = billing_on.calls[0]
     assert (method, path) == ("POST", "/transaction/initialize")
     assert payload["amount"] == 123400 and payload["currency"] == "NGN" and payload["reference"] == j["reference"]
     assert payload["metadata"] == {"pack": "small"} and payload["callback_url"] == "https://shop.example.org/thanks" and payload["email"] == "buyer@example.org"
-    assert SECRET not in json.dumps(j)
+    assert SECRET not in json.dumps(j) and len(j["claim_token"]) >= 43 and r.headers["cache-control"] == "no-store"
+    assert j["claim_token"] not in json.dumps(billing_on.calls)  # the token never goes to Paystack (payload, metadata or callback)
     refs = {start_checkout() for _ in range(3)}
     assert len(refs) == 3  # a fresh reference every time
 
@@ -403,19 +414,61 @@ def test_paystack_unreachable_during_verify_asks_for_a_retry(billing_on, monkeyp
 
 def test_claim_returns_the_new_key_exactly_once(billing_on):
     ref = start_checkout()
-    r = client.get("/v1/billing/claim", params={"reference": ref})
+    r = claim(ref)
     assert r.status_code == 202 and r.json()["status"] == "pending"  # the webhook has not arrived
-    assert client.get("/v1/billing/claim", params={"reference": "dfp_unknownref1"}).status_code == 404
+    assert claim("dfp_unknownref1").status_code == 404
     pay(billing_on, ref)
     webhook(ref)
-    r = client.get("/v1/billing/claim", params={"reference": ref})
+    r = claim(ref)
     j = r.json()
     assert r.status_code == 200 and j["status"] == "claimed" and j["credits"] == 7 and r.headers["cache-control"] == "no-store"
     plain = j["api_key"]
     assert plain.startswith("dfk_") and keys.lookup(plain).credits_remaining == 7
-    again = client.get("/v1/billing/claim", params={"reference": ref})
+    again = claim(ref)
     assert again.status_code == 410 and plain not in again.text
     assert check(plain).headers["x-credits-remaining"] == "6"  # the claimed key really works
+
+
+def test_claim_needs_the_right_token_and_a_wrong_one_does_not_use_up_the_claim(billing_on):
+    ref = start_checkout()
+    pay(billing_on, ref)
+    webhook(ref)
+    unknown = claim("dfp_unknownref1")
+    for bad in (claim(ref, "wrong-token"), claim(ref, ""), claim(ref, TOKENS[ref][:-1])):
+        assert bad.status_code == 404 and bad.json() == unknown.json()  # same answer as an unknown reference
+        assert "api_key" not in bad.text
+    assert client.post("/v1/billing/claim", json={"reference": ref}).status_code == 422  # no token at all
+    assert client.get("/v1/billing/claim", params={"reference": ref}).status_code == 405  # the old reference-only route is gone
+    r = claim(ref)
+    assert r.status_code == 200 and r.json()["status"] == "claimed"  # still claimable after all the failures
+    assert claim(ref).status_code == 410
+    assert claim(ref, "wrong-token").status_code == 404  # after the claim a wrong token still learns nothing
+
+
+def test_a_pending_payment_with_a_wrong_token_looks_unknown_not_pending(billing_on):
+    ref = start_checkout()
+    assert claim(ref, "wrong-token").status_code == 404
+    assert claim(ref).status_code == 202
+
+
+def test_another_checkouts_token_does_not_claim_this_payment(billing_on):
+    a, b = start_checkout(), start_checkout()
+    pay(billing_on, a)
+    webhook(a)
+    assert claim(a, TOKENS[b]).status_code == 404
+
+
+def test_only_the_hash_of_the_claim_token_is_stored(billing_on):
+    ref = start_checkout()
+    row = keys.store().get_payment(ref)
+    assert row["claim_hash"] == keys.hash_key(TOKENS[ref]) and TOKENS[ref] not in json.dumps(row)
+
+
+def test_claim_takes_the_anonymous_rate_limit(billing_on):
+    limits.limiter.hits.clear()
+    limits.limiter.limit = 1
+    assert claim("dfp_unknownref1").status_code == 404
+    assert claim("dfp_unknownref1").status_code == 429
 
 
 def test_a_topup_credits_the_key_in_the_header_and_has_nothing_to_claim(billing_on):
@@ -424,7 +477,7 @@ def test_a_topup_credits_the_key_in_the_header_and_has_nothing_to_claim(billing_
     pay(billing_on, ref, PACKS[1])
     assert webhook(ref).json()["status"] == "credited"
     assert credits_of(rec) == 72 and len(keys.store().list_keys()) == 1
-    j = client.get("/v1/billing/claim", params={"reference": ref}).json()
+    j = claim(ref).json()
     assert j == {"status": "credited", "credits_added": 70, "credits_remaining": 72}
     assert webhook(ref).json()["status"] == "duplicate" and credits_of(rec) == 72
 
@@ -455,14 +508,15 @@ def test_no_secret_key_or_signature_reaches_the_logs_or_the_database(billing_on,
     body = json.dumps({"event": "charge.success", "data": {"reference": ref}}).encode()
     sig = sign(body)
     client.post("/v1/billing/webhook", content=body, headers={"x-paystack-signature": sig})
-    plain = client.get("/v1/billing/claim", params={"reference": ref}).json()["api_key"]
+    plain = claim(ref).json()["api_key"]
     check(plain)
     client.post("/v1/billing/webhook", content=body, headers={"x-paystack-signature": "0" * 128})
-    for secret in (SECRET, sig, plain):
+    for secret in (SECRET, sig, plain, TOKENS[ref]):
         assert secret not in caplog.text
     for f in Path(keys.db_path()).parent.iterdir():
         data = f.read_bytes()
-        assert plain.encode() not in data and SECRET.encode() not in data and sig.encode() not in data
+        assert plain.encode() not in data and SECRET.encode() not in data and sig.encode() not in data and TOKENS[ref].encode() not in data
+    assert TOKENS[ref] not in json.dumps(billing_on.calls)
 
 
 def test_the_derived_key_depends_on_the_secret_and_the_reference(monkeypatch):

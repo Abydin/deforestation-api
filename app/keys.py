@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS payments (
     status TEXT NOT NULL DEFAULT 'initiated',
     new_key INTEGER NOT NULL DEFAULT 0,
     claimed INTEGER NOT NULL DEFAULT 0,
+    claim_hash TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     credited_at TEXT
 );
@@ -116,7 +117,7 @@ class KeyStore:
     def add_credits(self, key_id, n): raise NotImplementedError
     def spend(self, key_id, n): raise NotImplementedError
     def revoke(self, key_id): raise NotImplementedError
-    def begin_payment(self, reference, email, pack_id, credits, amount_kobo, currency, topup_key_id=None): raise NotImplementedError
+    def begin_payment(self, reference, email, pack_id, credits, amount_kobo, currency, topup_key_id=None, claim_hash=""): raise NotImplementedError
     def get_payment(self, reference): raise NotImplementedError
     def credit_payment(self, reference, key_hash, prefix): raise NotImplementedError
     def claim_payment(self, reference): raise NotImplementedError
@@ -133,6 +134,8 @@ class SqliteKeyStore(KeyStore):
             except sqlite3.DatabaseError:
                 pass
             db.executescript(_SCHEMA)
+            if "claim_hash" not in {r["name"] for r in db.execute("PRAGMA table_info(payments)")}:
+                db.execute("ALTER TABLE payments ADD COLUMN claim_hash TEXT NOT NULL DEFAULT ''")  # database made before claim tokens: those rows can never be claimed
 
     def _conn(self):
         db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
@@ -217,11 +220,12 @@ class SqliteKeyStore(KeyStore):
 
     # ---- Paystack payments: one row per checkout reference, which is also the idempotency record ----
 
-    def begin_payment(self, reference, email, pack_id, credits, amount_kobo, currency, topup_key_id=None):
+    def begin_payment(self, reference, email, pack_id, credits, amount_kobo, currency, topup_key_id=None, claim_hash=""):
+        """claim_hash is the sha256 of the buyer's claim token (the plaintext is never stored)."""
         with self._tx() as db:
             db.execute(
-                "INSERT INTO payments (reference, email, pack_id, credits, amount_kobo, currency, topup_key_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (reference, email, pack_id, int(credits), int(amount_kobo), currency, topup_key_id, _now()),
+                "INSERT INTO payments (reference, email, pack_id, credits, amount_kobo, currency, topup_key_id, claim_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (reference, email, pack_id, int(credits), int(amount_kobo), currency, topup_key_id, claim_hash, _now()),
             )
 
     def get_payment(self, reference):

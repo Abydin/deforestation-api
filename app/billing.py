@@ -1,12 +1,16 @@
 """Paystack checkout for prepaid credits. Off unless BILLING_ENABLED=true (routes then answer 404, so a host that never sets it is unchanged).
 
 Flow:
-  1. POST /v1/billing/checkout {email, pack}: remember the checkout (reference, pack, who) and ask Paystack to initialize it.
+  1. POST /v1/billing/checkout {email, pack}: remember the checkout (reference, pack, who, sha256 of a random claim token) and ask Paystack
+     to initialize it. The plaintext claim token is returned in this response only. It is never sent to Paystack, never put in the
+     callback URL or metadata, never stored and never logged.
   2. The buyer pays on Paystack. Paystack calls POST /v1/billing/webhook.
   3. The webhook checks the HMAC-SHA512 signature of the RAW body first, and only for charge.success asks Paystack
      (GET /transaction/verify/{reference}) what was really paid. Amount and currency must match OUR record of the pack, the webhook
      body is never trusted for them. The reference is applied once: a replay changes nothing.
-  4. GET /v1/billing/claim?reference=... hands the buyer their new key, once.
+  4. POST /v1/billing/claim {reference, claim_token} hands the buyer their new key, once. The reference alone is not enough: it travels in
+     the callback URL and sits in Paystack's records and browser history, so the claim also needs the token only the checkout caller holds.
+     A wrong token answers exactly like an unknown reference and does not use up the one-time claim.
 
 The plaintext key is NOT stored anywhere. A new key is derived from the payment reference with HMAC-SHA256 under the Paystack secret
 (derive_key), so the database holds only its sha256 like every other key, and the claim recomputes it for the single caller that
@@ -168,7 +172,8 @@ async def checkout(req: CheckoutRequest, request: Request):
     topup = rec.id if rec is not None else None
     reference = "dfp_" + secrets.token_urlsafe(24)
     amount_kobo = pack["amount_ngn"] * 100
-    keys.store().begin_payment(reference, email, pack["id"], pack["credits"], amount_kobo, CURRENCY, topup)
+    claim_token = secrets.token_urlsafe(32)
+    keys.store().begin_payment(reference, email, pack["id"], pack["credits"], amount_kobo, CURRENCY, topup, keys.hash_key(claim_token))
     payload = {"email": email, "amount": amount_kobo, "currency": CURRENCY, "reference": reference, "metadata": {"pack": pack["id"], **({"key_id": topup} if topup is not None else {})}}
     callback = os.environ.get("BILLING_CALLBACK_URL", "").strip()
     if callback:
@@ -181,7 +186,11 @@ async def checkout(req: CheckoutRequest, request: Request):
     url = data.get("authorization_url")
     if not out.get("status") or not isinstance(url, str) or not url.startswith("https://"):
         raise ApiError(502, "payment_failed", "the payment provider did not start the payment, try again")
-    return {"authorization_url": url, "reference": reference}
+    return JSONResponse(
+        {"authorization_url": url, "reference": reference, "claim_token": claim_token,
+         "note": "Keep claim_token (for example in sessionStorage) and send it with the reference to POST /v1/billing/claim after paying. It is shown once."},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _webhook_cap():
@@ -236,16 +245,37 @@ async def webhook(request: Request):
     return {"status": "duplicate" if result == "duplicate" else "credited"}
 
 
-@router.get("/claim", dependencies=[Depends(limits.anonymous_rate_limit)])
-async def claim(reference: str):
+class ClaimRequest(BaseModel):
+    reference: str = Field(..., max_length=100)
+    claim_token: str = Field(..., max_length=200)
+
+
+def _no_such_payment():
+    return ApiError(404, "not_found", "no such payment")  # one answer for an unknown reference and a wrong token
+
+
+@router.get("/claim", include_in_schema=False)
+async def claim_moved():
+    raise ApiError(405, "http_error", "claiming is POST /v1/billing/claim with a JSON body {reference, claim_token}", hint="The reference alone no longer works: it also needs the claim_token returned by /v1/billing/checkout.", headers={"Allow": "POST"})
+
+
+@router.post("/claim", dependencies=[Depends(limits.anonymous_rate_limit)])
+async def claim(req: ClaimRequest):
+    reference = req.reference
     if not _REF_RE.fullmatch(reference):
-        raise ApiError(404, "not_found", "no such payment")
+        raise _no_such_payment()
     if not configured():
         raise _not_configured()  # the key is derived under the secret: never mark a payment claimed without being able to show it
     no_store = {"Cache-Control": "no-store"}
+    known = keys.store().get_payment(reference)
+    stored = known["claim_hash"] if known else ""
+    # Always hash and compare, so an unknown reference and a wrong token take the same path. An empty stored hash (a row from before
+    # claim tokens existed) never matches. A mismatch returns before claim_payment, so a wrong token never consumes the one-time claim.
+    if not hmac.compare_digest(stored.encode(), keys.hash_key(req.claim_token).encode()) or not stored:
+        raise _no_such_payment()
     state, pay = keys.store().claim_payment(reference)
     if state == "unknown":
-        raise ApiError(404, "not_found", "no such payment")
+        raise _no_such_payment()
     if state == "pending":
         return JSONResponse({"status": "pending", "message": "the payment has not been confirmed yet, try again in a few seconds"}, status_code=202, headers={**no_store, "Retry-After": "5"})
     if state == "topup":

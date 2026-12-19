@@ -671,6 +671,11 @@ def render(base_url, models):
         "<li><strong><code>X-Credits-Remaining</code></strong> is sent on successful keyed calls to the three endpoints above.</li></ul>"
         "<p>Buying credits works only on servers whose operator has switched billing on; whether this one has is shown by <code>buy_url</code> in a 402 and by "
         "<code>GET /v1/billing/packs</code> (404 when billing is off). The key is shown once after payment; the server keeps only a hash of it.</p>"
+        "<p>Claiming the key: <code>POST /v1/billing/checkout</code> returns a one-time <code>claim_token</code> next to the payment <code>reference</code>. Keep the token on the buyer's side "
+        "(for example in <code>sessionStorage</code>) before sending them to Paystack, because the callback URL carries only the reference. After paying, the callback page sends "
+        "<code>POST /v1/billing/claim</code> with <code>{\"reference\", \"claim_token\"}</code> and receives the key once (<code>202</code> until the payment is confirmed, <code>410</code> after it was claimed). "
+        "The reference alone cannot claim a key. A wrong token answers <code>404</code>, the same as an unknown reference, and does not use up the claim. "
+        "If the token is lost the key cannot be claimed; ask the operator.</p>"
     ))
 
     agents = _section("agents", 2, "For AI agents and MCP", (
