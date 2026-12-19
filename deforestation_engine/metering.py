@@ -20,7 +20,11 @@ class Meter(Protocol):
 
     async def admit(self, request, plaintext, spend_ip) -> None:
         """Admit a request that presented `plaintext`: authenticate it and spend its own bucket, or raise. `spend_ip(ip)` spends one hit
-        of the anonymous per-IP bucket (or raises 429) and is what a key that turns out invalid must pay."""
+        of the anonymous per-IP bucket (or raises 429) and is what a key that turns out invalid must pay.
+
+        Invariant: when admit() returns normally, current(request) must return the record it admitted. The engine checks this after
+        every admit and answers 500 if it does not, so a meter that lets a key through without a record can never serve a free,
+        unmetered request. A meter that raises, or has no record to attach, fails closed the same way."""
 
     def current(self, request):
         """The key record admit() attached to this request, or None."""

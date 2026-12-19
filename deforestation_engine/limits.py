@@ -195,7 +195,15 @@ async def rate_limit(request: Request):
     if plaintext is None:
         await m.anonymous(request, "check")
         return
-    await m.admit(request, plaintext, _spend_ip_hit)
+    await _admit_presented(m, request, plaintext, _spend_ip_hit)
+
+
+async def _admit_presented(m, request, plaintext, spend_ip):
+    """Admit a presented key through the meter, and fail closed if it says yes but attaches no record: every later charge, refund and
+    per-key bucket is keyed on m.current(request), so a lax meter would otherwise hand out free, unmetered checks."""
+    await m.admit(request, plaintext, spend_ip)
+    if m.current(request) is None:
+        raise ApiError(500, "internal_error", "meter admitted a key but attached no record")
 
 
 def _spend_ip_hit(ip):
@@ -290,7 +298,7 @@ async def imagery_dates_rate_limit(request: Request):
     if plaintext is None:
         await m.anonymous(request, "imagery")
         return
-    await m.admit(request, plaintext, _spend_imagery_hit)
+    await _admit_presented(m, request, plaintext, _spend_imagery_hit)
 
 
 async def imagery_rate_limit(request: Request):
