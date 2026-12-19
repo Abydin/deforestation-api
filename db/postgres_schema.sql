@@ -15,6 +15,16 @@
 --   Then set KEYS_DATABASE_URL on the host (Render dashboard, as a secret) to a libpq string for that role, for example
 --     postgresql://deforestation_api.<project-ref>:<password>@<pooler-host>:6543/postgres?sslmode=require
 --   (the pooler wants the user as role.project-ref; the direct connection wants just the role).
+--   Use sslmode=verify-full (with the provider's CA certificate on the host, sslrootcert=...) when you can; sslmode=require encrypts
+--   but does not check who is answering. If the string names no sslmode at all, the app connects with sslmode=require.
+--
+-- STEP 2, once, by hand, AFTER this file: cap what a runaway or abused role can cost the database (run as the project owner; both are
+--   safe to repeat, and they apply to NEW connections of the role, so they are not part of the idempotent script below):
+--     ALTER ROLE deforestation_api SET statement_timeout = '5s';   -- no statement of this app needs longer; a stuck one is cancelled
+--     ALTER ROLE deforestation_api CONNECTION LIMIT 10;            -- the app opens one short connection per call, 8 at a time at most
+--   (CONNECTION LIMIT 10 leaves headroom over the app's 8 store threads, see STORE_THREADS in app/keys.py; keep it above that number.
+--   Behind Supabase's pooler the limit applies to the pooler's server connections for this role.) Check with:
+--     SELECT rolconnlimit, rolconfig FROM pg_roles WHERE rolname = 'deforestation_api';
 
 DO $$
 BEGIN

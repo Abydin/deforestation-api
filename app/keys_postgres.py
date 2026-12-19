@@ -10,6 +10,9 @@ purpose: the service runs one worker, the Supabase pooler (port 6543, transactio
 client pool would add a dependency to the hash-locked image. The price is one connection handshake per call. Server-side prepared
 statements are off (prepare_threshold=None) because transaction-mode pooling cannot keep them.
 
+TLS: when the connection string names no sslmode (and PGSSLMODE is not set) the store connects with sslmode=require. Name
+sslmode=verify-full in the string to also verify the server certificate and host name (see the README).
+
 The connection string is a secret. It is only handed to psycopg.connect; it is never logged, never put in an error body, and a
 failure to connect or talk to the database becomes a plain 502 with no detail. All SQL is parameterized (%s placeholders).
 
@@ -18,6 +21,8 @@ takes the payment row with SELECT ... FOR UPDATE, so two webhook replays at once
 Spending is a single conditional UPDATE, so a balance cannot go negative (and the table has CHECK (credits_remaining >= 0)).
 """
 import logging
+import os
+import re
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -45,6 +50,11 @@ _INSERT_USAGE_15 = "INSERT INTO deforestation.usage (key_id, endpoint, plots) VA
 _SELECT_USAGE_16 = "SELECT key_id, COUNT(*) AS calls, SUM(plots) AS plots, MAX(created_at) AS last_used FROM deforestation.usage GROUP BY key_id ORDER BY SUM(plots) DESC, key_id"
 _SELECT_USAGE_17 = "SELECT key_id, endpoint, plots, created_at FROM deforestation.usage ORDER BY id DESC LIMIT %s"
 _SELECT_USAGE_18 = "SELECT key_id, endpoint, plots, created_at FROM deforestation.usage WHERE key_id=%s ORDER BY id DESC LIMIT %s"
+
+
+def _sslmode_chosen(url):
+    """True when the operator chose a TLS mode, in the URL (?sslmode=...), a key=value string, or the PGSSLMODE environment variable."""
+    return bool(os.environ.get("PGSSLMODE", "").strip()) or re.search(r"(?:^|[?&\s])sslmode\s*=", url) is not None
 
 
 def _unavailable():
@@ -81,7 +91,8 @@ class PostgresKeyStore(KeyStore):
             import psycopg  # lazy: only a process with KEYS_DATABASE_URL needs it
             from psycopg.rows import dict_row
 
-            return psycopg.connect(self._url, connect_timeout=CONNECT_TIMEOUT_S, prepare_threshold=None, row_factory=dict_row)
+            extra = {} if _sslmode_chosen(self._url) else {"sslmode": "require"}  # never fall back to a plaintext connection by omission
+            return psycopg.connect(self._url, connect_timeout=CONNECT_TIMEOUT_S, prepare_threshold=None, row_factory=dict_row, **extra)
         except ImportError:
             logging.getLogger("uvicorn.error").error("KEYS_DATABASE_URL is set but psycopg is not installed")
             raise _unavailable() from None

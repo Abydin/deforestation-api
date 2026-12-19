@@ -345,6 +345,36 @@ def test_a_psycopg_data_error_is_logged_without_its_detail_line_and_answers_a_pl
     assert "DETAIL" not in caplog.text and "ab" * 32 not in caplog.text and not any(r.exc_info for r in caplog.records)
 
 
+@pytest.mark.parametrize("url,expected", [
+    ("postgresql://u:p@h:6543/postgres", "require"),
+    ("postgresql://u:p@h:6543/postgres?connect_timeout=3", "require"),
+    ("postgresql://u:p@h:6543/postgres?sslmode=verify-full", None),
+    ("postgresql://u:p@h:6543/postgres?application_name=x&sslmode=require", None),
+    ("host=h user=u password=p sslmode=verify-full", None),
+    ("host=h user=u password=p", "require"),
+])
+def test_sslmode_defaults_to_require_unless_the_operator_chose_one(monkeypatch, url, expected):
+    seen = {}
+
+    def connect(u, **kw):
+        seen.update(kw)
+        return FakeConn(":memory:", [])
+
+    fake = type(sys)("psycopg")
+    fake.connect = connect
+    rows = type(sys)("psycopg.rows")
+    rows.dict_row = object()
+    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    monkeypatch.setitem(sys.modules, "psycopg.rows", rows)
+    monkeypatch.delenv("PGSSLMODE", raising=False)
+    PostgresKeyStore(url)._open()
+    assert seen.get("sslmode") == expected
+    monkeypatch.setenv("PGSSLMODE", "verify-ca")
+    seen.clear()
+    PostgresKeyStore(url)._open()
+    assert "sslmode" not in seen  # the environment's choice is left alone
+
+
 def test_over_http_a_dead_database_answers_502_without_details(monkeypatch):
     keys._stores.clear()
     monkeypatch.setenv("KEYS_DATABASE_URL", URL)
