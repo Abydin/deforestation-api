@@ -1,0 +1,72 @@
+name: Release engine
+
+# Pushing a tag like engine-v0.4.0 builds the engine wheel and publishes it as a GitHub Release.
+# Only official, SHA-pinned actions are used; the release itself is made with the gh CLI on the runner.
+
+on:
+  push:
+    tags: ["engine-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload its assets; no other job or scope has write access
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Tag must match the engine version
+        run: |
+          VERSION=$(python -c "import deforestation_engine; print(deforestation_engine.__version__)")
+          if [ "$TAG" != "engine-v$VERSION" ]; then
+            echo "Tag $TAG does not match deforestation_engine.__version__ $VERSION (expected engine-v$VERSION)" >&2
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Build the wheel
+        run: |
+          python -m pip install build
+          python -m build --wheel
+      - name: Checksum
+        run: |
+          cd dist
+          WHEEL=$(ls ./*.whl)
+          WHEEL=${WHEEL#./}
+          sha256sum "$WHEEL" > "$WHEEL.sha256"
+          SHA=$(cut -d' ' -f1 "$WHEEL.sha256")
+          echo "WHEEL=$WHEEL" >> "$GITHUB_ENV"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          {
+            echo "### $WHEEL"
+            echo
+            echo "sha256: \`$SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Wheel installs and imports in a fresh venv
+        run: |
+          python -m venv "$RUNNER_TEMP/verify"
+          "$RUNNER_TEMP/verify/bin/pip" install "dist/$WHEEL"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/verify/bin/python" -c "import deforestation_engine; print(deforestation_engine.__version__)"
+      - name: Create the GitHub Release
+        run: |
+          URL="https://github.com/${{ github.repository }}/releases/download/$TAG/$WHEEL"
+          NOTES="Deforestation engine $VERSION (wheel only).
+
+          sha256: $SHA
+
+          Pin it by URL and hash in a requirements file:
+
+              deforestation-engine @ $URL --hash=sha256:$SHA
+
+          and install with hash checking on (the dependencies need their own hashes in that file, for example from pip-compile --generate-hashes):
+
+              pip install --require-hashes -r requirements.txt"
+          gh release create "$TAG" "dist/$WHEEL" "dist/$WHEEL.sha256" --title "Engine $VERSION" --notes "$NOTES"
