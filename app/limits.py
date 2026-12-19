@@ -213,7 +213,7 @@ def _spend_imagery_hit(ip):
 async def _admit_key(request, plaintext, spend_ip):
     """Authenticate a presented key and spend its own per-key bucket. Only a key that is NOT valid (unknown, revoked, malformed) spends
     `spend_ip`, an IP-bucket hit, so guessing keys is throttled like any anonymous request. A valid key never touches the IP bucket,
-    whatever the outcome: that includes a key with no credits (402), whose repeated requests must not eat the shared address's quota."""
+    whatever the outcome: that includes a key with no credits (402), which spends its own small per-key bucket instead."""
     ip = client_ip(request)
     # A key is NEVER refused because of how many wrong keys its address has sent: a valid customer can share an address (NAT, proxy)
     # with someone guessing. What an address loses is capacity, not access: its lookups go through the small "suspect" lane
@@ -235,8 +235,15 @@ async def _admit_key(request, plaintext, spend_ip):
             if not _lookups_in_flight[ip]:
                 del _lookups_in_flight[ip]
     except ApiError as e:
-        if e.status_code in (402, 429, 503):
-            raise  # a valid key with no credits, our own refusal (the hard limit), or a "retry" from a busy store: not a failed lookup, and no IP hit
+        if e.status_code == 402:
+            # Only a valid key reaches 402, so these buckets stay bounded by the number of keys. It spends its OWN small bucket, never the
+            # IP's, so an exhausted key sent from many addresses cannot keep the store lane saturated, and a neighbour on its address is unaffected.
+            wait = key_limiter.check("x402:" + keys.hash_key(plaintext))
+            if wait:
+                raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down; it also has no credits left", headers={"Retry-After": str(wait)})
+            raise
+        if e.status_code in (429, 503):
+            raise  # our own refusal (the hard limit), or a "retry" from a busy store: not a failed lookup, and no IP hit
         # a key that is unknown, revoked or empty still spends an IP hit, so guessing keys is throttled like any other request
         if e.status_code == 401 and keys.well_formed(plaintext):
             bad_key_limiter.check(ip)  # a confirmed failed lookup

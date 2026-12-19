@@ -160,6 +160,19 @@ def test_an_exhausted_valid_key_never_spends_the_shared_ip_bucket():
     assert check().status_code == 200 and check().status_code == 200  # a neighbour on the same address still has all of it
 
 
+def test_an_exhausted_key_is_rate_bounded_on_its_own_and_a_neighbour_is_served(monkeypatch):
+    monkeypatch.setenv("KEY_RATE_LIMIT_PER_MIN", "3")
+    limits.limiter.limit = 2
+    empty, _ = make_key(0)
+    r = [check(empty) for _ in range(5)]
+    assert [x.status_code for x in r] == [402] * 3 + [429] * 2  # its own quota, then 429 without ever reaching the store
+    assert r[3].headers["Retry-After"] and r[3].json()["error"]["code"] == "rate_limited"
+    good, _ = make_key(5)
+    assert check(good).status_code == 200  # a neighbour with its own key is still served
+    assert sum(len(q) for q in limits.limiter.hits.values()) == 0  # the address bucket was never spent
+    assert check().status_code == 200 and check().status_code == 200
+
+
 def test_imagery_dates_authenticates_a_presented_key_and_charges_nothing(monkeypatch):
     from app import cloudcover
 
