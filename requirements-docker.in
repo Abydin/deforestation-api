@@ -8,3 +8,6 @@ starlette==0.49.3
 shapely==2.0.7
 rasterio==1.4.3
 numpy==2.0.2
+# Postgres key store (KEYS_DATABASE_URL). psycopg-binary is the same version, listed without the [binary] extra so every line is an exact pin.
+psycopg==3.3.2
+psycopg-binary==3.3.2

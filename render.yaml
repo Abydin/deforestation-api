@@ -44,3 +44,5 @@ services:
       - key: MAX_CONCURRENT
         value: "1"
       # Optional keys: add them in the Render dashboard as secrets, never in this file.
+      # KEYS_DATABASE_URL (secret, a Postgres connection string) makes the API key store survive redeploys: set it in the dashboard only.
+      # Without it the key store is sqlite on the ephemeral disk. See README, "Postgres key store".

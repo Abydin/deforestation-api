@@ -4,14 +4,17 @@ Anonymous use is untouched: a request with no key header takes the old per-IP pa
 (X-API-Key, or Authorization: Bearer) is checked here: unknown or revoked key 401, no credits 402, otherwise it is exempt from the
 per-IP bucket and counted against its own per-key bucket instead.
 
-Storage is a small KeyStore interface with one implementation over stdlib sqlite3 (path from KEYS_DB_PATH, default data/keys.db).
-Only the sha256 of a key is stored, with an 8 character display prefix. A plaintext key is shown once (at creation, or on the
-billing claim) and is never stored or logged. Swap in another KeyStore (for example Postgres) by returning it from store().
+Storage is a small KeyStore interface with two implementations: stdlib sqlite3 (path from KEYS_DB_PATH, default data/keys.db) and
+Postgres (keys_postgres.py, chosen when KEYS_DATABASE_URL is set, so balances survive a redeploy). Only the sha256 of a key is
+stored, with an 8 character display prefix. A plaintext key is shown once (at creation, or on the billing claim) and is never
+stored or logged. A usage table records one row per successful keyed call (key id, endpoint, plots charged, time): no request
+body, coordinates or IP.
 
-Env: KEYS_DB_PATH, KEY_RATE_LIMIT_PER_MIN (default 120), KEYED_MAX_BATCH_PLOTS (default 50), BILLING_BUY_URL (optional).
+Env: KEYS_DATABASE_URL, KEYS_DB_PATH, KEY_RATE_LIMIT_PER_MIN (default 120), KEYED_MAX_BATCH_PLOTS (default 50), BILLING_BUY_URL (optional).
 """
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import sqlite3
@@ -57,6 +60,14 @@ CREATE TABLE IF NOT EXISTS payments (
     created_at TEXT NOT NULL,
     credited_at TEXT
 );
+CREATE TABLE IF NOT EXISTS usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key_id INTEGER NOT NULL,
+    endpoint TEXT NOT NULL,
+    plots INTEGER NOT NULL CHECK (plots >= 0),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS usage_key_created ON usage (key_id, id);
 """
 
 
@@ -88,6 +99,11 @@ def display_prefix(plaintext):
     return plaintext[:DISPLAY_PREFIX_LEN]
 
 
+def database_url():
+    """The Postgres connection string (KEYS_DATABASE_URL), or "" for the sqlite store. It is a secret: never log it or put it in a response."""
+    return os.environ.get("KEYS_DATABASE_URL", "").strip()
+
+
 def db_path():
     return os.environ.get("KEYS_DB_PATH", "").strip() or DEFAULT_DB_PATH
 
@@ -107,7 +123,7 @@ def keyed_max_batch_plots():
 
 
 class KeyStore:
-    """The interface the rest of the app uses. Every method is atomic. SqliteKeyStore below is the only implementation."""
+    """The interface the rest of the app uses. Every method is atomic. Implementations: SqliteKeyStore below and keys_postgres.PostgresKeyStore."""
 
     def create_key(self, key_hash, prefix, label="", email="", credits=0): raise NotImplementedError
     def get_by_hash(self, key_hash): raise NotImplementedError
@@ -121,6 +137,9 @@ class KeyStore:
     def get_payment(self, reference): raise NotImplementedError
     def credit_payment(self, reference, key_hash, prefix): raise NotImplementedError
     def claim_payment(self, reference): raise NotImplementedError
+    def record_usage(self, key_id, endpoint, plots): raise NotImplementedError
+    def usage_totals(self): raise NotImplementedError
+    def usage_recent(self, key_id=None, limit=20): raise NotImplementedError
 
 
 class SqliteKeyStore(KeyStore):
@@ -269,6 +288,28 @@ class SqliteKeyStore(KeyStore):
             db.execute("UPDATE payments SET claimed=1 WHERE reference=? AND claimed=0", (reference,))
             return "claim", pay
 
+    # ---- usage log: one row per successful keyed call. Nothing about the request is kept beyond these four fields. ----
+
+    def record_usage(self, key_id, endpoint, plots):
+        with self._tx() as db:
+            db.execute("INSERT INTO usage (key_id, endpoint, plots, created_at) VALUES (?,?,?,?)", (int(key_id), endpoint, max(0, int(plots)), _now()))
+
+    def usage_totals(self):
+        """Per key: [{key_id, calls, plots, last_used}], busiest first."""
+        with self._conn() as db:
+            rows = db.execute("SELECT key_id, COUNT(*) AS calls, SUM(plots) AS plots, MAX(created_at) AS last_used FROM usage GROUP BY key_id ORDER BY plots DESC, key_id").fetchall()
+            return [dict(r) for r in rows]
+
+    def usage_recent(self, key_id=None, limit=20):
+        """The last `limit` calls, newest first, optionally for one key: [{key_id, endpoint, plots, created_at}]."""
+        limit = max(1, int(limit))
+        with self._conn() as db:
+            if key_id is None:
+                rows = db.execute("SELECT key_id, endpoint, plots, created_at FROM usage ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            else:
+                rows = db.execute("SELECT key_id, endpoint, plots, created_at FROM usage WHERE key_id=? ORDER BY id DESC LIMIT ?", (int(key_id), limit)).fetchall()
+            return [dict(r) for r in rows]
+
 
 class _Closing:
     """sqlite3's own context manager commits but does not close; this closes the connection on exit."""
@@ -289,12 +330,20 @@ _stores_lock = threading.Lock()
 
 
 def store():
-    """The KeyStore for the current KEYS_DB_PATH (created, with its schema, on first use of that path)."""
-    path = db_path()
+    """The KeyStore for this process: Postgres when KEYS_DATABASE_URL is set (the tables must already exist, see db/postgres_schema.sql),
+    otherwise sqlite at KEYS_DB_PATH (created, with its schema, on first use of that path). Neither is connected to here for Postgres."""
+    url = database_url()
+    ident = ("pg", url) if url else ("sqlite", db_path())
     with _stores_lock:
-        s = _stores.get(path)
+        s = _stores.get(ident)
         if s is None:
-            s = _stores[path] = SqliteKeyStore(path)
+            if url:
+                from .keys_postgres import PostgresKeyStore  # psycopg is only imported when this store first connects
+
+                s = PostgresKeyStore(url)
+            else:
+                s = SqliteKeyStore(ident[1])
+            _stores[ident] = s
         return s
 
 
@@ -362,23 +411,39 @@ def current(request):
     return getattr(state, "api_key", None)
 
 
-def charge(rec, n):
-    """Take n credits atomically or raise 402. Returns the balance after. n == 0 takes nothing."""
+def _tally(request, n):
+    if request is not None:
+        request.state.plots_charged = getattr(request.state, "plots_charged", 0) + n
+
+
+def charge(rec, n, request=None):
+    """Take n credits atomically or raise 402. Returns the balance after. n == 0 takes nothing. With a request, the net plots
+    charged on it are tallied for record_usage."""
     if n <= 0:
         return balance(rec)
     left = store().spend(rec.id, n)
     if left is None:
         raise exhausted(balance(rec), n)
+    _tally(request, n)
     return left
 
 
-def refund(rec, n):
+def refund(rec, n, request=None):
     """Give back n credits (work that failed on the server's side). Never raises."""
     if n > 0:
         try:
             store().add_credits(rec.id, n)
+            _tally(request, -n)
         except Exception:  # noqa: BLE001 - a refund problem must not hide the real answer
             pass
+
+
+def record_usage(rec, endpoint, request):
+    """Log one successful keyed call: key id, endpoint, net plots charged. Never raises: a logging fault must not fail a paid answer."""
+    try:
+        store().record_usage(rec.id, endpoint, max(0, getattr(request.state, "plots_charged", 0)))
+    except Exception:  # noqa: BLE001
+        logging.getLogger("uvicorn.error").warning("could not record key usage")
 
 
 def balance(rec):
