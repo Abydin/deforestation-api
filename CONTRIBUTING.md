@@ -25,6 +25,16 @@ Bug reports, ground-truth checks and pull requests are welcome.
 - Merging to `main` deploys the public instance automatically once its CI checks pass, so keep changes small and tested.
 - Review is by one volunteer in spare time. A reply may take days. Small, focused pull requests are merged faster.
 
+## Releasing the engine
+
+The engine (`deforestation_engine`) ships as a wheel attached to a GitHub Release. Maintainers only:
+
+1. Bump `__version__` in `deforestation_engine/__init__.py` and merge it to `main`.
+2. Tag the merge commit `engine-vX.Y.Z` (the same version) and push the tag.
+3. `.github/workflows/release-engine.yml` runs. It fails if the tag and `__version__` differ, builds the wheel, writes `<wheel>.sha256` (also shown in the job summary), checks the wheel installs and imports in a fresh venv, then creates the release with the wheel and checksum attached. The release notes carry the sha256 and the install line.
+
+The wheel holds the Python package and its two JSON index files only, not `web/`. A downstream project pins it by URL and hash in its requirements file, `deforestation-engine @ <release asset URL> --hash=sha256:<sha256>`, and installs with `pip install --require-hashes -r requirements.txt` (every dependency in that file needs a hash too).
+
 ## Style
 
 - Match the code around your change. Plain, readable Python, no new dependency without a reason in the pull request.
