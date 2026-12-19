@@ -72,6 +72,7 @@
   details.help p, details.help ul { margin:6px 0; }
   .docs-btn { display:inline-block; margin:2px 0 10px; padding:8px 14px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
   .docs-btn:hover { background:#17553a; }
+  .docs-btn[hidden] { display:none; }
   a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .docs-btn:focus-visible { outline:3px solid #0b5cad; outline-offset:2px; }
   @media (max-width: 800px) { .layout { grid-template-columns:1fr; grid-template-rows:auto 60vh; height:auto; } .layout.side-collapsed { grid-template-columns:1fr; grid-template-rows:0 60vh; } .layout:not(.side-collapsed) .maptools { left:auto; right:12px; top:auto; bottom:12px; position:fixed; } .layout.side-collapsed .maptools { position:fixed; } }
 </style>
@@ -88,6 +89,7 @@
   <p class="coverage"><b>Works from 60&deg;S to 80&deg;N.</b> The forest data stops there, so a plot outside that band is refused, not guessed. <button type="button" class="linkbtn" data-about="where" aria-haspopup="dialog">Why, and which places?</button></p>
   <p class="sub">Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
   <a class="docs-btn" href="/api-docs">API docs</a>
+  <a class="docs-btn" id="buylink" href="/buy.html" hidden>Buy credits</a>
   <p class="note"><b>Use it from code:</b> <span id="docsitem"><a href="/docs" target="_blank" rel="noopener">Interactive docs (Swagger)</a> &middot; </span><a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a> &middot; <a href="/llms.txt" target="_blank" rel="noopener">For AI agents (llms.txt)</a></p>
 
   <div class="row">
@@ -289,6 +291,7 @@
 <script src="imagery.js"></script>
 <script src="batch.js"></script>
 <script src="about.js"></script>
+<script src="buylink.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

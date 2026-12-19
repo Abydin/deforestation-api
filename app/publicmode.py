@@ -107,6 +107,7 @@ class SecurityHeaders:
     """
 
     PAGE_PATHS = ("/", "/index.html")
+    BUY_PATH = "/buy.html"  # static page that holds a claim token and a new API key in memory: the strict docs policy (no inline script, same-origin only)
 
     def __init__(self, app):
         self.app = app
@@ -134,6 +135,8 @@ class SecurityHeaders:
                     put(b"x-frame-options", b"DENY")
                     if path in self.PAGE_PATHS and b"content-security-policy" not in have:
                         put(b"content-security-policy", config.page_csp().encode())
+                    elif path == self.BUY_PATH and b"content-security-policy" not in have:
+                        put(b"content-security-policy", config.DOCS_CSP.encode())
                 message = {**message, "headers": headers}
             await send(message)
 

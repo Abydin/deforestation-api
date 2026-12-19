@@ -1,0 +1,20 @@
+/* Buy credits page. Same-origin file, builds on api-docs.css (colours, header, buttons). */
+.buy { margin: 0 auto; padding: 24px 20px 80px; }
+.buy label { display: block; margin: 16px 0 4px; font-weight: 700; }
+.buy input[type="email"], .buy input[type="password"] { width: 100%; max-width: 440px; padding: 9px 10px; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.buy input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.buy fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px 12px; margin: 0; }
+.buy legend { font-weight: 700; padding: 0 6px; }
+.pack { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.pack:last-child { border-bottom: 0; }
+.pack label { margin: 0; font-weight: 400; display: flex; flex: 1; gap: 12px; justify-content: space-between; flex-wrap: wrap; }
+.pack .price { font-weight: 700; }
+.hint { color: var(--muted); font-size: 14px; margin: 6px 0; }
+.buy button.btn { font: inherit; font-weight: 700; cursor: pointer; margin-top: 16px; }
+.buy .buttons button.btn { margin-top: 0; }
+.buy button.btn:disabled { opacity: 0.6; cursor: wait; }
+.msg { margin: 12px 0; }
+.msg.bad { color: var(--warn); font-weight: 600; }
+.msg.warn { border-left: 4px solid var(--warn); padding: 8px 12px; background: var(--surface); }
+.result { margin-top: 24px; }
+.keyvalue { display: block; padding: 14px 16px; font-size: 15px; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; user-select: all; overflow-wrap: anywhere; }
