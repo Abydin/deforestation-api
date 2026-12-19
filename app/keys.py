@@ -22,6 +22,10 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
+
+import anyio
+from anyio import to_thread
 
 from . import config
 from .errors import ApiError
@@ -120,6 +124,12 @@ def keyed_max_batch_plots():
         return max(1, int(os.environ.get("KEYED_MAX_BATCH_PLOTS", "").strip()))
     except ValueError:
         return DEFAULT_KEYED_MAX_BATCH_PLOTS
+
+
+def _check_spend(n):
+    """spend() takes credits away: a negative n would hand them out (balance - (-n)), and 0 is a no-op that still reports a balance."""
+    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        raise ValueError("credits to spend must be a positive integer")
 
 
 class KeyStore:
@@ -223,7 +233,9 @@ class SqliteKeyStore(KeyStore):
 
     def spend(self, key_id, n):
         """Take n credits only if the key is live and holds at least n, in ONE statement. Returns the new balance, or None when it
-        did not (unknown, revoked or too few): the balance can never go negative, whatever runs at the same time."""
+        did not (unknown, revoked or too few): the balance can never go negative, whatever runs at the same time.
+        n must be a positive whole number: a zero or negative n would add credits (or do nothing), so it is refused."""
+        _check_spend(n)
         with self._tx() as db:
             cur = db.execute(
                 "UPDATE keys SET credits_remaining = credits_remaining - ? WHERE id=? AND revoked=0 AND credits_remaining >= ?",
@@ -449,3 +461,60 @@ def record_usage(rec, endpoint, request):
 def balance(rec):
     fresh = store().get(rec.id)
     return fresh.credits_remaining if fresh else 0
+
+
+def balance_or_none(rec):
+    """The balance for the X-Credits-Remaining header, or None when the store cannot answer. Never raises: it runs after a customer
+    has been charged and the answer computed, so a store fault here must not turn a paid answer into an error."""
+    try:
+        return balance(rec)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("uvicorn.error").warning("could not read the key balance")
+        return None
+
+
+# ---- off the event loop ----
+# The Postgres store is synchronous (one psycopg connection per call), so a store call made straight from an async route would
+# freeze every request on the loop for the length of the database round trip. Routes call these instead: the same functions, run in a
+# worker thread, under their own small limiter so a slow database cannot take every thread the rest of the app shares.
+
+STORE_THREADS = 8
+_store_limiter = None
+
+
+def _limiter():
+    global _store_limiter
+    if _store_limiter is None:
+        _store_limiter = anyio.CapacityLimiter(STORE_THREADS)
+    return _store_limiter
+
+
+async def offload(fn, *args, **kwargs):
+    """Run a blocking store call in a worker thread. Not abandoned if the client disconnects: a charge that started must finish."""
+    return await to_thread.run_sync(partial(fn, *args, **kwargs), limiter=_limiter())
+
+
+async def acharge(rec, n, request=None):
+    return await offload(charge, rec, n, request)
+
+
+async def arefund(rec, n, request=None):
+    return await offload(refund, rec, n, request)
+
+
+async def arecord_usage(rec, endpoint, request):
+    return await offload(record_usage, rec, endpoint, request)
+
+
+async def abalance_header(rec):
+    """str(balance) for the credits header, or None (set no header) when the store cannot answer."""
+    left = await offload(balance_or_none, rec)
+    return None if left is None else str(left)
+
+
+async def alookup(plaintext):
+    return await offload(lookup, plaintext)
+
+
+async def aauthenticate(request):
+    return await offload(authenticate, request)

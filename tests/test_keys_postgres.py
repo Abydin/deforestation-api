@@ -141,6 +141,14 @@ def test_spend_is_all_or_nothing_never_negative_and_skips_revoked(any_store):
     assert any_store.spend(rec.id, 1) is None and any_store.get(rec.id).credits_remaining == 5
 
 
+@pytest.mark.parametrize("bad", [0, -1, -50, True, 1.5, "2", None])
+def test_spend_rejects_a_zero_negative_or_non_integer_amount_on_both_stores(any_store, bad):
+    rec = mk(any_store, 5)
+    with pytest.raises(ValueError):
+        any_store.spend(rec.id, bad)  # a negative n would otherwise hand credits out: balance - (-n)
+    assert any_store.get(rec.id).credits_remaining == 5
+
+
 def test_spend_never_goes_negative_under_threads(any_store):
     rec = mk(any_store, 20)
     wins = []

@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from .errors import ApiError
-from .keys import KeyRecord, KeyStore
+from .keys import KeyRecord, KeyStore, _check_spend
 
 CONNECT_TIMEOUT_S = 5
 
@@ -156,7 +156,8 @@ class PostgresKeyStore(KeyStore):
     def spend(self, key_id, n):
         """Take n credits only if the key is live and holds at least n, in ONE statement. Returns the new balance, or None when it
         did not (unknown, revoked or too few). Postgres re-checks the WHERE against the latest row version under the row lock, so
-        concurrent spends cannot overdraw."""
+        concurrent spends cannot overdraw. n must be a positive whole number (see keys._check_spend)."""
+        _check_spend(n)
         with self._tx() as db:
             row = db.execute(
                 _UPDATE_KEYS_7,
