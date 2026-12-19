@@ -7,7 +7,7 @@ Bug reports, ground-truth checks and pull requests are welcome.
 - Keep the project global. Do not narrow it to one crop or country.
 - Do not add data layers without checking the licence. Record what you read in `DATA-LICENCES.md`.
 - No secrets in commits. `.env` stays local.
-- By sending a pull request you agree it is licensed under AGPL-3.0-only, the same as the rest of the code, and that you have the right to contribute it.
+- Licence grant. By sending a pull request you license your contribution under AGPL-3.0-only, the same as the rest of the code, and you also grant the maintainer the right to use it under other terms. You confirm you have the right to do both. Until this grant is in force for a contribution, outside code is declined or rewritten by the maintainer.
 
 ## How to contribute
 
