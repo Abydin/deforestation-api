@@ -23,6 +23,10 @@ ERROR_CODES = {
     "timeout": "Try again in a few seconds: the data is cached after the first read, so a repeat is usually much faster. If it keeps happening, retry later.",
     "upstream_unavailable": "A data provider is down or refused the request. Retry later; the other parts of a check still work.",
     "credentials_missing": "This feature needs a server-side credential that is not configured. It is not something the caller can fix.",
+    "invalid_api_key": "Send a valid key in the X-API-Key header (or Authorization: Bearer). Keys start with dfk_. Drop the header to use the free anonymous limits.",
+    "credits_exhausted": "This key has no credits left (or too few for this request). Buy more credits, see buy_url, or drop the key header to use the free anonymous limits.",
+    "billing_not_configured": "Paid credits are not set up on this server. Use the free anonymous limits or run your own copy.",
+    "payment_failed": "The payment could not be started or confirmed. Try again; nothing was charged to your credits.",
     "not_found": "Check the path. Endpoints are listed at /llms.txt and /openapi.json.",
     "internal_error": "This is a fault on the server, not in your request. Try again; if it keeps happening, open an issue with the request body.",
     "http_error": "See the message.",
@@ -35,6 +39,8 @@ INTERNAL_MESSAGE = "The server hit an unexpected problem while handling this req
 
 _STATUS_DEFAULT = {
     404: "not_found",
+    401: "invalid_api_key",
+    402: "credits_exhausted",
     413: "payload_too_large",
     422: "invalid_input",
     429: "rate_limited",
@@ -47,9 +53,10 @@ _STATUS_DEFAULT = {
 class ApiError(HTTPException):
     """HTTPException with a stable machine code and an actionable hint."""
 
-    def __init__(self, status_code, code, message, hint=None, headers=None):
+    def __init__(self, status_code, code, message, hint=None, headers=None, extra=None):
         super().__init__(status_code, message, headers=headers)
         self.code = code
+        self.extra = extra or {}  # machine-readable fields merged into the error block and the top level (for example credits_remaining)
         self.hint = hint or ERROR_CODES.get(code, ERROR_CODES["http_error"])
 
 
@@ -58,4 +65,4 @@ def error_block(exc):
     message = exc.detail if isinstance(exc.detail, str) else "request rejected"
     code = getattr(exc, "code", None) or _STATUS_DEFAULT.get(exc.status_code, "http_error")
     hint = getattr(exc, "hint", None) or ERROR_CODES.get(code, ERROR_CODES["http_error"])
-    return {"code": code, "message": message, "hint": hint}
+    return {"code": code, "message": message, "hint": hint, **getattr(exc, "extra", {})}

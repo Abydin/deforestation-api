@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>Buy credits - Global deforestation check</title>
+<link rel="stylesheet" href="/api-docs.css">
+<link rel="stylesheet" href="/buy.css">
+<script src="/buy.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top"><a class="brand" href="/">Global deforestation check</a><span class="spacer"></span><a href="/">Map and form</a><a href="/api-docs#api-keys">API keys and credits</a></header>
+<main id="main" class="buy">
+  <h1>Buy credits</h1>
+  <p class="lead">Credits are prepaid and belong to an API key. One credit pays for one plot checked with the key. Anonymous use stays free.</p>
+  <noscript><p class="msg bad">This page needs JavaScript to start a payment and to show your key.</p></noscript>
+  <p id="status" role="status" aria-live="polite">Loading...</p>
+
+  <form id="buyform" class="buyform" hidden novalidate>
+    <fieldset>
+      <legend>Pick a pack</legend>
+      <div id="packs"></div>
+    </fieldset>
+    <label for="email">Email for the payment receipt</label>
+    <input id="email" type="email" autocomplete="email" maxlength="254" required>
+    <label for="topup">I already have a key, top it up (optional)</label>
+    <input id="topup" type="password" autocomplete="off" spellcheck="false" maxlength="100" placeholder="dfk_...">
+    <p class="hint">Leave this empty to get a new key after paying. The key is sent only to this server, as the <code>X-API-Key</code> header, and is not stored.</p>
+    <button id="buybtn" class="btn" type="submit">Pay with Paystack</button>
+    <p id="formmsg" class="msg bad" role="alert" hidden></p>
+  </form>
+
+  <section id="result" class="result" hidden aria-live="polite">
+    <h2 id="result-title"></h2>
+    <p id="result-text"></p>
+    <div id="keybox" hidden>
+      <p class="msg warn"><strong>Shown once.</strong> This key cannot be shown again, not even if you reload this page. Copy it and store it somewhere safe now.</p>
+      <code id="keyvalue" class="keyvalue"></code>
+      <p class="buttons"><button id="copybtn" class="btn" type="button">Copy key</button><button id="hidebtn" class="btn alt" type="button">I have stored it, hide it</button></p>
+      <p id="copymsg" class="hint" role="status"></p>
+    </div>
+    <p id="again" hidden><button id="againbtn" class="btn alt" type="button">Check again</button></p>
+    <p><a href="/api-docs#api-keys">How to use your key</a> &middot; <a href="/">Back to the map</a></p>
+  </section>
+</main>
+</body>
+</html>

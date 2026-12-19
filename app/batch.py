@@ -89,7 +89,7 @@ def _bad(index, plot_id, message):
     return {"index": index, "id": str(plot_id), "geometry": None, "input": None, "parse_error": message}
 
 
-def parse_csv(text, default_radius_m=DEFAULT_RADIUS_M, shape="circle"):
+def parse_csv(text, default_radius_m=DEFAULT_RADIUS_M, shape="circle", cap=None):
     """CSV with columns id,lat,lon and an optional radius_m. A header row is optional. Returns a list of plot dicts."""
     if not isinstance(text, str) or not text.strip():
         raise ApiError(422, "invalid_input", "csv is empty")
@@ -106,8 +106,9 @@ def parse_csv(text, default_radius_m=DEFAULT_RADIUS_M, shape="circle"):
         col = {"id": 0, "lat": 1, "lon": 2, "radius_m": 3}
     if not rows:
         raise ApiError(422, "invalid_input", "csv has no data rows")
-    if len(rows) > config.max_batch_plots():
-        raise ApiError(422, "too_many_plots", f"{len(rows)} plots sent; the limit is {config.max_batch_plots()} per request")
+    cap = config.max_batch_plots() if cap is None else cap  # a caller with an API key passes its own, higher cap
+    if len(rows) > cap:
+        raise ApiError(422, "too_many_plots", f"{len(rows)} plots sent; the limit is {cap} per request")
     plots = []
     for n, r in enumerate(rows):
         pid = r[col["id"]].strip() if len(r) > col["id"] and r[col["id"]].strip() else f"plot-{n + 1}"
@@ -122,15 +123,16 @@ def parse_csv(text, default_radius_m=DEFAULT_RADIUS_M, shape="circle"):
     return plots
 
 
-def parse_feature_collection(fc, default_radius_m=DEFAULT_RADIUS_M, shape="circle"):
+def parse_feature_collection(fc, default_radius_m=DEFAULT_RADIUS_M, shape="circle", cap=None):
     """GeoJSON FeatureCollection of Polygon/MultiPolygon features, or Point features (properties.radius_m optional)."""
     if not isinstance(fc, dict) or fc.get("type") != "FeatureCollection" or not isinstance(fc.get("features"), list):
         raise ApiError(422, "invalid_input", "geojson must be a GeoJSON FeatureCollection")
     feats = fc["features"]
     if not feats:
         raise ApiError(422, "invalid_input", "the FeatureCollection has no features")
-    if len(feats) > config.max_batch_plots():
-        raise ApiError(422, "too_many_plots", f"{len(feats)} plots sent; the limit is {config.max_batch_plots()} per request")
+    cap = config.max_batch_plots() if cap is None else cap
+    if len(feats) > cap:
+        raise ApiError(422, "too_many_plots", f"{len(feats)} plots sent; the limit is {cap} per request")
     plots = []
     for n, f in enumerate(feats):
         props = f.get("properties") if isinstance(f, dict) and isinstance(f.get("properties"), dict) else {}

@@ -5,3 +5,4 @@ rasterio
 numpy
 pytest
 httpx
+psycopg[binary]

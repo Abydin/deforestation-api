@@ -19,7 +19,7 @@ from collections import defaultdict, deque
 
 from fastapi import Request
 
-from . import config
+from . import config, keys
 from .errors import TIMEOUT_MESSAGE, ApiError
 
 RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.check reads config live
@@ -27,6 +27,7 @@ MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "30"))  # recent_activity (fires, alerts) is an extra and runs alongside Hansen, so it gets a short deadline and fails soft
 DEFAULT_MAX_INFLIGHT_PER_IP = 2
+DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT = 4  # key lookups one address may have in flight before its further lookups use the small suspect lane
 WINDOW_S = 60.0
 BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
 
@@ -40,6 +41,25 @@ class RateLimiter:
 
     def effective_limit(self):
         return self.default() if self.limit is None else self.limit
+
+    def full(self, key):
+        """True when `key` has used up its limit in the current window. Records nothing."""
+        limit = self.effective_limit()
+        now = self.clock()
+        with self.lock:
+            q = self.hits.get(key)
+            if not q:
+                return False
+            while q and now - q[0] >= self.window:
+                q.popleft()
+            return len(q) >= limit
+
+    def retry_after(self, key):
+        """Seconds until the oldest hit of `key` leaves the window (at least 1)."""
+        now = self.clock()
+        with self.lock:
+            q = self.hits.get(key)
+            return max(1, int(self.window - (now - q[0])) + 1) if q else 1
 
     def check(self, key, cost=1):
         """Return 0 if allowed, else the seconds until the request would be allowed. A request of `cost` hits is
@@ -62,6 +82,9 @@ class RateLimiter:
 
 
 limiter = RateLimiter()
+key_limiter = RateLimiter(default=keys.rate_limit_per_min)  # one bucket per API key (see keys.py); a keyed request never spends the per-IP bucket
+bad_key_limiter = RateLimiter(default=keys.bad_key_limit_per_min)  # confirmed failed key lookups per client address; past the limit its lookups use the small suspect lane (see rate_limit)
+bad_key_hard_limiter = RateLimiter(default=lambda: keys.HARD_FAIL_FACTOR * keys.bad_key_limit_per_min())  # the same failures, counted up to a far higher limit: past it a repeated known-bad key is refused outright
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
@@ -126,6 +149,7 @@ def _client_address(request: Request) -> str:
 _caller = contextvars.ContextVar("caller_ip", default=None)
 _inflight = defaultdict(int)  # (ip, id(semaphore)) -> analyses this caller has running
 _inflight_lock = threading.Lock()
+_lookups_in_flight = defaultdict(int)  # ip -> key lookups running or queued right now (touched only on the event loop)
 
 
 def inflight_cap():
@@ -134,10 +158,16 @@ def inflight_cap():
     return max(1, min(_env_int("MAX_INFLIGHT_PER_IP", DEFAULT_MAX_INFLIGHT_PER_IP), MAX_CONCURRENT // 2))
 
 
-def batch_cost(plots):
+def batch_cost(plots, lim=None):
     """Rate-limit hits a batch or batch report costs: one per plot, like the same number of single checks (a batch is not
     cheaper), but never more than the whole per-minute limit, so a legal batch can always be sent once the window is empty."""
-    return max(1, min(plots, limiter.effective_limit()))
+    return max(1, min(plots, (lim or limiter).effective_limit()))
+
+
+def _bucket_for(request):
+    """(limiter, key) a request is counted under: its API key's own bucket when the rate-limit dependency attached a key, else the client IP."""
+    rec = keys.current(request)
+    return (key_limiter, f"key:{rec.id}") if rec is not None else (limiter, client_ip(request))
 
 
 def _rate_message(base, cost):
@@ -159,6 +189,79 @@ def _imagery_rate_message(base):
 
 async def rate_limit(request: Request):
     # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
+    plaintext = keys.presented_key(request)
+    if plaintext is None:
+        await anonymous_rate_limit(request)
+        return
+    await _admit_key(request, plaintext, _spend_ip_hit)
+
+
+def _spend_ip_hit(ip):
+    """One hit of the per-IP anonymous bucket, or 429."""
+    wait = limiter.check(ip)
+    if wait:
+        raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
+
+
+def _spend_imagery_hit(ip):
+    """One hit of the per-IP imagery bucket, or 429."""
+    wait = imagery_limiter.check(ip)
+    if wait:
+        raise ApiError(429, "rate_limited", _imagery_rate_message("imagery rate limit exceeded, slow down"), headers={"Retry-After": str(wait)})
+
+
+async def _admit_key(request, plaintext, spend_ip):
+    """Authenticate a presented key and spend its own per-key bucket. Only a key that is NOT valid (unknown, revoked, malformed) spends
+    `spend_ip`, an IP-bucket hit, so guessing keys is throttled like any anonymous request. A valid key never touches the IP bucket,
+    whatever the outcome: that includes a key with no credits (402), which spends its own small per-key bucket instead."""
+    ip = client_ip(request)
+    # A key is NEVER refused because of how many wrong keys its address has sent: a valid customer can share an address (NAT, proxy)
+    # with someone guessing. What an address loses is capacity, not access: its lookups go through the small "suspect" lane
+    # (keys.SUSPECT_THREADS) when it has many confirmed failures OR many lookups in flight right now (the second catches a burst before
+    # the first failure is even counted), so guessed keys cannot occupy the threads everyone else's store calls need. The two limits
+    # below only ever refuse keys already seen to fail, never a key the store has not yet judged.
+    try:
+        if not keys.well_formed(plaintext):
+            raise keys.invalid()  # can never match: no store call, and not counted as a failed lookup (it costs nothing but this hit)
+        if keys.recently_failed(plaintext) and bad_key_hard_limiter.full(ip):
+            # far past the failure limit AND this exact key already failed: answer without a store call. A valid key is never in that list.
+            raise ApiError(429, "rate_limited", "too many failed API key attempts from this address, slow down", headers={"Retry-After": str(bad_key_hard_limiter.retry_after(ip))})
+        suspect = bad_key_limiter.full(ip) or _lookups_in_flight[ip] >= _env_int("KEY_LOOKUPS_BEFORE_SUSPECT", DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT)
+        _lookups_in_flight[ip] += 1
+        try:
+            rec = await keys.aauthenticate(request, suspect=suspect, ip=ip)  # off the event loop: Postgres blocks for a round trip
+        finally:
+            _lookups_in_flight[ip] -= 1
+            if not _lookups_in_flight[ip]:
+                del _lookups_in_flight[ip]
+    except ApiError as e:
+        if e.status_code == 402:
+            # Only a valid key reaches 402, so these buckets stay bounded by the number of keys. It spends its OWN small bucket, never the
+            # IP's, so an exhausted key sent from many addresses cannot keep the store lane saturated, and a neighbour on its address is unaffected.
+            wait = key_limiter.check("x402:" + keys.hash_key(plaintext))
+            if wait:
+                raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down; it also has no credits left", headers={"Retry-After": str(wait)})
+            raise
+        if e.status_code in (429, 503):
+            raise  # our own refusal (the hard limit), or a "retry" from a busy store: not a failed lookup, and no IP hit
+        # a key that is unknown, revoked or empty still spends an IP hit, so guessing keys is throttled like any other request
+        if e.status_code == 401 and keys.well_formed(plaintext):
+            bad_key_limiter.check(ip)  # a confirmed failed lookup
+            bad_key_hard_limiter.check(ip)
+            keys.remember_failed(plaintext)
+        spend_ip(ip)
+        raise
+    request.state.api_key = rec
+    who = f"key:{rec.id}"
+    _caller.set(who)  # the in-flight cap then counts per key, not per IP
+    wait = key_limiter.check(who)
+    if wait:
+        raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down", headers={"Retry-After": str(wait)})
+
+
+async def anonymous_rate_limit(request: Request):
+    """The per-IP bucket alone, whatever key header the request carries. Used by the anonymous path above and by the billing routes
+    (an exhausted key must still be able to start a top-up)."""
     ip = client_ip(request)
     _caller.set(ip)
     wait = limiter.check(ip)
@@ -167,16 +270,20 @@ async def rate_limit(request: Request):
 
 
 async def imagery_dates_rate_limit(request: Request):
-    """Same bucket as /v1/imagery, but also records the caller so the per-client in-flight cap applies to /v1/imagery-dates."""
-    _caller.set(client_ip(request))
-    await imagery_rate_limit(request)
+    """Anonymous: the /v1/imagery per-IP bucket, and the caller is recorded so the per-client in-flight cap applies to /v1/imagery-dates.
+    A presented key is authenticated like on every keyed endpoint (401 unknown or revoked, 402 no credits) and then uses its own per-key
+    bucket; a bad key spends the imagery bucket, never the check bucket. The call costs no credit: it is a lookup, not a check."""
+    plaintext = keys.presented_key(request)
+    if plaintext is None:
+        _caller.set(client_ip(request))
+        await imagery_rate_limit(request)
+        return
+    await _admit_key(request, plaintext, _spend_imagery_hit)
 
 
 async def imagery_rate_limit(request: Request):
     """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs."""
-    wait = imagery_limiter.check(client_ip(request))
-    if wait:
-        raise ApiError(429, "rate_limited", _imagery_rate_message("imagery rate limit exceeded, slow down"), headers={"Retry-After": str(wait)})
+    _spend_imagery_hit(client_ip(request))
 
 
 def charge_batch(request: Request, plot_count, paid=1):
@@ -190,11 +297,13 @@ def charge_batch(request: Request, plot_count, paid=1):
     an accepted batch (server_busy and the like) still cost their hit, as a refused single check does, so n plots cost n hits.
     In-flight slots are taken only inside run_guarded and are given back on every refusal.
     """
-    cost = batch_cost(plot_count)
+    lim, who = _bucket_for(request)
+    cost = batch_cost(plot_count, lim)
     if cost > paid:
-        wait = limiter.check(client_ip(request), cost - paid)
+        wait = lim.check(who, cost - paid)
         if wait:
-            raise ApiError(429, "rate_limited", _rate_message(f"rate limit exceeded ({cost} requests needed for this batch), slow down", cost), headers={"Retry-After": str(wait)})
+            base = f"rate limit exceeded ({cost} requests needed for this batch), slow down"
+            raise ApiError(429, "rate_limited", _rate_message(base, cost) if lim is limiter else base, headers={"Retry-After": str(wait)})
         return cost
     return paid
 
