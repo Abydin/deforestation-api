@@ -181,6 +181,7 @@ class DailyPlotCap:
         self.limit_override, self.clock, self.max_clients = limit, clock, max_clients
         self.counts = OrderedDict()  # client -> [day number, plots used that day]
         self.lock = threading.Lock()
+        self._purged_day = None
 
     def effective_limit(self):
         return config.anon_daily_plots_per_ip() if self.limit_override is None else self.limit_override
@@ -197,16 +198,18 @@ class DailyPlotCap:
             if used is None or used[0] != day:
                 used = [day, 0]
             if used[1] + cost > limit:
-                self.counts[key] = used
-                self.counts.move_to_end(key)
-                return max(1, math.ceil((day + 1) * 86400 - now))
+                if key in self.counts:
+                    self.counts.move_to_end(key)
+                return max(1, math.ceil((day + 1) * 86400 - now))  # a refusal never stores a client it has not seen: memory stays bounded
             used[1] += cost
             self.counts[key] = used
             self.counts.move_to_end(key)
             cap = DAILY_TRACKED_CLIENTS if self.max_clients is None else self.max_clients
             if len(self.counts) > cap:
-                for k in [k for k, v in self.counts.items() if v[0] != day]:  # yesterday's counts are worth nothing: drop them first
-                    del self.counts[k]
+                if self._purged_day != day:  # yesterday's counts are worth nothing: drop them first, once per UTC day
+                    self._purged_day = day
+                    for k in [k for k, v in self.counts.items() if v[0] != day]:
+                        del self.counts[k]
                 while len(self.counts) > cap:
                     self.counts.popitem(last=False)
             return 0
