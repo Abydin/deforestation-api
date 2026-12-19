@@ -214,6 +214,14 @@ class DailyPlotCap:
                     self.counts.popitem(last=False)
             return 0
 
+    def refund(self, key, n):
+        """Give back `n` plots of today's count (never below 0). A no-op when the client was evicted or the UTC day has rolled over."""
+        day = int(self.clock() // 86400)
+        with self.lock:
+            used = self.counts.get(key)
+            if used is not None and used[0] == day:
+                used[1] = max(0, used[1] - n)
+
 
 daily_plots = DailyPlotCap()
 
@@ -234,10 +242,19 @@ def spend_daily_plots(request: Request, plots):
     never spends it. The client is limits.client_ip, so TRUST_PROXY and CLIENT_IP_HEADER decide who that is, exactly as for the
     per-minute limiter; a forged X-Forwarded-For is never believed without TRUST_PROXY=1."""
     if plots <= 0 or meter_for(request).current(request) is not None:
-        return
+        return 0
     wait = daily_plots.check(client_ip(request), plots)
     if wait:
         raise ApiError(429, "daily_limit", _daily_message(), headers={"Retry-After": str(wait)})
+    return plots if config.anon_daily_plots_per_ip() > 0 else 0
+
+
+def refund_daily_plots(request: Request, n):
+    """Give back `n` plots spent by spend_daily_plots when the request did not end in a completed analysis (a refused plot, a busy server,
+    a timeout). Only plots that were analysed use up the allowance. The per-minute limiter is not touched: its hit is never given back,
+    so a client sending refused requests over and over is still throttled by it."""
+    if n > 0:
+        daily_plots.refund(client_ip(request), n)
 
 
 def _caller_key(m, rec):

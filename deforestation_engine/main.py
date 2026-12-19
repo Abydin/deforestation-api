@@ -514,9 +514,13 @@ async def run_check(req: CheckRequest):
 )
 async def check(req: CheckRequest, request: Request, response: Response):
     rec = meter_for(request).current(request)
-    limits.spend_daily_plots(request, 1)  # an anonymous caller's daily allowance; a metered one is skipped inside
+    spent = limits.spend_daily_plots(request, 1)  # an anonymous caller's daily allowance; a metered one is skipped inside
     if rec is None:
-        return await run_check(req)  # anonymous: exactly as before
+        try:
+            return await run_check(req)  # anonymous: exactly as before
+        except Exception:
+            limits.refund_daily_plots(request, spent)  # a refused or failed check is not a completed analysis
+            raise
     await meter_for(request).charge(rec, 1, request)
     try:
         out = await run_check(req)
@@ -638,8 +642,21 @@ def admit_batch(req: BatchRequest, request: Request):
     paid = limits.charge_batch(request, estimate) if estimate else 1
     plots = parse_batch(req, cap)
     limits.charge_batch(request, len(plots), paid=paid)
-    limits.spend_daily_plots(request, sum(1 for p in plots if not p.get("parse_error")))  # after the per-minute cost; one per plot that will be checked
+    request.state.daily_spent = limits.spend_daily_plots(request, sum(1 for p in plots if not p.get("parse_error")))  # after the per-minute cost
     return plots
+
+
+async def run_admitted_batch(req: BatchRequest, plots, request: Request):
+    """run_batch for plots admit_batch let in: the daily allowance keeps only the plots that were really analysed. If the batch itself
+    fails, all of it is given back; a plot that came back as a failed row (refused geometry, a fault, a timeout) is given back too."""
+    spent = getattr(request.state, "daily_spent", 0)
+    try:
+        out = await run_batch(req, plots)
+    except Exception:
+        limits.refund_daily_plots(request, spent)
+        raise
+    limits.refund_daily_plots(request, min(spent, sum(1 for p, it in zip(plots, out["plots"]) if not it.get("ok") and not p.get("parse_error"))))
+    return out
 
 
 async def run_batch(req: BatchRequest, plots=None):
@@ -697,10 +714,10 @@ async def check_batch(req: BatchRequest, request: Request, response: Response):
     plots = admit_batch(req, request)
     rec = meter_for(request).current(request)
     if rec is None:
-        return await run_batch(req, plots)  # anonymous: exactly as before
+        return await run_admitted_batch(req, plots, request)  # anonymous: exactly as before
     taken = await _bill_batch(rec, plots, request)
     try:
-        out = await run_batch(req, plots)
+        out = await run_admitted_batch(req, plots, request)
     except Exception:
         await meter_for(request).refund(rec, taken, request)
         raise
@@ -752,12 +769,13 @@ async def _report_document(req: ReportRequest, request: Request):
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
-            limits.spend_daily_plots(request, 1)
+            spent = limits.spend_daily_plots(request, 1)
             if rec is not None:
                 await meter_for(request).charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
             except Exception:
+                limits.refund_daily_plots(request, spent)
                 if rec is not None:
                     await meter_for(request).refund(rec, 1, request)
                 raise
@@ -769,7 +787,7 @@ async def _report_document(req: ReportRequest, request: Request):
             plots = admit_batch(req, request)
             taken = await _bill_batch(rec, plots, request) if rec is not None else 0
             try:
-                out = await run_batch(req, plots)
+                out = await run_admitted_batch(req, plots, request)
             except Exception:
                 if rec is not None:
                     await meter_for(request).refund(rec, taken, request)
