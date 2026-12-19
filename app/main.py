@@ -533,12 +533,13 @@ async def check(req: CheckRequest, request: Request, response: Response):
     rec = keys.current(request)
     if rec is None:
         return await run_check(req)  # anonymous: exactly as before
-    keys.charge(rec, 1)
+    keys.charge(rec, 1, request)
     try:
         out = await run_check(req)
     except Exception:
-        keys.refund(rec, 1)  # nothing was checked: a fault or a refused plot is not paid for
+        keys.refund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
         raise
+    keys.record_usage(rec, "/v1/check", request)
     response.headers[CREDITS_HEADER] = str(keys.balance(rec))
     return out
 
@@ -569,17 +570,17 @@ class BatchRequest(BaseModel):
 CREDITS_HEADER = "X-Credits-Remaining"
 
 
-def _bill_batch(rec, plots):
+def _bill_batch(rec, plots, request):
     """Take the credits for the plots of a batch that will really be checked (not the ones that failed to parse), all or nothing.
     Returns how many were taken."""
     n = sum(1 for p in plots if not p.get("parse_error"))
-    keys.charge(rec, n)
+    keys.charge(rec, n, request)
     return n
 
 
-def _refund_failed(rec, plots, items):
+def _refund_failed(rec, plots, items, request):
     """Give back one credit for every charged plot that did not come back ok: the price is per plot checked."""
-    keys.refund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")))
+    keys.refund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")), request)
 
 
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
@@ -702,13 +703,14 @@ async def check_batch(req: BatchRequest, request: Request, response: Response):
     rec = keys.current(request)
     if rec is None:
         return await run_batch(req, plots)  # anonymous: exactly as before
-    taken = _bill_batch(rec, plots)
+    taken = _bill_batch(rec, plots, request)
     try:
         out = await run_batch(req, plots)
     except Exception:
-        keys.refund(rec, taken)
+        keys.refund(rec, taken, request)
         raise
-    _refund_failed(rec, plots, out["plots"])
+    _refund_failed(rec, plots, out["plots"], request)
+    keys.record_usage(rec, "/v1/check-batch", request)
     response.headers[CREDITS_HEADER] = str(keys.balance(rec))
     return out
 
@@ -750,18 +752,18 @@ async def _report_document(req: ReportRequest, request: Request):
     doc = report.cache_get(key)
     rec = keys.current(request)
     if doc is not None and rec is not None:
-        keys.charge(rec, sum(1 for p in doc["plots"] if p.get("ok")))  # a cached report is still a report of those plots: the price is per plot that came back ok
+        keys.charge(rec, sum(1 for p in doc["plots"] if p.get("ok")), request)  # a cached report is still a report of those plots: the price is per plot that came back ok
     if doc is None:
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
             if rec is not None:
-                keys.charge(rec, 1)
+                keys.charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
             except Exception:
                 if rec is not None:
-                    keys.refund(rec, 1)
+                    keys.refund(rec, 1, request)
                 raise
             res.pop("imagery", None)  # the report is a record of the numbers; the suggested image dates are for the web map
             method = res.pop("method")
@@ -769,15 +771,15 @@ async def _report_document(req: ReportRequest, request: Request):
             doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
         else:
             plots = admit_batch(req, request)
-            taken = _bill_batch(rec, plots) if rec is not None else 0
+            taken = _bill_batch(rec, plots, request) if rec is not None else 0
             try:
                 out = await run_batch(req, plots)
             except Exception:
                 if rec is not None:
-                    keys.refund(rec, taken)
+                    keys.refund(rec, taken, request)
                 raise
             if rec is not None:
-                _refund_failed(rec, plots, out["plots"])
+                _refund_failed(rec, plots, out["plots"], request)
             doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
                    "summary_text": out["summary_text"], "method": out["method"]}
         doc["computed_at"] = computed_at
@@ -800,6 +802,7 @@ async def make_report(req: ReportRequest, request: Request):
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
     rec = keys.current(request)
     if rec is not None:
+        keys.record_usage(rec, "/v1/report", request)
         headers[CREDITS_HEADER] = str(keys.balance(rec))
     if req.format == "html":
         return HTMLResponse(report.render_html(rep), headers={**headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
