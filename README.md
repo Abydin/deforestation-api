@@ -294,6 +294,16 @@ The public instance leaves on Hansen tree cover loss, ESA WorldCover, the EU JRC
     open http://127.0.0.1:8099/
     .venv/bin/python -m pytest
 
+### Check thousands of plots in one run
+
+`scripts/bulk_check.py` sends a GeoJSON FeatureCollection (Polygon, MultiPolygon or Point features) or a CSV (`id,lat,lon,radius_m`) to `POST /v1/check-batch` in small chunks and writes `<out>.jsonl` (the full result per plot, what `--resume` reads) and `<out>.csv` (headline numbers per plot, with `--keep` properties as `prop_<name>`). It uses only the Python standard library. Start a local server first; the script refuses a URL that is not this machine unless you pass `--allow-remote`, so a private plot file is not sent to a host by accident.
+
+    python3 scripts/bulk_check.py plots.geojson --id-field field_2 --keep field_1 --out results/run1
+    python3 scripts/bulk_check.py plots.geojson --id-field field_2 --limit 20 --out results/sample   # try 20 first
+    python3 scripts/bulk_check.py plots.geojson --id-field field_2 --out results/run1 --resume        # after a stop
+
+A local server takes up to 50 plots a call and 30 plots a minute by default (`RATE_LIMIT_PER_MIN` raises it). Plots that failed are retried by `--resume`; plots already answered ok are not sent again. `--fast` skips recent alerts and the forest typology layer. `python3 scripts/bulk_check.py --help` lists every option.
+
 ### Run with Docker
 
     docker build -t deforestation-api .
