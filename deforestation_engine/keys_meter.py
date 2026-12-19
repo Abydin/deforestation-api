@@ -18,6 +18,9 @@ class KeysMeter:
     def current(self, request):
         return keys.current(request)
 
+    def caller_key(self, rec):
+        return str(rec.id)
+
     async def charge(self, rec, n, request):
         await keys.acharge(rec, n, request)
 

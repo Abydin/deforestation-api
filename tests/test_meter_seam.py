@@ -254,3 +254,176 @@ def test_web_dir_env_overrides_the_default(monkeypatch, tmp_path):
     _pretend_checkout(monkeypatch, False)
     monkeypatch.setenv("WEB_DIR", str(tmp_path))
     assert main.default_web_dir() == str(tmp_path)
+
+
+# ---- a custom Meter is first-class: its record has no .id, and the engine asks it who the caller is (caller_key) ----
+
+import asyncio
+import logging
+import threading
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+from deforestation_engine import limits, report
+from deforestation_engine.errors import ApiError
+from test_api import fake_read
+
+CSV3 = "id,lat,lon,radius_m\na,-10.195,-62.795,150\nb,4.2,9.5,200\nc,-1.5,113.2,100\n"
+BATCH = {"csv": CSV3, "recent_activity": False, "baseline": "none"}
+
+
+@dataclass
+class Account:
+    """A record shaped like a private paid service's: no .id attribute at all."""
+
+    account: str
+
+
+class AccountMeter(NullMeter):
+    """Takes the caller from X-Acct and spends the base hit of its own bucket itself, as the in-tree key store does."""
+
+    def __init__(self):
+        self.charged = []
+
+    def presented(self, request):
+        return request.headers.get("x-acct")
+
+    async def admit(self, request, plaintext, spend_ip):
+        request.state.account = Account(plaintext)
+        limits.key_limiter.check(f"key:{plaintext}")
+
+    def current(self, request):
+        return getattr(request.state, "account", None)
+
+    def caller_key(self, rec):
+        return rec.account
+
+    async def charge(self, rec, n, request):
+        self.charged.append((rec.account, n))
+
+    def max_batch_plots(self, request):
+        return None
+
+
+@pytest.fixture
+def custom(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", fake_read)
+    monkeypatch.setattr(main, "BATCH_RETRY_S", 0)
+    limits.key_limiter.hits.clear()
+    report.cache_clear()
+    yield
+    limits.key_limiter.hits.clear()
+    report.cache_clear()
+
+
+def _hits(who):
+    return len(limits.key_limiter.hits.get(f"key:{who}", ()))
+
+
+def test_a_custom_record_without_an_id_works_on_check_batch_and_batched_report(custom):
+    m = AccountMeter()
+    c = api(m)
+    r = c.post("/v1/check-batch", json=BATCH, headers={"X-Acct": "acct-a"})
+    assert r.status_code == 200, r.text
+    assert m.charged == [("acct-a", 3)] and _hits("acct-a") == 3  # one hit per plot, in the meter's own bucket
+    r = c.post("/v1/report", json={"csv": CSV3, "recent_activity": False, "baseline": "none"}, headers={"X-Acct": "acct-b"})
+    assert r.status_code == 200, r.text
+    assert m.charged[-1] == ("acct-b", 3) and _hits("acct-b") == 3
+    assert _hits("acct-a") == 3  # acct-a's bucket was not touched by acct-b
+
+
+def test_a_custom_meters_batch_is_refused_in_its_own_bucket_only(custom, monkeypatch):
+    monkeypatch.setattr(limits.key_limiter, "limit", 4)
+    c = api(AccountMeter())
+    assert c.post("/v1/check-batch", json=BATCH, headers={"X-Acct": "acct-a"}).status_code == 200  # 3 of 4
+    r = c.post("/v1/check-batch", json=BATCH, headers={"X-Acct": "acct-a"})
+    assert r.status_code == 429 and r.json()["error"]["code"] == "rate_limited"
+    assert c.post("/v1/check-batch", json=BATCH, headers={"X-Acct": "acct-b"}).status_code == 200
+
+
+def _request_for(meter, account):
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(meter=meter)), headers={"x-acct": account}, state=SimpleNamespace())
+
+
+def test_the_per_caller_inflight_cap_is_enforced_for_a_custom_meter(custom):
+    meter = AccountMeter()
+    sem = threading.BoundedSemaphore(limits.MAX_CONCURRENT)
+    gate = threading.Event()
+    cap = limits.inflight_cap()
+
+    async def caller(account, held):
+        await limits.rate_limit(_request_for(meter, account))  # sets the caller in this task's context, as the route's dependency does
+        return [asyncio.ensure_future(limits.run_guarded(gate.wait, 5, sem=sem)) for _ in range(held)]
+
+    async def one_more(account):
+        await limits.rate_limit(_request_for(meter, account))
+        return await limits.run_guarded(lambda: "ran", sem=sem)
+
+    async def scenario():
+        try:
+            running = await asyncio.create_task(caller("acct-a", cap))  # acct-a holds its whole cap
+            await asyncio.sleep(0.05)
+            with pytest.raises(ApiError) as e:  # the next analysis of the same caller is refused ...
+                await asyncio.create_task(one_more("acct-a"))
+            assert e.value.status_code == 429
+            assert await asyncio.create_task(one_more("acct-b")) == "ran"  # ... while a second caller still gets through
+            gate.set()
+            await asyncio.gather(*running)
+        finally:
+            gate.set()
+
+    asyncio.run(scenario())
+    assert not limits._inflight  # every slot was given back
+
+
+@pytest.mark.parametrize("bad", [RuntimeError("SECRET-ACCT-9"), "", None, 7, b"SECRET-ACCT-9"])
+@pytest.mark.parametrize("path", ["/v1/check", "/v1/check-batch", "/v1/imagery-dates"])
+def test_a_caller_key_that_raises_or_is_not_a_nonempty_str_fails_closed(custom, caplog, bad, path):
+    class Bad(AccountMeter):
+        def caller_key(self, rec):
+            if isinstance(bad, Exception):
+                raise bad
+            return bad
+
+    body = BATCH if path == "/v1/check-batch" else {"geometry": SQUARE}
+    with caplog.at_level("DEBUG"):
+        r = api(Bad()).post(path, json=body, headers={"X-Acct": "SECRET-ACCT-9"})
+    assert r.status_code == 500
+    assert r.json()["error"]["code"] == "internal_error" and r.json()["detail"] == INTERNAL_MESSAGE
+    assert "SECRET-ACCT-9" not in r.text and "SECRET-ACCT-9" not in caplog.text
+    assert "caller_key" in caplog.text  # the cause is logged by type name only
+
+
+def test_a_meter_with_no_caller_key_at_all_fails_closed(custom):
+    class Old(AccountMeter):
+        caller_key = None  # a meter written before the hook existed
+
+    r = api(Old()).post("/v1/check", json={"geometry": SQUARE}, headers={"X-Acct": "acct-a"})
+    assert r.status_code == 500 and r.json()["detail"] == INTERNAL_MESSAGE
+
+
+def test_a_caller_key_that_fails_after_admission_still_fails_the_batch_closed(custom):
+    class Flaky(AccountMeter):
+        calls = 0
+
+        def caller_key(self, rec):
+            Flaky.calls += 1
+            if Flaky.calls > 1:  # fine at admission, broken when the batch is costed
+                raise RuntimeError("SECRET-ACCT-9")
+            return rec.account
+
+    r = api(Flaky()).post("/v1/check-batch", json=BATCH, headers={"X-Acct": "SECRET-ACCT-9"})
+    assert r.status_code == 500 and "SECRET-ACCT-9" not in r.text
+
+
+def test_two_custom_meters_in_one_process_stay_independent(custom):
+    a, b = AccountMeter(), AccountMeter()
+    ca, cb = api(a), api(b)
+    assert ca.post("/v1/check-batch", json=BATCH, headers={"X-Acct": "acct-a"}).status_code == 200
+    assert cb.post("/v1/check-batch", json=BATCH, headers={"X-Acct": "acct-b"}).status_code == 200
+    assert a.charged == [("acct-a", 3)] and b.charged == [("acct-b", 3)]
+    class Broken(AccountMeter):
+        def caller_key(self, rec):
+            return ""
+    assert api(Broken()).post("/v1/check", json={"geometry": SQUARE}, headers={"X-Acct": "x"}).status_code == 500
+    assert ca.post("/v1/check-batch", json=BATCH, headers={"X-Acct": "acct-a"}).status_code == 200  # a broken neighbour changed nothing

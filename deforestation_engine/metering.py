@@ -29,6 +29,15 @@ class Meter(Protocol):
     def current(self, request):
         """The key record admit() attached to this request, or None."""
 
+    def caller_key(self, rec) -> str:
+        """A stable, non-secret, non-empty str naming the caller behind `rec` (a key id, an account id; never the key itself).
+
+        The engine calls it once after every admit() and uses it as the caller's identity: the per-caller in-flight cap on running
+        analyses counts under it, and a batch's rate-limit hits are spent in its bucket. The engine never reads an attribute of `rec`
+        itself, so a record can be any shape. Two records of the same caller must give the same value, and two callers never the same.
+        It is never logged and never sent to the client. If it raises, or returns anything but a non-empty str, the request fails
+        closed with the generic 500."""
+
     async def charge(self, rec, n, request) -> None:
         """Take `n` credits from `rec`, or raise (402 when it has too few)."""
 
@@ -71,6 +80,9 @@ class NullMeter:
 
     def current(self, request):
         return None
+
+    def caller_key(self, rec):
+        raise RuntimeError("NullMeter has no records, so there is no caller to name")
 
     async def charge(self, rec, n, request):
         return None
