@@ -877,10 +877,23 @@ def _allowed_methods(routes, path):
     """Methods of the API routes that match `path`, for an Allow header. The static mount at / would otherwise answer 404 for the
     wrong method, because Starlette lets a later mount win over a route that matched the path but not the method."""
     found = set()
-    for route in routes:
-        if hasattr(route, "path_regex") and getattr(route, "methods", None) and route.path_regex.match(path):
-            found |= set(route.methods)
+    _collect_methods(routes, path, found)
     return sorted(found)
+
+
+def _collect_methods(routes, path, found):
+    """Add to `found` the methods of every route under `routes` that matches `path`. Newer FastAPI wraps each included router in an
+    _IncludedRouter whose real routes (with the prefix already applied) come from effective_candidates(); older FastAPI flattens them
+    into app.routes. Handle both, and never raise: an unreadable branch just contributes nothing."""
+    for route in routes:
+        try:
+            candidates = getattr(route, "effective_candidates", None)
+            if callable(candidates):
+                _collect_methods(candidates(), path, found)
+            elif hasattr(route, "path_regex") and getattr(route, "methods", None) and route.path_regex.match(path):
+                found |= set(route.methods)
+        except Exception:
+            continue
 
 
 class _WebFiles(StaticFiles):
