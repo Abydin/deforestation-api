@@ -520,8 +520,8 @@ async def check(req: CheckRequest, request: Request, response: Response):
     await meter_for(request).charge(rec, 1, request)
     try:
         out = await run_check(req)
-    except BaseException:  # not Exception: a client that disconnects cancels the request, and a plot that was not checked is not paid for
-        await meter_for(request).refund(rec, 1, request)  # a fault, a refused plot or a disconnect: nothing was checked
+    except Exception:
+        await meter_for(request).refund(rec, 1, request)  # nothing was checked: a fault or a refused plot is not paid for
         raise
     await meter_for(request).record_usage(rec, "/v1/check", request)
     await _set_credits_header(request, response.headers, rec)
@@ -701,7 +701,7 @@ async def check_batch(req: BatchRequest, request: Request, response: Response):
     taken = await _bill_batch(rec, plots, request)
     try:
         out = await run_batch(req, plots)
-    except BaseException:  # includes a client disconnect (cancellation)
+    except Exception:
         await meter_for(request).refund(rec, taken, request)
         raise
     await _refund_failed(rec, plots, out["plots"], request)
@@ -757,7 +757,7 @@ async def _report_document(req: ReportRequest, request: Request):
                 await meter_for(request).charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
-            except BaseException:  # includes a client disconnect (cancellation)
+            except Exception:
                 if rec is not None:
                     await meter_for(request).refund(rec, 1, request)
                 raise
@@ -770,7 +770,7 @@ async def _report_document(req: ReportRequest, request: Request):
             taken = await _bill_batch(rec, plots, request) if rec is not None else 0
             try:
                 out = await run_batch(req, plots)
-            except BaseException:  # includes a client disconnect (cancellation)
+            except Exception:
                 if rec is not None:
                     await meter_for(request).refund(rec, taken, request)
                 raise

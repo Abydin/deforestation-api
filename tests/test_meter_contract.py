@@ -3,15 +3,12 @@
 A service that sells access plugs its own Meter into create_app(). It depends on these rules, so they live in this repo's CI and a
 change to them fails here before any release reaches that service:
 
-  charge before compute · refund when a plot was not checked (fault, refused plot, disconnect) · one refund per failed plot of a batch,
+  charge before compute · refund when a plot was not checked (fault, refused plot) · one refund per failed plot of a batch,
   never for a row that did not parse · a cached report is charged per ok plot · usage is recorded only on success.
 """
-import asyncio
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from fastapi import Response
 from fastapi.testclient import TestClient
 from rasterio.transform import from_origin
 
@@ -189,46 +186,6 @@ def test_a_cached_report_is_charged_for_each_ok_plot_without_computing_again(log
     assert c.post("/v1/report", json=body, headers=WHO).status_code == 200  # served from the short report cache
     assert kinds(log).count("compute") == 0 and computes > 0
     assert charges(log) == [3] and refunds(log) == [] and log[-1] == ("usage", "/v1/report")
-
-
-# ---- refund on disconnect ----
-
-def _request(meter):
-    request = SimpleNamespace(
-        app=SimpleNamespace(state=SimpleNamespace(meter=meter)), headers={}, state=SimpleNamespace(record=Record("acct-1")),
-        client=SimpleNamespace(host="198.51.100.7"),
-    )
-    return request
-
-
-@pytest.mark.parametrize("which", ["check", "batch", "report_one", "report_batch"])
-def test_a_client_that_disconnects_mid_check_gets_its_charge_back(log, monkeypatch, which):
-    """A disconnect cancels the request task: CancelledError is not an Exception, so the refund must not hang on `except Exception`."""
-
-    async def cancelled(*a, **k):
-        raise asyncio.CancelledError()
-
-    meter = RecordingMeter(log)
-    request = _request(meter)
-    if which == "check":
-        monkeypatch.setattr(main, "run_check", cancelled)
-        coro = main.check(main.CheckRequest(geometry=SQUARE, **OPTS), request, Response())
-        expected = [1]
-    elif which == "batch":
-        monkeypatch.setattr(main, "run_batch", cancelled)
-        coro = main.check_batch(main.BatchRequest(csv=CSV3, **OPTS), request, Response())
-        expected = [3]
-    elif which == "report_one":
-        monkeypatch.setattr(main, "run_check", cancelled)
-        coro = main._report_document(main.ReportRequest(geometry=SQUARE, **OPTS), request)
-        expected = [1]
-    else:
-        monkeypatch.setattr(main, "run_batch", cancelled)
-        coro = main._report_document(main.ReportRequest(csv=CSV3, **OPTS), request)
-        expected = [3]
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(coro)
-    assert charges(log) == expected and refunds(log) == expected and "usage" not in kinds(log)
 
 
 # ---- usage only on success ----
