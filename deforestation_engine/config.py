@@ -130,10 +130,12 @@ def larger_datasets_url():
     raw = os.environ.get("LARGER_DATASETS_URL", "").strip()
     if not raw or re.search(r"[\s<>\"'`\\\x00-\x1f]", raw):
         return None
-    parts = urlsplit(raw)
-    if parts.scheme in ("http", "https") and "@" not in parts.netloc and valid_host(parts.netloc) and not parts.fragment:
-        return raw
-    return None
+    try:
+        parts = urlsplit(raw)  # raises ValueError for text such as "https://[bad": an unusable setting is an unset one, never a 500
+        ok = parts.scheme in ("http", "https") and "@" not in parts.netloc and valid_host(parts.netloc) and not parts.fragment
+    except ValueError:
+        return None
+    return raw if ok else None
 
 
 def max_body_bytes():
