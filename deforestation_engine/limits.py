@@ -13,10 +13,11 @@ import asyncio
 import contextvars
 import ipaddress
 import logging
+import math
 import os
 import threading
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 
 from fastapi import Request
 
@@ -30,6 +31,7 @@ REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "30"))  # recent_activity (fires, alerts) is an extra and runs alongside Hansen, so it gets a short deadline and fails soft
 DEFAULT_MAX_INFLIGHT_PER_IP = 2
 DEFAULT_KEY_RATE_LIMIT_PER_MIN = 120
+DAILY_TRACKED_CLIENTS = 10000  # most clients the daily plot counter tracks at once; the oldest is dropped past this
 WINDOW_S = 60.0
 BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
 
@@ -167,6 +169,72 @@ def batch_cost(plots, lim=None):
     """Rate-limit hits a batch or batch report costs: one per plot, like the same number of single checks (a batch is not
     cheaper), but never more than the whole per-minute limit, so a legal batch can always be sent once the window is empty."""
     return max(1, min(plots, (lim or limiter).effective_limit()))
+
+
+class DailyPlotCap:
+    """Plots one client may check per UTC calendar day, counted in memory. A request of `cost` plots is all or nothing.
+
+    Memory is bounded: at most DAILY_TRACKED_CLIENTS clients are tracked, and past that the least recently counted one is dropped
+    (it simply starts a fresh day). Counts reset at 00:00 UTC, and when the process restarts."""
+
+    def __init__(self, limit=None, clock=time.time, max_clients=None):
+        self.limit_override, self.clock, self.max_clients = limit, clock, max_clients
+        self.counts = OrderedDict()  # client -> [day number, plots used that day]
+        self.lock = threading.Lock()
+
+    def effective_limit(self):
+        return config.anon_daily_plots_per_ip() if self.limit_override is None else self.limit_override
+
+    def check(self, key, cost=1):
+        """Return 0 if `cost` more plots fit in today's allowance (and count them), else the seconds until 00:00 UTC."""
+        limit = self.effective_limit()
+        if limit <= 0:
+            return 0
+        now = self.clock()
+        day = int(now // 86400)
+        with self.lock:
+            used = self.counts.get(key)
+            if used is None or used[0] != day:
+                used = [day, 0]
+            if used[1] + cost > limit:
+                self.counts[key] = used
+                self.counts.move_to_end(key)
+                return max(1, math.ceil((day + 1) * 86400 - now))
+            used[1] += cost
+            self.counts[key] = used
+            self.counts.move_to_end(key)
+            cap = DAILY_TRACKED_CLIENTS if self.max_clients is None else self.max_clients
+            if len(self.counts) > cap:
+                for k in [k for k, v in self.counts.items() if v[0] != day]:  # yesterday's counts are worth nothing: drop them first
+                    del self.counts[k]
+                while len(self.counts) > cap:
+                    self.counts.popitem(last=False)
+            return 0
+
+
+daily_plots = DailyPlotCap()
+
+
+def _daily_message():
+    link = config.larger_datasets_url()
+    return (
+        f"daily limit reached: this public server checks up to {config.anon_daily_plots_per_ip()} plots a day per client. "
+        "The limit resets at 00:00 UTC. You can run your own copy with Docker (AGPL-3.0, no limits)"
+        + (f", or use the hosted service for larger datasets: {link}" if link else "")
+        + "."
+    )
+
+
+def spend_daily_plots(request: Request, plots):
+    """Count `plots` plots against the caller's daily allowance, or raise 429 daily_limit. Called after the per-minute limiter has
+    admitted the request. A request a meter has identified (m.current is not None) is a metered caller, not an anonymous one, and
+    never spends it. The client is limits.client_ip, so TRUST_PROXY and CLIENT_IP_HEADER decide who that is, exactly as for the
+    per-minute limiter; a forged X-Forwarded-For is never believed without TRUST_PROXY=1."""
+    if plots <= 0 or meter_for(request).current(request) is not None:
+        return
+    wait = daily_plots.check(client_ip(request), plots)
+    if wait:
+        raise ApiError(429, "daily_limit", _daily_message(), headers={"Retry-After": str(wait)})
 
 
 def _caller_key(m, rec):

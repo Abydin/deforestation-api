@@ -35,6 +35,7 @@ ERROR_EXAMPLES = {
     "rate_limited": (429, "rate limit exceeded, slow down", "You sent more requests in a minute than this server allows (a batch counts one request per plot)."),
     "invalid_api_key": (401, "the API key is missing, unknown or revoked", "You sent an X-API-Key or Authorization: Bearer header that is not a live key. Fix it, or drop the header to use the free anonymous limits."),
     "wrong_host": (400, "This server does not take API keys: it checks plots anonymously, with small limits. Remove the key header to use it that way.", "You sent an X-API-Key or Authorization: Bearer header that starts with dfk_ to a server that does not take keys. Remove the header, or send the key to the service that issued it."),
+    "daily_limit": (429, "daily limit reached: this public server checks up to {daily} plots a day per client.", "This client has checked its plots for the day. The limit resets at 00:00 UTC and Retry-After says how many seconds that is. Run your own copy to remove it."),
     "server_busy": (503, "server is busy, retry shortly", "Every analysis slot is taken right now. Nothing is wrong with your request."),
     "disabled_in_public_mode": (403, "{shared_reason}", "This feature is switched off on this public server. Your request was fine."),
     "too_many_concurrent": (429, "too many of your checks are running at once (at most {inflight} per client); wait for one to finish and retry", "You started more checks at the same time than one client may run."),
@@ -247,7 +248,7 @@ def _py(obj):
 
 def _live_values():
     return {
-        "side": f"{config.max_side_deg():g}", "latest": hansen.LATEST_YEAR, "plots": config.max_batch_plots(), "plots_over": config.max_batch_plots() + 1,
+        "side": f"{config.max_side_deg():g}", "latest": hansen.LATEST_YEAR, "plots": config.max_batch_plots(), "plots_over": config.max_batch_plots() + 1, "daily": config.anon_daily_plots_per_ip(),
         "body": config.max_body_bytes(), "rate": config.rate_limit_per_min(), "inflight": limits.inflight_cap(),
         "shared_reason": config.SHARED_KEYS_DISABLED_REASON,
     }
@@ -256,6 +257,7 @@ def _live_values():
 def _this_server():
     pub = config.public_mode()
     side, plots, rate = config.max_side_deg(), config.max_batch_plots(), config.rate_limit_per_min()
+    daily = config.anon_daily_plots_per_ip()
     body_cap = config.max_body_bytes()
     onoff = lambda on: "on" if on else "off"  # noqa: E731
     cors = config.cors_origins()
@@ -265,6 +267,8 @@ def _this_server():
         f"<li><strong>{rate} requests per minute</strong> per client. A batch of n plots costs one request per plot.</li>",
         f"<li>Plot bounding box at most <strong>{side:g} degrees</strong> wide and tall (1 degree is about 110 km).</li>",
         f"<li>At most <strong>{plots} plots</strong> in one batch or report.</li>",
+        (f"<li>At most <strong>{daily} plots a day</strong> per client, counted across checks, batches and reports (a batch of n counts n). "
+         "The count resets at 00:00 UTC; past it the answer is 429 <code>daily_limit</code> with <code>Retry-After</code>.</li>") if daily else "",
         f"<li>Request body: {'at most ' + str(body_cap) + ' bytes' if body_cap else 'no size cap'}.</li>",
         f"<li>{limits.MAX_CONCURRENT} analyses run at once on the whole server, at most {limits.inflight_cap()} per client. A check times out after {int(limits.REQUEST_TIMEOUT_S)} seconds.</li>",
         f"<li>Latest tree cover loss year: <strong>{hansen.LATEST_YEAR}</strong> (loss years 2001 to {hansen.LATEST_YEAR}).</li>",
@@ -299,6 +303,7 @@ def _limits_compare():
         ["Imagery requests per minute per client (POST /v1/imagery and /v1/imagery-dates, its own bucket)", str(config.PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN), str(config.LOCAL_IMAGERY_RATE_LIMIT_PER_MIN), "IMAGERY_RATE_LIMIT_PER_MIN"],
         ["Plot bounding box, degrees per side", f"{config.PUBLIC_MAX_SIDE_DEG:g}", f"{config.LOCAL_MAX_SIDE_DEG:g}", "MAX_SIDE_DEG"],
         ["Plots per batch or report", str(config.PUBLIC_MAX_BATCH_PLOTS), str(config.LOCAL_MAX_BATCH_PLOTS), "MAX_BATCH_PLOTS"],
+        ["Plots per day per client (checks, batches and reports; resets at 00:00 UTC)", str(config.PUBLIC_ANON_DAILY_PLOTS_PER_IP), "no cap", "ANON_DAILY_PLOTS_PER_IP"],
         ["Request body size", f"{config.PUBLIC_MAX_BODY_BYTES} bytes", "no cap", "MAX_BODY_BYTES"],
         ["Analyses at once (whole server)", str(limits.MAX_CONCURRENT), str(limits.MAX_CONCURRENT), "MAX_CONCURRENT"],
         ["Seconds before one check times out", f"{int(limits.REQUEST_TIMEOUT_S)}", f"{int(limits.REQUEST_TIMEOUT_S)}", "REQUEST_TIMEOUT_S"],
@@ -350,7 +355,8 @@ def faq_items():
          "the FAO forest definition and is not legal proof. Use it to find plots that need a closer look."),
         ("What are the rate limits?",
          f"On this server: {config.rate_limit_per_min()} requests per minute per client, plots up to {config.max_side_deg():g} degree wide and tall, and up to "
-         f"{config.max_batch_plots()} plots per batch. A batch counts one request per plot. Run your own copy to change the limits."),
+         f"{config.max_batch_plots()} plots per batch" + (f" and {config.anon_daily_plots_per_ip()} plots a day" if config.anon_daily_plots_per_ip() else "")
+         + ". A batch counts one request per plot. Run your own copy to change the limits."),
         ("How accurate are the results?",
          "Accuracy varies by biome. Hansen is weaker in dry savanna, tree crops and agroforestry, and results change with the min_canopy threshold. "
          "The datasets_disagree flag tells you when Hansen and ESA WorldCover differ a lot for a plot, so you can look at it before trusting the numbers. "

@@ -22,6 +22,7 @@ ROUTES = [
 @pytest.fixture(autouse=True)
 def no_link(monkeypatch):
     monkeypatch.delenv("LARGER_DATASETS_URL", raising=False)
+    limits.daily_plots.counts.clear()
 
 
 def api():
@@ -43,6 +44,7 @@ def test_the_key_is_never_echoed_logged_or_counted(caplog):
     assert SECRET not in r.text and SECRET not in "".join(f"{k}{v}" for k, v in r.headers.items())
     assert "SECRETSECRET" not in caplog.text
     assert not limits.limiter.hits.get("testclient") and not limits.key_limiter.hits  # no hit of any bucket was spent, no per-key bucket made
+    assert not limits.daily_plots.counts
 
 
 def test_the_key_is_not_in_the_422_of_an_invalid_body_either():

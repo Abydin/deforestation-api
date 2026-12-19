@@ -38,7 +38,8 @@ GFW_DISABLED_REASON = (
 # Defaults that apply only in public mode, and only when the matching env var is not set.
 PUBLIC_RATE_LIMIT_PER_MIN = 10
 PUBLIC_MAX_SIDE_DEG = 0.25
-PUBLIC_MAX_BATCH_PLOTS = 10
+PUBLIC_MAX_BATCH_PLOTS = 3
+PUBLIC_ANON_DAILY_PLOTS_PER_IP = 30  # plots one client may check per UTC day on a public server; 0 switches the cap off
 PUBLIC_MAX_BODY_BYTES = 262144
 # Defaults of a self-hosted run (PUBLIC_MODE off), when the matching env var is not set.
 LOCAL_RATE_LIMIT_PER_MIN = 30
@@ -47,7 +48,7 @@ LOCAL_IMAGERY_RATE_LIMIT_PER_MIN = 180
 LOCAL_MAX_SIDE_DEG = 1.0
 LOCAL_MAX_BATCH_PLOTS = 50
 # A batch stops STARTING plots after this many seconds: base + per_plot * plots, so a public batch is bounded by its size
-# (10 plots: 130 s) instead of the 600 s local default. A plot already started still ends within REQUEST_TIMEOUT_S.
+# (3 plots: 60 s) instead of the 600 s local default. A plot already started still ends within REQUEST_TIMEOUT_S.
 PUBLIC_BATCH_BASE_S = 30.0
 PUBLIC_BATCH_PER_PLOT_S = 10.0
 RECENT_DISABLED_REASON = (
@@ -114,6 +115,13 @@ def max_side_deg():
 
 def max_batch_plots():
     return _number("MAX_BATCH_PLOTS", int, PUBLIC_MAX_BATCH_PLOTS, LOCAL_MAX_BATCH_PLOTS)
+
+
+def anon_daily_plots_per_ip():
+    """Plots one client (limits.client_ip) may check per UTC day: ANON_DAILY_PLOTS_PER_IP, else 30 in public mode and 0 (off) otherwise.
+    A negative or non-numeric value is read as the default for the mode, never as a lock-out."""
+    value = _number("ANON_DAILY_PLOTS_PER_IP", int, PUBLIC_ANON_DAILY_PLOTS_PER_IP, 0)
+    return value if value >= 0 else (PUBLIC_ANON_DAILY_PLOTS_PER_IP if public_mode() else 0)
 
 
 def larger_datasets_url():
@@ -233,6 +241,8 @@ def web_config():
             "recent_activity": recent_allowed(),
         },
         "max_side_deg": max_side_deg(),
+        "max_batch_plots": max_batch_plots(),
+        "anon_daily_plots_per_ip": anon_daily_plots_per_ip(),
         "larger_datasets_url": larger_datasets_url(),
         "docs": not public_mode(),
     }

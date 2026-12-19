@@ -131,7 +131,7 @@
 
   <div class="box" id="batchbox">
     <h2>Many plots: upload a file</h2>
-    <p class="note">A GeoJSON file (Polygon, MultiPolygon or Point features) or a CSV with <code>id,lat,lon,radius_m</code> (latitude first, radius optional), up to 50 plots when you run it yourself and 10 on this public server. A point becomes a circle of radius_m metres. Uses the years and options above.</p>
+    <p class="note">A GeoJSON file (Polygon, MultiPolygon or Point features) or a CSV with <code>id,lat,lon,radius_m</code> (latitude first, radius optional), up to 50 plots when you run it yourself and <span id="batchcap">3</span> on this public server. A point becomes a circle of radius_m metres. Uses the years and options above.</p>
     <input id="file" type="file" accept=".csv,.geojson,.json,text/csv,application/json,application/geo+json">
     <div class="row">
       <div><label for="radius">Default radius (m)</label><input id="radius" type="number" min="1" max="25000" value="100"></div>

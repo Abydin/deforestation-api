@@ -91,6 +91,7 @@ def test_limit_functions_a_service_calls():
     assert params(limits.charge_batch) == [("request", POS, False), ("plot_count", POS, False), ("paid", POS, True)]
     assert params(limits.batch_cost) == [("plots", POS, False), ("lim", POS, True)]
     assert params(limits.anonymous_rate_limit) == [("request", POS, False)]
+    assert params(limits.spend_daily_plots) == [("request", POS, False), ("plots", POS, False)]
     assert inspect.iscoroutinefunction(limits.anonymous_rate_limit) and inspect.iscoroutinefunction(limits.rate_limit)
 
 
@@ -102,11 +103,11 @@ def test_errors_surface():
     e = errors.ApiError(400, "wrong_host", "m", extra={"k": 1})
     assert (e.status_code, e.code, e.extra) == (400, "wrong_host", {"k": 1}) and e.hint
     assert params(errors.register_error_codes) == [("extra", POS, False)]
-    assert isinstance(errors.ERROR_CODES, dict) and {"wrong_host", "invalid_api_key", "rate_limited"} <= set(errors.ERROR_CODES)
+    assert isinstance(errors.ERROR_CODES, dict) and {"wrong_host", "daily_limit", "invalid_api_key", "rate_limited"} <= set(errors.ERROR_CODES)
 
 
 def test_config_names_a_service_reads():
-    for name in ("public_mode", "max_body_bytes", "configured_base_url", "max_batch_plots", "larger_datasets_url"):
+    for name in ("public_mode", "max_body_bytes", "configured_base_url", "max_batch_plots", "anon_daily_plots_per_ip", "larger_datasets_url"):
         assert params(getattr(config, name)) == [], name
     assert isinstance(config.DOCS_CSP, str) and "default-src 'none'" in config.DOCS_CSP
 

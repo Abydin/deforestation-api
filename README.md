@@ -199,7 +199,7 @@ Alerts are not limited to any country: you can send a plot anywhere between 60°
 <details>
 <summary><strong>POST /v1/check-batch: many plots in one call</strong></summary>
 
-Many plots in one call, up to 50 (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON FeatureCollection **or** a CSV of points. The same options as `/v1/check` (`from_year`, `to_year`, `min_canopy`, `baseline`, `recent_activity`, `alert_days` and the rest) apply to every plot.
+Many plots in one call, up to 50 when you run it yourself and 3 on the public server (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON FeatureCollection **or** a CSV of points. The same options as `/v1/check` (`from_year`, `to_year`, `min_canopy`, `baseline`, `recent_activity`, `alert_days` and the rest) apply to every plot.
 
     {"csv": "id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150\nfarm-b,4.20,9.50,200", "from_year": 2020, "recent_activity": false}
 
@@ -275,7 +275,8 @@ Limits you should know. Imagery is coarse and cloudy, so it shows landscape, not
 | Where | https://deforestation-api.onrender.com (Render free tier) | your machine or container host |
 | Mode | `PUBLIC_MODE=true` | local run: off. Docker image: on by default (`-e PUBLIC_MODE=false` turns it off) |
 | Rate limit | 10 requests per minute per client | 30 per minute (tunable) |
-| Plots per batch | 10 | 50 (tunable) |
+| Plots per batch | 3 | 50 (tunable) |
+| Plots per day per client | 30 (`ANON_DAILY_PLOTS_PER_IP`) | no cap (tunable) |
 | Polygon size | bounding box sides up to 0.25 degree | up to 1 degree (tunable) |
 | Natural Forests and Forest Typology layers | off by default; on at the official public instance by operator opt-in (`PUBLIC_ALLOW_NATURAL_FOREST`, `PUBLIC_ALLOW_FOREST_TYPOLOGY`), licences unresolved or unverified | on |
 | Alerts and fires | off, until licences or keys allow | on (fires need a free FIRMS key, DIST-ALERT an Earthdata login) |
@@ -293,6 +294,12 @@ The public instance leaves on Hansen tree cover loss, ESA WorldCover, the EU JRC
     .venv/bin/uvicorn deforestation_engine.main:app --port 8099
     open http://127.0.0.1:8099/
     .venv/bin/python -m pytest
+
+### Larger datasets
+
+The public server checks up to 3 plots a request and 30 plots a day per client. A hosted service with API keys exists for larger files: it is the link shown in the "For larger datasets" entry of this site's navigation. It runs the same engine and gives the same numbers; only the limits differ.
+
+Self-hosting with Docker has no such limits (AGPL-3.0, see [Run with Docker](#run-with-docker)). Operators who run a public server can set `LARGER_DATASETS_URL` to show their own link.
 
 ### Check thousands of plots in one run
 
@@ -329,7 +336,8 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 | `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per plot (capped at this limit) |
 | `IMAGERY_RATE_LIMIT_PER_MIN` | 60 public, 180 otherwise | Requests per minute per IP for `POST /v1/imagery` and `POST /v1/imagery-dates` only. Its own bucket, so a full batch never blocks Compare imagery and imagery never spends check hits |
 | `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
-| `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
+| `MAX_BATCH_PLOTS` | 3 public, 50 otherwise | Plots per batch or report request |
+| `ANON_DAILY_PLOTS_PER_IP` | 30 public, 0 (off) otherwise | Plots one client may check per UTC day, counted across `/v1/check`, batches and reports (a batch of n counts n), in memory, so it resets when the process restarts. Past it: 429 `daily_limit` with `Retry-After` until 00:00 UTC. `0` switches it off |
 | `LARGER_DATASETS_URL` | unset | An `http(s)` link to a service for larger datasets. When set, the web page shows a "For larger datasets" link to it and the `daily_limit` and `wrong_host` messages name it. Unset: no link is shown |
 | `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |
 | `PUBLIC_BASE_URL` | unset | Absolute URL of this server, for example `https://deforestation.example.org`, used for the links in `/llms.txt` and `/.well-known/api-catalog`. Unset: the `Host` header is used only if it looks like a host name, else the links are relative |
@@ -395,7 +403,7 @@ Measured on a 2 km plot in northern Nigeria (bbox 9.99,8.00,10.01,8.02, two tile
 *Also changed*
 
 - The web page sends no tile request to `tile.openstreetmap.org`. The basemap comes from `/v1/web-config`. In public mode the default is the free OpenFreeMap vector basemap (`https://tiles.openfreemap.org/styles/positron`, no key, no signup), drawn by MapLibre GL through `@maplibre/maplibre-gl-leaflet`; the credit "OpenFreeMap © OpenMapTiles Data from OpenStreetMap" is shown on the map. If you set `BASEMAP_URL` it wins and is used as a raster tile template, with your `BASEMAP_ATTRIBUTION`; in that case **you must pick a tile provider whose terms allow your traffic**. If WebGL or the OpenFreeMap style cannot load, the map falls back to a plain background and the page stays usable. The NASA GIBS imagery layers are still offered; check NASA's terms for your traffic.
-- Stricter defaults (each can be overridden): 10 requests per minute per client, polygon sides at most 0.25 degree, 10 plots per batch, request body at most 262144 bytes (413 above that). The 429 and 503 messages say that a check takes about 5 to 20 seconds on a cold start and that the server runs only a few at once.
+- Stricter defaults (each can be overridden): 10 requests per minute per client, polygon sides at most 0.25 degree, 3 plots per batch, 30 plots a day per client, request body at most 262144 bytes (413 above that). The 429 and 503 messages say that a check takes about 5 to 20 seconds on a cold start and that the server runs only a few at once.
 - CORS: no origin is allowed unless `CORS_ORIGINS` lists it. (Outside public mode the default stays `*`.)
 - Every response carries `X-Public-Mode: 1`.
 - FIRMS and Earthdata tokens are optional and read only on the server; no endpoint returns them.
@@ -448,7 +456,7 @@ The API is built to be read by machines as well as people.
 
 - **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
 - **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.
-- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `payload_too_large`, `rate_limited`, `too_many_concurrent`, `server_busy`, `disabled_in_public_mode`, `timeout`, `upstream_unavailable`, `credentials_missing`, `invalid_api_key`, `wrong_host` (an API key sent to a server that takes none), `not_found`, `internal_error` (any unexpected server fault, always JSON) and `http_error` (other HTTP errors such as 405 with an `Allow` header).
+- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `payload_too_large`, `rate_limited`, `too_many_concurrent`, `server_busy`, `disabled_in_public_mode`, `timeout`, `upstream_unavailable`, `credentials_missing`, `invalid_api_key`, `wrong_host` (an API key sent to a server that takes none), `daily_limit`, `not_found`, `internal_error` (any unexpected server fault, always JSON) and `http_error` (other HTTP errors such as 405 with an `Allow` header).
 - The web page at `/` links to `/docs` (not in public mode), `/openapi.json` and `/llms.txt` under "Use it from code".
 
 ### MCP server

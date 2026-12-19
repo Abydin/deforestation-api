@@ -514,6 +514,7 @@ async def run_check(req: CheckRequest):
 )
 async def check(req: CheckRequest, request: Request, response: Response):
     rec = meter_for(request).current(request)
+    limits.spend_daily_plots(request, 1)  # an anonymous caller's daily allowance; a metered one is skipped inside
     if rec is None:
         return await run_check(req)  # anonymous: exactly as before
     await meter_for(request).charge(rec, 1, request)
@@ -637,6 +638,7 @@ def admit_batch(req: BatchRequest, request: Request):
     paid = limits.charge_batch(request, estimate) if estimate else 1
     plots = parse_batch(req, cap)
     limits.charge_batch(request, len(plots), paid=paid)
+    limits.spend_daily_plots(request, sum(1 for p in plots if not p.get("parse_error")))  # after the per-minute cost; one per plot that will be checked
     return plots
 
 
@@ -750,6 +752,7 @@ async def _report_document(req: ReportRequest, request: Request):
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
+            limits.spend_daily_plots(request, 1)
             if rec is not None:
                 await meter_for(request).charge(rec, 1, request)
             try:

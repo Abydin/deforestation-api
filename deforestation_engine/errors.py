@@ -25,6 +25,7 @@ ERROR_CODES = {
     "credentials_missing": "This feature needs a server-side credential that is not configured. It is not something the caller can fix.",
     "invalid_api_key": "Send a valid key in the X-API-Key header (or Authorization: Bearer). Keys start with dfk_. Drop the header to use the free anonymous limits.",
     "wrong_host": "This server does not take API keys. Remove the X-API-Key or Authorization header, or send the key to the service that issued it.",
+    "daily_limit": "This client has used its plots for the day on this public server. Wait for the Retry-After seconds (the day resets at 00:00 UTC), or run your own copy with Docker.",
     "not_found": "Check the path. Endpoints are listed at /llms.txt and /openapi.json.",
     "internal_error": "This is a fault on the server, not in your request. Try again; if it keeps happening, open an issue with the request body.",
     "http_error": "See the message.",

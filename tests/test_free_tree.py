@@ -101,7 +101,7 @@ def test_no_em_dash_in_what_this_work_added():
     names = [
         "README.md", "CONTRIBUTING.md", "render.yaml", "deforestation_engine/metering.py", "deforestation_engine/limits.py",
         "deforestation_engine/config.py", "deforestation_engine/errors.py", "deforestation_engine/__init__.py", "web/app.js", "web/index.html",
-        "tests/test_wrong_host.py", "tests/test_meter_contract.py", "tests/test_engine_surface.py", "tests/test_free_tree.py",
+        "tests/test_daily_cap.py", "tests/test_wrong_host.py", "tests/test_meter_contract.py", "tests/test_engine_surface.py", "tests/test_free_tree.py",
     ]
     dash = chr(8212)
     assert [n for n in names if dash in open(os.path.join(ROOT, n), encoding="utf-8").read()] == []

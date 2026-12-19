@@ -46,3 +46,7 @@ def test_the_csp_of_the_page_is_unchanged_and_strict_whatever_the_link(c, monkey
     script = re.search(r"script-src ([^;]+)", after).group(1)
     assert script == "'self'" and "unsafe-inline" not in script and "unsafe-eval" not in after
     assert "connect-src 'self'" in after and "form-action 'self'" in after and "frame-ancestors 'none'" in after
+
+
+def test_the_page_batch_note_says_how_many_plots_this_server_takes(c):
+    assert 'id="batchcap"' in c.get("/").text and "cfg.max_batch_plots" in open(f"{WEB}/app.js", encoding="utf-8").read()

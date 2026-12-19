@@ -194,7 +194,7 @@ def test_null_meter_leaves_the_error_table_alone():
     before = dict(ERROR_CODES)
     create_app(NullMeter())
     assert ERROR_CODES == before
-    assert {"invalid_api_key", "wrong_host"} <= set(ERROR_CODES)  # public codes stay documented
+    assert {"invalid_api_key", "wrong_host", "daily_limit"} <= set(ERROR_CODES)  # public codes stay documented
     assert not {"credits_exhausted", "billing_not_configured", "payment_failed"} & set(ERROR_CODES)  # a service that sells access registers its own
     assert api(NullMeter()).get("/nope").json()["error"]["hint"] == ERROR_CODES["not_found"]
 
