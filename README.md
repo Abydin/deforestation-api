@@ -339,6 +339,14 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 | `HANSEN_ATTEMPT_S` | 40 | Seconds for one try at the core Hansen read (retried once) |
 | `LAYER_DEADLINE_S` | 25 | Seconds each comparison layer (WorldCover, JRC, natural forest, typology) may take, all in parallel |
 | `MAX_INFLIGHT_PER_IP` | 2 | Analyses one client may have running at once, never above half of `MAX_CONCURRENT`; more get 429 `too_many_concurrent` with `Retry-After` |
+| `KEYS_DB_PATH` | `data/keys.db` | sqlite file of the API key store (hashes, credits, Paystack references). It must live on a disk that survives restarts |
+| `KEY_RATE_LIMIT_PER_MIN` | 120 | Requests per minute per API key (its own bucket; a keyed request does not spend the per-IP limit) |
+| `KEYED_MAX_BATCH_PLOTS` | 50 | Plots per batch or report request for a request with a valid key |
+| `BILLING_ENABLED` | false | `true` switches on the Paystack routes under `/v1/billing/` (they answer 404 while it is off) |
+| `PAYSTACK_SECRET_KEY` | unset | Paystack secret key, read from the environment only; also signs and verifies the webhook |
+| `BILLING_PACKS` | unset (no packs) | JSON list of credit packs, `[{"id":"...","credits":N,"amount_ngn":N}]`, amounts in whole naira. No packs ship with the code |
+| `BILLING_CALLBACK_URL` | unset | Where Paystack sends the buyer after paying (the page that calls `/v1/billing/claim`) |
+| `BILLING_BUY_URL` | `PUBLIC_BASE_URL` + `/v1/billing/packs` | The `buy_url` shown in a 402 |
 | `PUBLIC_ALLOW_SHARED_KEYS` | false | Public mode only: allow FIRMS fires and DIST-ALERT, which use this server's own NASA credentials |
 | `PUBLIC_ALLOW_GFW` | false | Public mode only: allow reads of Global Forest Watch tiles (alert checks, loss and alert overlays) |
 | `PUBLIC_ALLOW_NATURAL_FOREST` | false | Public mode only: allow the Natural Forests of the World check (licence unresolved). `NATURAL_FOREST_ENABLED=false` still switches it off |
@@ -446,8 +454,18 @@ The API is built to be read by machines as well as people.
 
 - **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
 - **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.
-- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `payload_too_large`, `rate_limited`, `too_many_concurrent`, `server_busy`, `disabled_in_public_mode`, `timeout`, `upstream_unavailable`, `credentials_missing`, `not_found`, `internal_error` (any unexpected server fault, always JSON) and `http_error` (other HTTP errors such as 405 with an `Allow` header).
+- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `payload_too_large`, `rate_limited`, `too_many_concurrent`, `server_busy`, `disabled_in_public_mode`, `timeout`, `upstream_unavailable`, `credentials_missing`, `invalid_api_key`, `credits_exhausted`, `billing_not_configured`, `payment_failed`, `not_found`, `internal_error` (any unexpected server fault, always JSON) and `http_error` (other HTTP errors such as 405 with an `Allow` header).
 - The web page at `/` links to `/docs` (not in public mode), `/openapi.json` and `/llms.txt` under "Use it from code".
+
+### API keys and prepaid credits (optional)
+
+Anonymous use is unchanged. After the free per-IP limits, an operator can hand out API keys that carry credits: **1 credit = 1 plot checked**.
+
+- **Using a key.** Send `X-API-Key: dfk_...` or `Authorization: Bearer dfk_...`. A valid key is not counted against the per-IP limit; it has its own limit (`KEY_RATE_LIMIT_PER_MIN`, default 120) and may send more plots per batch (`KEYED_MAX_BATCH_PLOTS`, default 50). Unknown or revoked key: 401 `invalid_api_key`. No credits: 402 `credits_exhausted`, body with `credits_remaining` and `buy_url`.
+- **Cost.** `/v1/check` is 1 credit; `/v1/check-batch` and `/v1/report` are 1 per plot. Only plots that return `ok` are charged: a plot that fails is refunded. The balance is taken atomically and cannot go below zero. A report served from the short cache is charged like a fresh one. `X-Credits-Remaining` is sent on successful keyed calls. Other endpoints do not charge, but a key with no credits gets 402 there too.
+- **Storage.** Only the sha256 of a key and its first 8 characters are stored (sqlite at `KEYS_DB_PATH`); the key itself is shown once and never stored or logged.
+- **Admin, offline.** `python scripts/keys.py create --credits 500 --label acme`, then `list`, `add-credits KEY N`, `revoke KEY`, `show-balance KEY` (KEY is the id or the prefix).
+- **Buying with Paystack** (only when `BILLING_ENABLED=true`; otherwise these routes are 404 and nothing changes). `GET /v1/billing/packs` lists the packs from `BILLING_PACKS`; with none configured it says billing is not configured. `POST /v1/billing/checkout {"email","pack"}` starts a Paystack transaction and returns `authorization_url` and `reference` (send a valid key header as well to top that key up instead of making a new one). Paystack calls `POST /v1/billing/webhook`: the `x-paystack-signature` HMAC-SHA512 of the raw body is checked before anything is parsed, then the reference is re-verified with Paystack and its amount and currency must match the pack; each reference is applied once, so replays never credit twice. `GET /v1/billing/claim?reference=...` returns the new key once (`202 pending` until the webhook has arrived, `410` after it was claimed). Set the webhook URL in the Paystack dashboard to `<your server>/v1/billing/webhook`. The key database must survive restarts, so use a persistent disk; Render's free ephemeral disk would lose balances.
 
 ### MCP server
 

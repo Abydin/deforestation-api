@@ -49,3 +49,15 @@ def no_background_tile_cache(monkeypatch):
     monkeypatch.setattr(tilecache, "ENABLED", False)
     tilecache._inflight.clear()
     tilecache._failed.clear()
+
+
+@pytest.fixture(autouse=True)
+def isolated_keys(monkeypatch, tmp_path):
+    """Every test gets its own empty key database, billing off, and a fresh per-key rate bucket. Nothing touches data/keys.db."""
+    monkeypatch.setenv("KEYS_DB_PATH", str(tmp_path / "keys.db"))
+    for name in ("BILLING_ENABLED", "BILLING_PACKS", "PAYSTACK_SECRET_KEY", "BILLING_CALLBACK_URL", "BILLING_BUY_URL", "KEY_RATE_LIMIT_PER_MIN", "KEYED_MAX_BATCH_PLOTS"):
+        monkeypatch.delenv(name, raising=False)
+    limits.key_limiter.hits.clear()
+    limits.key_limiter.limit = None
+    yield
+    limits.key_limiter.hits.clear()

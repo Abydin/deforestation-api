@@ -1,0 +1,382 @@
+"""API keys with prepaid credits (1 credit = 1 plot checked).
+
+Anonymous use is untouched: a request with no key header takes the old per-IP path in limits.py. A request that carries a key
+(X-API-Key, or Authorization: Bearer) is checked here: unknown or revoked key 401, no credits 402, otherwise it is exempt from the
+per-IP bucket and counted against its own per-key bucket instead.
+
+Storage is a small KeyStore interface with one implementation over stdlib sqlite3 (path from KEYS_DB_PATH, default data/keys.db).
+Only the sha256 of a key is stored, with an 8 character display prefix. A plaintext key is shown once (at creation, or on the
+billing claim) and is never stored or logged. Swap in another KeyStore (for example Postgres) by returning it from store().
+
+Env: KEYS_DB_PATH, KEY_RATE_LIMIT_PER_MIN (default 120), KEYED_MAX_BATCH_PLOTS (default 50), BILLING_BUY_URL (optional).
+"""
+import hashlib
+import hmac
+import os
+import secrets
+import sqlite3
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from . import config
+from .errors import ApiError
+
+KEY_PREFIX = "dfk_"
+DISPLAY_PREFIX_LEN = 8
+MAX_KEY_LEN = 200  # a presented key longer than this is never hashed
+DEFAULT_DB_PATH = "data/keys.db"
+DEFAULT_RATE_LIMIT_PER_MIN = 120
+DEFAULT_KEYED_MAX_BATCH_PLOTS = 50
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key_hash TEXT NOT NULL UNIQUE,
+    prefix TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    credits_remaining INTEGER NOT NULL DEFAULT 0 CHECK (credits_remaining >= 0),
+    created_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS payments (
+    reference TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    credits INTEGER NOT NULL,
+    amount_kobo INTEGER NOT NULL,
+    currency TEXT NOT NULL,
+    topup_key_id INTEGER,
+    key_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'initiated',
+    new_key INTEGER NOT NULL DEFAULT 0,
+    claimed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    credited_at TEXT
+);
+"""
+
+
+@dataclass(frozen=True)
+class KeyRecord:
+    id: int
+    prefix: str
+    label: str
+    email: str
+    credits_remaining: int
+    created_at: str
+    revoked: bool
+    key_hash: str = ""
+
+
+def _now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def hash_key(plaintext):
+    return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+
+
+def new_plaintext_key():
+    return KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+def display_prefix(plaintext):
+    return plaintext[:DISPLAY_PREFIX_LEN]
+
+
+def db_path():
+    return os.environ.get("KEYS_DB_PATH", "").strip() or DEFAULT_DB_PATH
+
+
+def rate_limit_per_min():
+    try:
+        return max(1, int(os.environ.get("KEY_RATE_LIMIT_PER_MIN", "").strip()))
+    except ValueError:
+        return DEFAULT_RATE_LIMIT_PER_MIN
+
+
+def keyed_max_batch_plots():
+    try:
+        return max(1, int(os.environ.get("KEYED_MAX_BATCH_PLOTS", "").strip()))
+    except ValueError:
+        return DEFAULT_KEYED_MAX_BATCH_PLOTS
+
+
+class KeyStore:
+    """The interface the rest of the app uses. Every method is atomic. SqliteKeyStore below is the only implementation."""
+
+    def create_key(self, key_hash, prefix, label="", email="", credits=0): raise NotImplementedError
+    def get_by_hash(self, key_hash): raise NotImplementedError
+    def get(self, key_id): raise NotImplementedError
+    def find_by_prefix(self, prefix): raise NotImplementedError
+    def list_keys(self): raise NotImplementedError
+    def add_credits(self, key_id, n): raise NotImplementedError
+    def spend(self, key_id, n): raise NotImplementedError
+    def revoke(self, key_id): raise NotImplementedError
+    def begin_payment(self, reference, email, pack_id, credits, amount_kobo, currency, topup_key_id=None): raise NotImplementedError
+    def get_payment(self, reference): raise NotImplementedError
+    def credit_payment(self, reference, key_hash, prefix): raise NotImplementedError
+    def claim_payment(self, reference): raise NotImplementedError
+
+
+class SqliteKeyStore(KeyStore):
+    def __init__(self, path):
+        self.path = path
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        with self._conn() as db:
+            try:
+                db.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.DatabaseError:
+                pass
+            db.executescript(_SCHEMA)
+
+    def _conn(self):
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        return _Closing(db)
+
+    @contextmanager
+    def _tx(self):
+        """One connection, one write transaction taken up front (BEGIN IMMEDIATE), so concurrent writers queue instead of racing."""
+        with self._conn() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            else:
+                db.execute("COMMIT")
+
+    @staticmethod
+    def _rec(row):
+        if row is None:
+            return None
+        return KeyRecord(row["id"], row["prefix"], row["label"], row["email"], row["credits_remaining"], row["created_at"], bool(row["revoked"]), row["key_hash"])
+
+    def create_key(self, key_hash, prefix, label="", email="", credits=0):
+        with self._tx() as db:
+            return self._insert_key(db, key_hash, prefix, label, email, credits)
+
+    def _insert_key(self, db, key_hash, prefix, label, email, credits):
+        cur = db.execute(
+            "INSERT INTO keys (key_hash, prefix, label, email, credits_remaining, created_at) VALUES (?,?,?,?,?,?)",
+            (key_hash, prefix, label, email, int(credits), _now()),
+        )
+        return self._rec(db.execute("SELECT * FROM keys WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def get_by_hash(self, key_hash):
+        with self._conn() as db:
+            return self._rec(db.execute("SELECT * FROM keys WHERE key_hash=?", (key_hash,)).fetchone())
+
+    def get(self, key_id):
+        with self._conn() as db:
+            return self._rec(db.execute("SELECT * FROM keys WHERE id=?", (int(key_id),)).fetchone())
+
+    def find_by_prefix(self, prefix):
+        with self._conn() as db:
+            return [self._rec(r) for r in db.execute("SELECT * FROM keys WHERE prefix=? ORDER BY id", (prefix,)).fetchall()]
+
+    def list_keys(self):
+        with self._conn() as db:
+            return [self._rec(r) for r in db.execute("SELECT * FROM keys ORDER BY id").fetchall()]
+
+    def add_credits(self, key_id, n):
+        """Add n credits (n may not be negative). Returns the new balance, or None for an unknown key."""
+        with self._tx() as db:
+            return self._add(db, key_id, n)
+
+    @staticmethod
+    def _add(db, key_id, n):
+        if n < 0:
+            raise ValueError("credits to add must not be negative")
+        cur = db.execute("UPDATE keys SET credits_remaining = credits_remaining + ? WHERE id=?", (int(n), int(key_id)))
+        if cur.rowcount == 0:
+            return None
+        return db.execute("SELECT credits_remaining FROM keys WHERE id=?", (int(key_id),)).fetchone()[0]
+
+    def spend(self, key_id, n):
+        """Take n credits only if the key is live and holds at least n, in ONE statement. Returns the new balance, or None when it
+        did not (unknown, revoked or too few): the balance can never go negative, whatever runs at the same time."""
+        with self._tx() as db:
+            cur = db.execute(
+                "UPDATE keys SET credits_remaining = credits_remaining - ? WHERE id=? AND revoked=0 AND credits_remaining >= ?",
+                (int(n), int(key_id), int(n)),
+            )
+            if cur.rowcount == 0:
+                return None
+            return db.execute("SELECT credits_remaining FROM keys WHERE id=?", (int(key_id),)).fetchone()[0]
+
+    def revoke(self, key_id):
+        with self._tx() as db:
+            return db.execute("UPDATE keys SET revoked=1 WHERE id=?", (int(key_id),)).rowcount > 0
+
+    # ---- Paystack payments: one row per checkout reference, which is also the idempotency record ----
+
+    def begin_payment(self, reference, email, pack_id, credits, amount_kobo, currency, topup_key_id=None):
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO payments (reference, email, pack_id, credits, amount_kobo, currency, topup_key_id, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                (reference, email, pack_id, int(credits), int(amount_kobo), currency, topup_key_id, _now()),
+            )
+
+    def get_payment(self, reference):
+        with self._conn() as db:
+            row = db.execute("SELECT * FROM payments WHERE reference=?", (reference,)).fetchone()
+            return dict(row) if row else None
+
+    def credit_payment(self, reference, key_hash, prefix):
+        """Apply a verified payment exactly once. Returns "credited", "duplicate" (already applied: nothing changes) or "unknown"
+        (no checkout with that reference). A top-up goes to the named live key; otherwise a new key with this hash is created."""
+        with self._tx() as db:
+            pay = db.execute("SELECT * FROM payments WHERE reference=?", (reference,)).fetchone()
+            if pay is None:
+                return "unknown"
+            if pay["status"] == "credited":
+                return "duplicate"
+            target = pay["topup_key_id"]
+            row = db.execute("SELECT id, revoked FROM keys WHERE id=?", (target,)).fetchone() if target is not None else None
+            if row is not None and not row["revoked"]:
+                self._add(db, row["id"], pay["credits"])
+                key_id, new_key = row["id"], 0
+            else:
+                key_id, new_key = self._insert_key(db, key_hash, prefix, f"paystack:{pay['pack_id']}", pay["email"], pay["credits"]).id, 1
+            db.execute("UPDATE payments SET status='credited', key_id=?, new_key=?, credited_at=? WHERE reference=?", (key_id, new_key, _now(), reference))
+            return "credited"
+
+    def claim_payment(self, reference):
+        """Mark a new-key payment claimed. Returns (state, payment) with state "claim" (this caller may now show the key, once),
+        "claimed" (already taken), "topup" (it credited an existing key, no key to hand out), "pending" or "unknown"."""
+        with self._tx() as db:
+            pay = db.execute("SELECT * FROM payments WHERE reference=?", (reference,)).fetchone()
+            if pay is None:
+                return "unknown", None
+            pay = dict(pay)
+            if pay["status"] != "credited":
+                return "pending", pay
+            if not pay["new_key"]:
+                return "topup", pay
+            if pay["claimed"]:
+                return "claimed", pay
+            db.execute("UPDATE payments SET claimed=1 WHERE reference=? AND claimed=0", (reference,))
+            return "claim", pay
+
+
+class _Closing:
+    """sqlite3's own context manager commits but does not close; this closes the connection on exit."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def __enter__(self):
+        return self.db
+
+    def __exit__(self, *exc):
+        self.db.close()
+        return False
+
+
+_stores = {}
+_stores_lock = threading.Lock()
+
+
+def store():
+    """The KeyStore for the current KEYS_DB_PATH (created, with its schema, on first use of that path)."""
+    path = db_path()
+    with _stores_lock:
+        s = _stores.get(path)
+        if s is None:
+            s = _stores[path] = SqliteKeyStore(path)
+        return s
+
+
+# ---- request side ----
+
+def presented_key(request):
+    """The key text a request carries, or None when it carries none. X-API-Key wins over Authorization: Bearer."""
+    value = request.headers.get("x-api-key")
+    if value is None:
+        auth = request.headers.get("authorization", "")
+        scheme, _, token = auth.partition(" ")
+        if scheme.lower() != "bearer":
+            return None
+        value = token
+    return value.strip()
+
+
+def buy_url():
+    """Where a person goes to buy credits, or None when billing is off here."""
+    from . import billing
+
+    if not billing.enabled():
+        return None
+    explicit = os.environ.get("BILLING_BUY_URL", "").strip()
+    return explicit or (config.configured_base_url() or "") + "/v1/billing/packs"
+
+
+def exhausted(remaining=0, needed=1):
+    msg = "this API key has no credits left" if remaining <= 0 else f"this request needs {needed} credits and the key has {remaining}"
+    return ApiError(402, "credits_exhausted", msg, extra={"credits_remaining": remaining, "buy_url": buy_url()})
+
+
+def invalid():
+    return ApiError(401, "invalid_api_key", "the API key is missing, unknown or revoked")
+
+
+def lookup(plaintext):
+    """The live KeyRecord for a presented key, or None. Compared in constant time."""
+    if not plaintext or len(plaintext) > MAX_KEY_LEN or not plaintext.startswith(KEY_PREFIX):
+        return None
+    h = hash_key(plaintext)
+    rec = store().get_by_hash(h)
+    if rec is None or not hmac.compare_digest(rec.key_hash, h) or rec.revoked:
+        return None
+    return rec
+
+
+def authenticate(request):
+    """None when the request carries no key (anonymous: the old path). The KeyRecord of a valid key with credits.
+    Raises ApiError 401 (unknown or revoked) or 402 (no credits)."""
+    plaintext = presented_key(request)
+    if plaintext is None:
+        return None
+    rec = lookup(plaintext)
+    if rec is None:
+        raise invalid()
+    if rec.credits_remaining < 1:
+        raise exhausted(0)
+    return rec
+
+
+def current(request):
+    """The KeyRecord the rate-limit dependency attached to this request, or None for an anonymous request."""
+    state = getattr(request, "state", None)
+    return getattr(state, "api_key", None)
+
+
+def charge(rec, n):
+    """Take n credits atomically or raise 402. Returns the balance after. n == 0 takes nothing."""
+    if n <= 0:
+        return balance(rec)
+    left = store().spend(rec.id, n)
+    if left is None:
+        raise exhausted(balance(rec), n)
+    return left
+
+
+def refund(rec, n):
+    """Give back n credits (work that failed on the server's side). Never raises."""
+    if n > 0:
+        try:
+            store().add_credits(rec.id, n)
+        except Exception:  # noqa: BLE001 - a refund problem must not hide the real answer
+            pass
+
+
+def balance(rec):
+    fresh = store().get(rec.id)
+    return fresh.credits_remaining if fresh else 0

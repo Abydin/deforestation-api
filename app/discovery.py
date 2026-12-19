@@ -290,6 +290,7 @@ MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools
 - Polygon bounding box at most {config.max_side_deg():g} degree wide and tall (about {config.max_side_deg() * 111.32:.0f} km at the equator). Split bigger areas and check each piece.
 - Latitudes -60 to 80, longitudes -180 to 180, lon/lat order (EPSG:4326). Years 2000 to {latest}, from_year < to_year.
 - {config.rate_limit_per_min()} requests per minute per IP, {limits.MAX_CONCURRENT} analyses at once, {int(limits.REQUEST_TIMEOUT_S)} s timeout. 429, 502, 503 and 504 set Retry-After.
+- Optional API keys with prepaid credits (the operator issues them): send `X-API-Key: dfk_...` or `Authorization: Bearer dfk_...`. One credit per plot that comes back ok (`/v1/check`, `/v1/check-batch`, `/v1/report`); failed plots are refunded. No credits is 402 `credits_exhausted` with `credits_remaining` and `buy_url`; an unknown or revoked key is 401 `invalid_api_key`. Successful keyed calls send `X-Credits-Remaining`. Without a key everything above applies unchanged.
 - Disagreement rule (WorldCover, and the same rule for the JRC map in `jrc_gfc2020.datasets_disagree`): more than {int(worldcover.DISAGREE_REL * 100)} percent of the larger figure and more than {worldcover.DISAGREE_ABS_HA:g} ha.
 
 ## Errors

@@ -8,7 +8,7 @@ import os
 import time
 from typing import List, Literal, Optional
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
@@ -19,7 +19,7 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import apidocs, batch, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
+from . import apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, keys, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
 from .summary import summarize_check
@@ -64,7 +64,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)  # outermost: compresses t
 async def _http_error(request: Request, exc: StarletteHTTPException):
     """Keep the old `detail` string and add the machine-readable `error` block."""
     return JSONResponse(
-        {"detail": exc.detail, "error": error_block(exc)}, status_code=exc.status_code, headers=getattr(exc, "headers", None)
+        {"detail": exc.detail, "error": error_block(exc), **getattr(exc, "extra", {})}, status_code=exc.status_code, headers=getattr(exc, "headers", None)
     )
 
 
@@ -526,8 +526,18 @@ async def run_check(req: CheckRequest):
     description=discovery.CHECK_DESCRIPTION,
     responses=discovery.CHECK_RESPONSES,
 )
-async def check(req: CheckRequest):
-    return await run_check(req)
+async def check(req: CheckRequest, request: Request, response: Response):
+    rec = keys.current(request)
+    if rec is None:
+        return await run_check(req)  # anonymous: exactly as before
+    keys.charge(rec, 1)
+    try:
+        out = await run_check(req)
+    except Exception:
+        keys.refund(rec, 1)  # nothing was checked: a fault or a refused plot is not paid for
+        raise
+    response.headers[CREDITS_HEADER] = str(keys.balance(rec))
+    return out
 
 
 class BatchRequest(BaseModel):
@@ -553,6 +563,22 @@ class BatchRequest(BaseModel):
     fires_source: Optional[Literal[nasa.FIRMS_SOURCES]] = Field(None, description=optiondocs.text("fires_source"))
 
 
+CREDITS_HEADER = "X-Credits-Remaining"
+
+
+def _bill_batch(rec, plots):
+    """Take the credits for the plots of a batch that will really be checked (not the ones that failed to parse), all or nothing.
+    Returns how many were taken."""
+    n = sum(1 for p in plots if not p.get("parse_error"))
+    keys.charge(rec, n)
+    return n
+
+
+def _refund_failed(rec, plots, items):
+    """Give back one credit for every charged plot that did not come back ok: the price is per plot checked."""
+    keys.refund(rec, sum(1 for p, it in zip(plots, items) if not it.get("ok") and not p.get("parse_error")))
+
+
 BATCH_CONCURRENCY = max(1, min(limits.MAX_CONCURRENT, int(os.environ.get("BATCH_CONCURRENCY", "2"))))
 BATCH_TIMEOUT_S = float(os.environ.get("BATCH_TIMEOUT_S", "600"))
 
@@ -571,14 +597,15 @@ BATCH_RETRY_S = 1.5  # pause before the first retry of a plot the server was too
 _OPTION_FIELDS = ("from_year", "to_year", "min_canopy", "jrc_baseline", "natural_forest_baseline", "forest_typology_baseline", "typology_years", "recent_activity", "alert_days", "alert_source", "dist_days", "fires_days", "fires_source")
 
 
-def parse_batch(req: BatchRequest):
-    """The plots in a batch request (each a dict with id, geometry or parse_error). Raises ApiError for an unusable request."""
+def parse_batch(req: BatchRequest, cap=None):
+    """The plots in a batch request (each a dict with id, geometry or parse_error). Raises ApiError for an unusable request.
+    `cap` replaces the plot limit (admit_batch passes the higher one of a request with an API key)."""
     if (req.geojson is None) == (req.csv is None):
         raise ApiError(422, "invalid_input", "send exactly one of geojson (a FeatureCollection) or csv")
     plots = (
-        batch.parse_feature_collection(req.geojson, req.default_radius_m, req.shape)
+        batch.parse_feature_collection(req.geojson, req.default_radius_m, req.shape, cap)
         if req.geojson is not None
-        else batch.parse_csv(req.csv, req.default_radius_m, req.shape)
+        else batch.parse_csv(req.csv, req.default_radius_m, req.shape, cap)
     )
     return batch.disambiguate_ids(plots)
 
@@ -607,10 +634,11 @@ def admit_batch(req: BatchRequest, request: Request):
     3. parse; if the real count is higher than the estimate, take the difference too (so the estimate can never undercharge).
     """
     estimate = batch.estimate_plots(req.csv, req.geojson)
-    if estimate > config.max_batch_plots():
-        raise ApiError(422, "too_many_plots", f"{estimate} plots sent; the limit is {config.max_batch_plots()} per request")
+    cap = keys.keyed_max_batch_plots() if keys.current(request) is not None else config.max_batch_plots()
+    if estimate > cap:
+        raise ApiError(422, "too_many_plots", f"{estimate} plots sent; the limit is {cap} per request")
     paid = limits.charge_batch(request, estimate) if estimate else 1
-    plots = parse_batch(req)
+    plots = parse_batch(req, cap)
     limits.charge_batch(request, len(plots), paid=paid)
     return plots
 
@@ -666,9 +694,20 @@ async def run_batch(req: BatchRequest, plots=None):
     description=discovery.BATCH_DESCRIPTION,
     responses=discovery.ERROR_RESPONSES,
 )
-async def check_batch(req: BatchRequest, request: Request):
+async def check_batch(req: BatchRequest, request: Request, response: Response):
     plots = admit_batch(req, request)
-    return await run_batch(req, plots)
+    rec = keys.current(request)
+    if rec is None:
+        return await run_batch(req, plots)  # anonymous: exactly as before
+    taken = _bill_batch(rec, plots)
+    try:
+        out = await run_batch(req, plots)
+    except Exception:
+        keys.refund(rec, taken)
+        raise
+    _refund_failed(rec, plots, out["plots"])
+    response.headers[CREDITS_HEADER] = str(keys.balance(rec))
+    return out
 
 
 class ReportRequest(BatchRequest):
@@ -706,18 +745,36 @@ async def _report_document(req: ReportRequest, request: Request):
         raise ApiError(422, "invalid_input", "send exactly one of geometry (one plot), geojson (a FeatureCollection) or csv")
     key = report_cache_key(req)
     doc = report.cache_get(key)
+    rec = keys.current(request)
+    if doc is not None and rec is not None:
+        keys.charge(rec, sum(1 for p in doc["plots"] if p.get("ok")))  # a cached report is still a report of those plots: the price is per plot that came back ok
     if doc is None:
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
-            res = await run_check(_plot_request(req, req.geometry))
+            if rec is not None:
+                keys.charge(rec, 1)
+            try:
+                res = await run_check(_plot_request(req, req.geometry))
+            except Exception:
+                if rec is not None:
+                    keys.refund(rec, 1)
+                raise
             res.pop("imagery", None)  # the report is a record of the numbers; the suggested image dates are for the web map
             method = res.pop("method")
             plots = [{"id": "plot", "ok": True, "geometry": req.geometry, "input": None, "result": res}]
             doc = {"kind": "check", "request": _echo(req), "plots": plots, "summary": None, "summary_text": None, "method": method}
         else:
             plots = admit_batch(req, request)
-            out = await run_batch(req, plots)
+            taken = _bill_batch(rec, plots) if rec is not None else 0
+            try:
+                out = await run_batch(req, plots)
+            except Exception:
+                if rec is not None:
+                    keys.refund(rec, taken)
+                raise
+            if rec is not None:
+                _refund_failed(rec, plots, out["plots"])
             doc = {"kind": "batch", "request": _echo(req, True), "plots": out["plots"], "summary": out["summary"],
                    "summary_text": out["summary_text"], "method": out["method"]}
         doc["computed_at"] = computed_at
@@ -738,6 +795,9 @@ async def _report_document(req: ReportRequest, request: Request):
 async def make_report(req: ReportRequest, request: Request):
     rep = await _report_document(req, request)
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    rec = keys.current(request)
+    if rec is not None:
+        headers[CREDITS_HEADER] = str(keys.balance(rec))
     if req.format == "html":
         return HTMLResponse(report.render_html(rep), headers={**headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
     return JSONResponse(rep, headers={**headers, "Content-Disposition": 'attachment; filename="tree-cover-loss-report.json"'})
@@ -818,6 +878,8 @@ class _WebFiles(StaticFiles):
                 raise StarletteHTTPException(405, "Method Not Allowed", headers={"Allow": ", ".join(methods)})
         return await super().get_response(path, scope)
 
+
+app.include_router(billing.router)  # every route answers 404 until BILLING_ENABLED=true
 
 if os.path.isdir(WEB_DIR):
     app.get("/", include_in_schema=False)(_home_page)

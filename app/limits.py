@@ -19,7 +19,7 @@ from collections import defaultdict, deque
 
 from fastapi import Request
 
-from . import config
+from . import config, keys
 from .errors import TIMEOUT_MESSAGE, ApiError
 
 RATE_LIMIT_PER_MIN = config.rate_limit_per_min()  # for docs text; RateLimiter.check reads config live
@@ -62,6 +62,7 @@ class RateLimiter:
 
 
 limiter = RateLimiter()
+key_limiter = RateLimiter(default=keys.rate_limit_per_min)  # one bucket per API key (see keys.py); a keyed request never spends the per-IP bucket
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
@@ -134,10 +135,16 @@ def inflight_cap():
     return max(1, min(_env_int("MAX_INFLIGHT_PER_IP", DEFAULT_MAX_INFLIGHT_PER_IP), MAX_CONCURRENT // 2))
 
 
-def batch_cost(plots):
+def batch_cost(plots, lim=None):
     """Rate-limit hits a batch or batch report costs: one per plot, like the same number of single checks (a batch is not
     cheaper), but never more than the whole per-minute limit, so a legal batch can always be sent once the window is empty."""
-    return max(1, min(plots, limiter.effective_limit()))
+    return max(1, min(plots, (lim or limiter).effective_limit()))
+
+
+def _bucket_for(request):
+    """(limiter, key) a request is counted under: its API key's own bucket when the rate-limit dependency attached a key, else the client IP."""
+    rec = keys.current(request)
+    return (key_limiter, f"key:{rec.id}") if rec is not None else (limiter, client_ip(request))
 
 
 def _rate_message(base, cost):
@@ -159,6 +166,29 @@ def _imagery_rate_message(base):
 
 async def rate_limit(request: Request):
     # async on purpose: a sync dependency runs in a worker thread and the ContextVar it sets would not reach the route
+    ip = client_ip(request)
+    try:
+        rec = keys.authenticate(request)
+    except ApiError:
+        # a key that is unknown, revoked or empty still spends an anonymous hit, so guessing keys is throttled like any other request
+        wait = limiter.check(ip)
+        if wait:
+            raise ApiError(429, "rate_limited", _rate_message("rate limit exceeded, slow down", 1), headers={"Retry-After": str(wait)})
+        raise
+    if rec is not None:
+        request.state.api_key = rec
+        who = f"key:{rec.id}"
+        _caller.set(who)  # the in-flight cap then counts per key, not per IP
+        wait = key_limiter.check(who)
+        if wait:
+            raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down", headers={"Retry-After": str(wait)})
+        return
+    await anonymous_rate_limit(request)
+
+
+async def anonymous_rate_limit(request: Request):
+    """The per-IP bucket alone, whatever key header the request carries. Used by the anonymous path above and by the billing routes
+    (an exhausted key must still be able to start a top-up)."""
     ip = client_ip(request)
     _caller.set(ip)
     wait = limiter.check(ip)
@@ -190,11 +220,13 @@ def charge_batch(request: Request, plot_count, paid=1):
     an accepted batch (server_busy and the like) still cost their hit, as a refused single check does, so n plots cost n hits.
     In-flight slots are taken only inside run_guarded and are given back on every refusal.
     """
-    cost = batch_cost(plot_count)
+    lim, who = _bucket_for(request)
+    cost = batch_cost(plot_count, lim)
     if cost > paid:
-        wait = limiter.check(client_ip(request), cost - paid)
+        wait = lim.check(who, cost - paid)
         if wait:
-            raise ApiError(429, "rate_limited", _rate_message(f"rate limit exceeded ({cost} requests needed for this batch), slow down", cost), headers={"Retry-After": str(wait)})
+            base = f"rate limit exceeded ({cost} requests needed for this batch), slow down"
+            raise ApiError(429, "rate_limited", _rate_message(base, cost) if lim is limiter else base, headers={"Retry-After": str(wait)})
         return cost
     return paid
 
