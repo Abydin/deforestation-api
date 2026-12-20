@@ -333,8 +333,8 @@ def _spend_imagery_hit(ip):
 
 
 async def anonymous_rate_limit(request: Request):
-    """The per-IP bucket alone, whatever key header the request carries. Used by the anonymous path above and by the billing routes
-    (a service that sells access keeps its own payment routes reachable)."""
+    """The per-IP bucket alone, whatever key header the request carries. Used by the anonymous path above and by a service's own
+    routes that must stay reachable without a key."""
     ip = client_ip(request)
     _caller.set(ip)
     wait = limiter.check(ip)
@@ -347,14 +347,14 @@ async def admit_anonymous(request: Request, kind):
     the caller, so the per-client in-flight cap applies to /v1/imagery-dates."""
     if kind == "imagery":
         _caller.set(client_ip(request))
-        await imagery_rate_limit(request)
+        _spend_imagery_hit(client_ip(request))
     else:
         await anonymous_rate_limit(request)
 
 
 async def imagery_dates_rate_limit(request: Request):
     """Anonymous: the /v1/imagery per-IP bucket, and the caller is recorded so the per-client in-flight cap applies to /v1/imagery-dates.
-    A presented key is authenticated like on every keyed endpoint (401 unknown or revoked, 402 no credits) and then uses its own per-key
+    A presented key goes to the meter like on every endpoint (the plain engine answers 400 wrong_host) and then uses its own per-key
     bucket; a bad key spends the imagery bucket, never the check bucket. The call costs no credit: it is a lookup, not a check."""
     m = meter_for(request)
     plaintext = m.presented(request)
@@ -365,8 +365,15 @@ async def imagery_dates_rate_limit(request: Request):
 
 
 async def imagery_rate_limit(request: Request):
-    """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs."""
-    _spend_imagery_hit(client_ip(request))
+    """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs. A request
+    that carries a key goes to the meter first, like every other route (the plain engine answers 400 wrong_host before any bucket is
+    spent); a key the meter admits uses its own bucket, and an unknown one spends the imagery bucket, never the check bucket."""
+    m = meter_for(request)
+    plaintext = m.presented(request)
+    if plaintext is None:
+        _spend_imagery_hit(client_ip(request))
+        return
+    await _admit_presented(m, request, plaintext, _spend_imagery_hit)
 
 
 def charge_batch(request: Request, plot_count, paid=1):
