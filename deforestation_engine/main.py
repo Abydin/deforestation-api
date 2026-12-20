@@ -518,8 +518,8 @@ async def check(req: CheckRequest, request: Request, response: Response):
     if rec is None:
         try:
             return await run_check(req)  # anonymous: exactly as before
-        except Exception:
-            limits.refund_daily_plots(request, spent)  # a refused or failed check is not a completed analysis
+        except ApiError as e:
+            limits.refund_daily_plots(spent, error=e)  # only work that never started (bad input, no free slot) gives the plot back
             raise
     await meter_for(request).charge(rec, 1, request)
     try:
@@ -647,34 +647,42 @@ def admit_batch(req: BatchRequest, request: Request):
 
 
 async def run_admitted_batch(req: BatchRequest, plots, request: Request):
-    """run_batch for plots admit_batch let in: the daily allowance keeps only the plots that were really analysed. If the batch itself
-    fails, all of it is given back; a plot that came back as a failed row (refused geometry, a fault, a timeout) is given back too."""
-    spent = getattr(request.state, "daily_spent", 0)
+    """run_batch for plots admit_batch let in. The daily allowance gives back only plots whose analysis never started: all of them when
+    the batch is refused as a whole for bad input or a busy server, and the rows that were refused before they began (bad geometry,
+    no free slot, the batch deadline passing before the row started). A row whose analysis started and then failed stays spent."""
+    spent = getattr(request.state, "daily_spent", None)
+    unstarted = set()
     try:
-        out = await run_batch(req, plots)
-    except Exception:
-        limits.refund_daily_plots(request, spent)
+        out = await run_batch(req, plots, not_started=unstarted)
+    except ApiError as e:
+        limits.refund_daily_plots(spent, error=e)
         raise
-    limits.refund_daily_plots(request, min(spent, sum(1 for p, it in zip(plots, out["plots"]) if not it.get("ok") and not p.get("parse_error"))))
+    limits.refund_daily_plots(spent, sum(1 for p in plots if not p.get("parse_error") and p["index"] in unstarted))
     return out
 
 
-async def run_batch(req: BatchRequest, plots=None):
+async def run_batch(req: BatchRequest, plots=None, not_started=None):
     """Check every plot with the single-check pipeline. A plot that fails is reported on its own row and never sinks the rest.
 
     Plots run BATCH_CONCURRENCY at a time. The server-wide slots in limits.run_guarded still apply, so a busy server answers a plot
     with server_busy; that is retried a couple of times before it is reported. Plots not started before batch_timeout_s are
-    reported as timeout, not silently dropped.
+    reported as timeout, not silently dropped. `not_started`, when given, is a set that receives the index of every row refused before its
+    analysis began (the public JSON carries no such marker).
     """
     _check_options(req)
     plots = parse_batch(req) if plots is None else plots
     gate, deadline = asyncio.Semaphore(BATCH_CONCURRENCY), time.monotonic() + batch_timeout_s(len(plots))
+
+    def _mark(plot):
+        if not_started is not None:
+            not_started.add(plot["index"])
 
     async def one(plot):
         if plot.get("parse_error"):
             return _failed(plot, "invalid_geometry", plot["parse_error"])
         async with gate:
             if time.monotonic() > deadline:
+                _mark(plot)
                 return _failed(plot, "timeout", "not started before the batch time limit; send fewer plots or set recent_activity to false")
             for attempt in range(3):
                 try:
@@ -686,6 +694,8 @@ async def run_batch(req: BatchRequest, plots=None):
                     if e.code in ("server_busy", "too_many_concurrent") and attempt < 2:
                         await asyncio.sleep(BATCH_RETRY_S * (attempt + 1))
                         continue
+                    if e.code in limits.DAILY_REFUNDABLE_CODES:
+                        _mark(plot)
                     b = error_block(e)
                     return _failed(plot, b["code"], b["message"], b["hint"])
                 except Exception as e:  # noqa: BLE001 - one plot must not take the batch down
@@ -774,8 +784,8 @@ async def _report_document(req: ReportRequest, request: Request):
                 await meter_for(request).charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
-            except Exception:
-                limits.refund_daily_plots(request, spent)
+            except Exception as e:
+                limits.refund_daily_plots(spent, error=e)
                 if rec is not None:
                     await meter_for(request).refund(rec, 1, request)
                 raise

@@ -188,9 +188,14 @@ class DailyPlotCap:
 
     def check(self, key, cost=1):
         """Return 0 if `cost` more plots fit in today's allowance (and count them), else the seconds until 00:00 UTC."""
+        return self.spend(key, cost)[0]
+
+    def spend(self, key, cost=1):
+        """(wait, token). wait is 0 when `cost` plots fit in today's allowance and were counted, else the seconds until 00:00 UTC. token is
+        (key, day, n) for a spend that was counted, None otherwise; refund() takes it back."""
         limit = self.effective_limit()
         if limit <= 0:
-            return 0
+            return 0, None
         now = self.clock()
         day = int(now // 86400)
         with self.lock:
@@ -200,7 +205,7 @@ class DailyPlotCap:
             if used[1] + cost > limit:
                 if key in self.counts:
                     self.counts.move_to_end(key)
-                return max(1, math.ceil((day + 1) * 86400 - now))  # a refusal never stores a client it has not seen: memory stays bounded
+                return max(1, math.ceil((day + 1) * 86400 - now)), None  # a refusal never stores a client it has not seen: memory stays bounded
             used[1] += cost
             self.counts[key] = used
             self.counts.move_to_end(key)
@@ -212,15 +217,21 @@ class DailyPlotCap:
                         del self.counts[k]
                 while len(self.counts) > cap:
                     self.counts.popitem(last=False)
-            return 0
+            return 0, (key, day, cost)
 
-    def refund(self, key, n):
-        """Give back `n` plots of today's count (never below 0). A no-op when the client was evicted or the UTC day has rolled over."""
-        day = int(self.clock() // 86400)
+    def refund(self, token, n=None):
+        """Give back up to `n` plots (default: all) of the spend `token` describes, and never more than that spend added. It applies only
+        if the client's stored count is still of the token's UTC day: after eviction or a rollover it does nothing. Call it once per token."""
+        if token is None:
+            return
+        key, day, spent = token
+        if int(self.clock() // 86400) != day:
+            return  # the UTC day rolled over since the spend: yesterday's plots cannot free today's allowance
+        give = spent if n is None else max(0, min(n, spent))
         with self.lock:
             used = self.counts.get(key)
             if used is not None and used[0] == day:
-                used[1] = max(0, used[1] - n)
+                used[1] = max(0, used[1] - give)
 
 
 daily_plots = DailyPlotCap()
@@ -240,21 +251,31 @@ def spend_daily_plots(request: Request, plots):
     """Count `plots` plots against the caller's daily allowance, or raise 429 daily_limit. Called after the per-minute limiter has
     admitted the request. A request a meter has identified (m.current is not None) is a metered caller, not an anonymous one, and
     never spends it. The client is limits.client_ip, so TRUST_PROXY and CLIENT_IP_HEADER decide who that is, exactly as for the
-    per-minute limiter; a forged X-Forwarded-For is never believed without TRUST_PROXY=1."""
+    per-minute limiter; a forged X-Forwarded-For is never believed without TRUST_PROXY=1. Returns the token for refund_daily_plots
+    (None when nothing was counted)."""
     if plots <= 0 or meter_for(request).current(request) is not None:
-        return 0
-    wait = daily_plots.check(client_ip(request), plots)
+        return None
+    wait, token = daily_plots.spend(client_ip(request), plots)
     if wait:
         raise ApiError(429, "daily_limit", _daily_message(), headers={"Retry-After": str(wait)})
-    return plots if config.anon_daily_plots_per_ip() > 0 else 0
+    return token
 
 
-def refund_daily_plots(request: Request, n):
-    """Give back `n` plots spent by spend_daily_plots when the request did not end in a completed analysis (a refused plot, a busy server,
-    a timeout). Only plots that were analysed use up the allowance. The per-minute limiter is not touched: its hit is never given back,
-    so a client sending refused requests over and over is still throttled by it."""
-    if n > 0:
-        daily_plots.refund(client_ip(request), n)
+# Codes of errors raised before any analysis started: bad input (422) and a server with no free slot. Only these give daily plots back.
+# A 504 timeout, a 502 upstream failure or an unexpected 500 may have left a worker running, so those plots stay spent.
+DAILY_REFUNDABLE_CODES = frozenset({
+    "invalid_input", "invalid_geometry", "area_too_large", "out_of_coverage", "invalid_years", "invalid_baseline", "too_many_plots",
+    "server_busy", "too_many_concurrent",
+})
+
+
+def refund_daily_plots(token, n=None, error=None):
+    """Give back plots from a spend_daily_plots token for work that never started. With `error`, only when its code is in
+    DAILY_REFUNDABLE_CODES. The per-minute limiter is not touched: its hit is never given back, so refused requests sent in a loop
+    are still stopped there."""
+    if error is not None and getattr(error, "code", None) not in DAILY_REFUNDABLE_CODES:
+        return
+    daily_plots.refund(token, n)
 
 
 def _caller_key(m, rec):
