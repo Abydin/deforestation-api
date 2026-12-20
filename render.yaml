@@ -43,6 +43,14 @@ services:
         value: "0.12"
       - key: MAX_CONCURRENT
         value: "1"
-      # Optional keys: add them in the Render dashboard as secrets, never in this file.
-      # KEYS_DATABASE_URL (secret, a Postgres connection string) makes the API key store survive redeploys: set it in the dashboard only.
-      # Without it the key store is sqlite on the ephemeral disk. See README, "Postgres key store".
+      # Free limits of the public server (README, "Larger datasets"): 3 plots a request and 30 plots a day per client. The same values are
+      # the code defaults in public mode; they are listed here so the live numbers are visible in the blueprint. The daily count is in
+      # memory, so it resets when the service restarts or sleeps.
+      - key: MAX_BATCH_PLOTS
+        value: "3"
+      - key: ANON_DAILY_PLOTS_PER_IP
+        value: "30"
+      # Where the "For larger datasets" link on the page points. A public address, not a secret.
+      - key: LARGER_DATASETS_URL
+        value: https://deforestation-api-production.up.railway.app/
+      # Optional keys (FIRMS_MAP_KEY, EARTHDATA_TOKEN): add them in the Render dashboard as secrets, never in this file.

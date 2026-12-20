@@ -1,14 +1,19 @@
 """The one seam between the engine and whatever meters its callers (API keys, prepaid credits, or nothing).
 
 The engine asks the installed Meter at every point where a caller could be identified, charged, refunded or recorded, and holds no
-key or billing logic of its own. NullMeter is the plain engine: everyone is anonymous, nothing is charged. A service that sells access
-passes its own Meter to create_app(meter=...). The calls keep the order the engine always made them in: admit before the check runs,
+key or billing logic of its own. NullMeter is the plain engine and the default: everyone is anonymous, nothing is charged, and a request
+that carries an API key is refused with 400 wrong_host (this server does not take keys). A service that sells access passes its own
+Meter to create_app(meter=...). The calls keep the order the engine always made them in: admit before the check runs,
 charge before the work, refund when nothing was checked, record usage only on success.
 
 Each app carries its own meter (create_app stores it on app.state.meter and the engine reads it per request with meter_for). The rate
 limiters are still per process.
 """
 from typing import Optional, Protocol, Sequence, Tuple
+
+from .errors import ApiError
+
+KEY_PREFIX = "dfk_"
 
 
 class Meter(Protocol):
@@ -64,11 +69,21 @@ class Meter(Protocol):
         nothing returns none, so a plain engine exposes no billing routes at all."""
 
 
+def _carries_a_key(request):
+    """True when the request sends `X-API-Key: dfk_...` or `Authorization: Bearer dfk_...`. Only the prefix is looked at: the key itself
+    is never kept, logged or echoed."""
+    if request.headers.get("x-api-key", "").strip().startswith(KEY_PREFIX):
+        return True
+    scheme, _, token = request.headers.get("authorization", "").strip().partition(" ")
+    return scheme.lower() == "bearer" and token.strip().startswith(KEY_PREFIX)
+
+
 class NullMeter:
-    """No keys, no credits: every caller is anonymous and nothing is charged."""
+    """No keys, no credits: every caller is anonymous and nothing is charged. A request that carries a key is answered 400 wrong_host,
+    so a script written for a keyed service and pointed here fails loudly instead of silently getting the anonymous limits."""
 
     def presented(self, request):
-        return None
+        return KEY_PREFIX if _carries_a_key(request) else None  # a marker, never the key: nothing downstream can store or echo it
 
     async def anonymous(self, request, kind):
         from . import limits  # limits asks the meter, so it cannot be imported at the top of this module
@@ -76,7 +91,14 @@ class NullMeter:
         await limits.admit_anonymous(request, kind)
 
     async def admit(self, request, plaintext, spend_ip):
-        raise RuntimeError("NullMeter.presented() never returns a key, so there is nothing to admit")
+        from . import config
+
+        link = config.larger_datasets_url()
+        raise ApiError(
+            400, "wrong_host",
+            "This server does not take API keys: it checks plots anonymously, with small limits. Remove the key header to use it that way"
+            + (f", or send your key to the hosted service for larger datasets: {link}" if link else "") + ".",
+        )
 
     def current(self, request):
         return None
@@ -110,10 +132,8 @@ class NullMeter:
 
 
 def default_meter():
-    """The meter an app gets when none is passed. Still the in-tree key store while billing lives in this repo."""
-    from .keys_meter import KeysMeter
-
-    return KeysMeter()
+    """The meter an app gets when none is passed: the plain, anonymous engine."""
+    return NullMeter()
 
 
 def meter_for(request):

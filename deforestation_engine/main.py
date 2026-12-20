@@ -20,7 +20,7 @@ from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import __version__, apidocs, batch, billing, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
+from . import __version__, apidocs, batch, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block, register_error_codes
 from .metering import default_meter, meter_for
 from .publicmode import BodyLimit, DynamicCORS, ErrorGuard, PublicModeHeader, SecurityHeaders
@@ -251,7 +251,7 @@ def imagery_for_plot(req: ImageryRequest):
     description=discovery.IMAGERY_DATES_DESCRIPTION, responses=discovery.IMAGERY_DATES_RESPONSES,
 )
 async def imagery_dates(req: ImageryDatesRequest):
-    """One public NASA CMR metadata search, no image read. Shares the /v1/imagery rate-limit bucket for anonymous calls (a presented key is authenticated: 401 or 402, a valid key uses its own bucket; no credit is charged, it is a lookup) and runs in its own two light slots, so it never queues behind a check or takes the layer list's slots."""
+    """One public NASA CMR metadata search, no image read. Shares the /v1/imagery rate-limit bucket for anonymous calls (a lookup, not a check) and runs in its own two light slots, so it never queues behind a check or takes the layer list's slots."""
     if req.date < cloudcover.FIRST_DATE:
         raise ApiError(422, "invalid_input", f"date must be {cloudcover.FIRST_DATE.isoformat()} or later: NASA HLS imagery does not exist before then")
     geom = parse_geometry(req.geometry)
@@ -514,8 +514,13 @@ async def run_check(req: CheckRequest):
 )
 async def check(req: CheckRequest, request: Request, response: Response):
     rec = meter_for(request).current(request)
+    spent = limits.spend_daily_plots(request, 1)  # an anonymous caller's daily allowance; a metered one is skipped inside
     if rec is None:
-        return await run_check(req)  # anonymous: exactly as before
+        try:
+            return await run_check(req)  # anonymous: exactly as before
+        except ApiError as e:
+            limits.refund_daily_plots(spent, error=e)  # only work that never started (bad input, no free slot) gives the plot back
+            raise
     await meter_for(request).charge(rec, 1, request)
     try:
         out = await run_check(req)
@@ -637,25 +642,47 @@ def admit_batch(req: BatchRequest, request: Request):
     paid = limits.charge_batch(request, estimate) if estimate else 1
     plots = parse_batch(req, cap)
     limits.charge_batch(request, len(plots), paid=paid)
+    request.state.daily_spent = limits.spend_daily_plots(request, sum(1 for p in plots if not p.get("parse_error")))  # after the per-minute cost
     return plots
 
 
-async def run_batch(req: BatchRequest, plots=None):
+async def run_admitted_batch(req: BatchRequest, plots, request: Request):
+    """run_batch for plots admit_batch let in. The daily allowance gives back only plots whose analysis never started: all of them when
+    the batch is refused as a whole for bad input or a busy server, and the rows that were refused before they began (bad geometry,
+    no free slot, the batch deadline passing before the row started). A row whose analysis started and then failed stays spent."""
+    spent = getattr(request.state, "daily_spent", None)
+    unstarted = set()
+    try:
+        out = await run_batch(req, plots, not_started=unstarted)
+    except ApiError as e:
+        limits.refund_daily_plots(spent, error=e)
+        raise
+    limits.refund_daily_plots(spent, sum(1 for p in plots if not p.get("parse_error") and p["index"] in unstarted))
+    return out
+
+
+async def run_batch(req: BatchRequest, plots=None, not_started=None):
     """Check every plot with the single-check pipeline. A plot that fails is reported on its own row and never sinks the rest.
 
     Plots run BATCH_CONCURRENCY at a time. The server-wide slots in limits.run_guarded still apply, so a busy server answers a plot
     with server_busy; that is retried a couple of times before it is reported. Plots not started before batch_timeout_s are
-    reported as timeout, not silently dropped.
+    reported as timeout, not silently dropped. `not_started`, when given, is a set that receives the index of every row refused before its
+    analysis began (the public JSON carries no such marker).
     """
     _check_options(req)
     plots = parse_batch(req) if plots is None else plots
     gate, deadline = asyncio.Semaphore(BATCH_CONCURRENCY), time.monotonic() + batch_timeout_s(len(plots))
+
+    def _mark(plot):
+        if not_started is not None:
+            not_started.add(plot["index"])
 
     async def one(plot):
         if plot.get("parse_error"):
             return _failed(plot, "invalid_geometry", plot["parse_error"])
         async with gate:
             if time.monotonic() > deadline:
+                _mark(plot)
                 return _failed(plot, "timeout", "not started before the batch time limit; send fewer plots or set recent_activity to false")
             for attempt in range(3):
                 try:
@@ -667,6 +694,8 @@ async def run_batch(req: BatchRequest, plots=None):
                     if e.code in ("server_busy", "too_many_concurrent") and attempt < 2:
                         await asyncio.sleep(BATCH_RETRY_S * (attempt + 1))
                         continue
+                    if e.code in limits.DAILY_REFUNDABLE_CODES:
+                        _mark(plot)
                     b = error_block(e)
                     return _failed(plot, b["code"], b["message"], b["hint"])
                 except Exception as e:  # noqa: BLE001 - one plot must not take the batch down
@@ -695,10 +724,10 @@ async def check_batch(req: BatchRequest, request: Request, response: Response):
     plots = admit_batch(req, request)
     rec = meter_for(request).current(request)
     if rec is None:
-        return await run_batch(req, plots)  # anonymous: exactly as before
+        return await run_admitted_batch(req, plots, request)  # anonymous: exactly as before
     taken = await _bill_batch(rec, plots, request)
     try:
-        out = await run_batch(req, plots)
+        out = await run_admitted_batch(req, plots, request)
     except Exception:
         await meter_for(request).refund(rec, taken, request)
         raise
@@ -750,11 +779,13 @@ async def _report_document(req: ReportRequest, request: Request):
         computed_at = report._now()
         if req.geometry is not None:
             _check_options(req)
+            spent = limits.spend_daily_plots(request, 1)
             if rec is not None:
                 await meter_for(request).charge(rec, 1, request)
             try:
                 res = await run_check(_plot_request(req, req.geometry))
-            except Exception:
+            except Exception as e:
+                limits.refund_daily_plots(spent, error=e)
                 if rec is not None:
                     await meter_for(request).refund(rec, 1, request)
                 raise
@@ -766,7 +797,7 @@ async def _report_document(req: ReportRequest, request: Request):
             plots = admit_batch(req, request)
             taken = await _bill_batch(rec, plots, request) if rec is not None else 0
             try:
-                out = await run_batch(req, plots)
+                out = await run_admitted_batch(req, plots, request)
             except Exception:
                 if rec is not None:
                     await meter_for(request).refund(rec, taken, request)
@@ -911,8 +942,8 @@ class _WebFiles(StaticFiles):
 
 def _with_page_csp(response, web_dir):
     """Give every static HTML page a Content-Security-Policy, decided from the file that was RESOLVED (not the request string, which
-    can spell the same file many ways). The drawing page gets its own policy; any other HTML file (the buy page, which holds a claim
-    token and a new key in memory, and anything added later) gets the strict docs policy. A response that sets its own CSP keeps it."""
+    can spell the same file many ways). The drawing page gets its own policy; any other HTML file (a page a service adds,
+    and anything added later) gets the strict docs policy. A response that sets its own CSP keeps it."""
     path = getattr(response, "path", None)
     if path is None or "content-security-policy" in response.headers:
         return response
@@ -927,7 +958,7 @@ def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     """Build the app: handlers and middleware, the engine routes, the routes of `routers`, and the static files LAST so that nothing
     registered before them can be shadowed by the mount at /. Routes added to the returned app afterwards are unreachable (the mount at /
     answers first), so extra routes go in `routers=`, the supported way. `meter` is who identifies, charges and records callers (see metering.py;
-    the in-tree key store when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, a folder that does not exist, or one with no index.html, mounts no page)."""
+    the plain anonymous NullMeter when None) and belongs to this app alone (app.state.meter). `web_dir` is the folder served at / (default_web_dir() when not passed; None, a folder that does not exist, or one with no index.html, mounts no page)."""
     web_dir = default_web_dir() if web_dir is _DEFAULT else web_dir
     meter = default_meter() if meter is None else meter
     register_error_codes(meter.error_codes())
@@ -956,12 +987,10 @@ def create_app(meter=None, routers=(), web_dir=_DEFAULT):
     app.add_exception_handler(RequestValidationError, _validation_error)
 
     app.include_router(router)
-    mounted = (*meter.routers(), *routers)  # the meter's own routes (billing, for the in-tree key store), then the caller's
-    for extra in mounted:
+    for extra in (*meter.routers(), *routers):  # the meter's own routes first, then the caller's
         app.include_router(extra)
-    # A billing body holds an email, a claim token or a key, so wherever the billing router is mounted its 422s never echo the input.
     app.state.meter = meter
-    app.state.redact_422 = tuple(meter.redact_422_prefixes()) + (("/v1/billing/",) if billing.router in mounted else ())
+    app.state.redact_422 = tuple(meter.redact_422_prefixes())  # bodies of these paths hold emails, keys or tokens and are never echoed in a 422
 
     if web_dir and os.path.isfile(os.path.join(web_dir, "index.html")):  # a folder without the page mounts nothing: / answers 404, never a 500
         home_page = _home_page_for(web_dir)
@@ -977,7 +1006,7 @@ _default_app_lock = threading.Lock()
 
 def __getattr__(name):
     """`app` is built on first access, so importing this module has no side effect: `uvicorn deforestation_engine.main:app` and
-    `from deforestation_engine.main import app` get the default app (the in-tree key store), built once."""
+    `from deforestation_engine.main import app` get the default app (the anonymous NullMeter), built once."""
     global _default_app
     if name != "app":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

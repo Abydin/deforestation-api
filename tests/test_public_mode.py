@@ -239,9 +239,10 @@ def test_local_mode_still_accepts_the_wide_polygon(monkeypatch):
 
 
 def test_public_batch_cap(public):
+    assert config.PUBLIC_MAX_BATCH_PLOTS == 3
     rows = "\n".join(f"p{i},6.0,7.0" for i in range(config.PUBLIC_MAX_BATCH_PLOTS + 1))
     r = client.post("/v1/check-batch", json={"csv": rows})
-    assert r.status_code == 422 and r.json()["error"]["code"] == "too_many_plots" and "limit is 10" in r.json()["detail"]
+    assert r.status_code == 422 and r.json()["error"]["code"] == "too_many_plots" and f"limit is {config.PUBLIC_MAX_BATCH_PLOTS}" in r.json()["detail"]
 
 
 def test_request_body_cap_by_content_length_and_by_stream(public):

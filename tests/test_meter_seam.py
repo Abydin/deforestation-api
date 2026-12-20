@@ -5,7 +5,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
-from deforestation_engine import billing, hansen, main, metering
+from deforestation_engine import hansen, main, metering
 from deforestation_engine.errors import ERROR_CODES, INTERNAL_MESSAGE
 from deforestation_engine.main import create_app
 from deforestation_engine.metering import NullMeter
@@ -41,14 +41,15 @@ def api(meter=None, **kw):
 def test_importing_main_installs_nothing_and_app_is_built_once():
     assert not hasattr(metering, "_installed")
     assert main.app is main.app
-    assert type(main.app.state.meter).__name__ == "KeysMeter"
+    assert type(main.app.state.meter).__name__ == "NullMeter"  # the default meter is the plain anonymous one
 
 
-def test_null_meter_treats_a_key_header_as_anonymous():
-    # an invalid body: 422 means the dependency let the request through as anonymous, where the key store would answer 401
-    r = api(NullMeter()).post("/v1/check", json={}, headers=KEY)
-    assert r.status_code == 422
-    assert api().post("/v1/check", json={}, headers=KEY).status_code == 401  # the default KeysMeter does authenticate it
+def test_null_meter_is_the_default_and_refuses_a_key_with_wrong_host():
+    for c in (api(NullMeter()), api()):
+        r = c.post("/v1/check", json={}, headers=KEY)  # the key is refused before the (invalid) body would be a 422 of the route
+        assert r.status_code == 422 or r.status_code == 400
+    r = api().post("/v1/check", json={"geometry": SQUARE}, headers=KEY)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "wrong_host"
 
 
 def test_null_meter_sends_no_credits_header_and_does_not_charge():
@@ -104,23 +105,12 @@ def test_an_extra_router_is_not_shadowed_by_the_static_mount():
     assert c.post("/ping").status_code == 405  # and the wrong method still names the route, not a 404
 
 
-def test_billing_is_not_mounted_under_null_meter_and_nothing_is_echoed(monkeypatch):
-    monkeypatch.setenv("BILLING_ENABLED", "true")
+def test_no_billing_routes_exist_in_the_free_engine():
     c = api(NullMeter())
     r = c.post("/v1/billing/checkout", json={"email": {"leak": "SENTINEL"}, "pack": "x"})
     assert r.status_code in (404, 405)
     assert "SENTINEL" not in r.text
-    assert "/v1/billing/checkout" not in {getattr(x, "path", None) for x in c.app.routes}
-
-
-def test_billing_422_is_redacted_whenever_the_billing_router_is_mounted(monkeypatch):
-    monkeypatch.setenv("BILLING_ENABLED", "true")
-    for c in (api(), api(NullMeter(), routers=[billing.router])):  # the meter brought it, or the caller did
-        r = c.post("/v1/billing/checkout", json={"email": {"leak": "SENTINEL"}, "pack": "x"})
-        assert r.status_code == 422
-        assert "SENTINEL" not in r.text
-    r = api().post("/v1/check", json={"geometry": "SENTINEL"})  # other routes keep their 422 detail
-    assert r.status_code == 422 and "SENTINEL" in r.text
+    assert not any("/billing" in getattr(x, "path", "") for x in c.app.routes)
 
 
 class SecretMeter(NullMeter):
@@ -157,15 +147,11 @@ def test_422_redaction_follows_the_matched_route_for_a_prefixed_router():
     assert "SENTINEL" in _leak(api(SecretMeter(), routers=[_secret_router("/open")]), "/open/claim")  # other prefixes keep their detail
 
 
-def test_422_redaction_survives_a_sub_app_mount(monkeypatch):
-    monkeypatch.setenv("BILLING_ENABLED", "true")
+def test_422_redaction_survives_a_sub_app_mount():
     host = FastAPI()
     host.mount("/engine", create_app(SecretMeter(), routers=[_secret_router("/secret")]))
-    host.mount("/keyed", create_app())
     c = TestClient(host, raise_server_exceptions=False)
     assert "SENTINEL" not in _leak(c, "/engine/secret/claim")  # the URL says /engine/secret/..., the route says /secret/...
-    r = c.post("/keyed/v1/billing/checkout", json={"email": {"leak": "SENTINEL"}, "pack": "x"})
-    assert r.status_code == 422 and "SENTINEL" not in r.text
 
 
 def test_a_meter_cannot_override_a_built_in_error_code():
@@ -208,19 +194,18 @@ def test_null_meter_leaves_the_error_table_alone():
     before = dict(ERROR_CODES)
     create_app(NullMeter())
     assert ERROR_CODES == before
-    assert {"invalid_api_key", "credits_exhausted", "billing_not_configured"} <= set(ERROR_CODES)  # public codes stay documented
+    assert {"invalid_api_key", "wrong_host", "daily_limit"} <= set(ERROR_CODES)  # public codes stay documented
+    assert not {"credits_exhausted", "billing_not_configured", "payment_failed"} & set(ERROR_CODES)  # a service that sells access registers its own
     assert api(NullMeter()).get("/nope").json()["error"]["hint"] == ERROR_CODES["not_found"]
 
 
 def test_two_apps_with_different_meters_stay_independent():
-    plain, keyed = api(NullMeter()), api()
-    assert plain.post("/v1/check", json={}, headers=KEY).status_code == 422
-    assert keyed.post("/v1/check", json={}, headers=KEY).status_code == 401
+    plain = api(NullMeter())
+    assert plain.post("/v1/check", json={"geometry": SQUARE}, headers=KEY).status_code == 400
     broken = api(LaxMeter())
     assert broken.post("/v1/check", json={}, headers=KEY).status_code == 500
-    assert plain.post("/v1/check", json={}, headers=KEY).status_code == 422  # building and using the others changed nothing
-    assert keyed.post("/v1/check", json={}, headers=KEY).status_code == 401
-    assert type(main.app.state.meter).__name__ == "KeysMeter"
+    assert plain.post("/v1/check", json={"geometry": SQUARE}, headers=KEY).status_code == 400  # building and using the other changed nothing
+    assert type(main.app.state.meter).__name__ == "NullMeter"
 
 
 def _pretend_checkout(monkeypatch, is_checkout):

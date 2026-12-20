@@ -59,6 +59,9 @@ function applyWebConfig(cfg) {
   } else {
     plainBackground('No street basemap is configured on this server, so the map shows a plain background; your polygon and the overlays are still drawn.');
   }
+  /* LARGER_DATASETS_URL comes from the server (checked there: http or https only); the link stays hidden when it is unset. */
+  if (typeof cfg.larger_datasets_url === 'string' && /^https?:\/\//.test(cfg.larger_datasets_url)) { const lk = $('largerlink'); lk.href = cfg.larger_datasets_url; lk.hidden = false; }
+  if (cfg.public_mode && cfg.max_batch_plots) $('batchcap').textContent = String(cfg.max_batch_plots);
   if (cfg.docs === false) { $('docsitem').hidden = true; document.querySelectorAll('[data-docs-only]').forEach((n) => { n.hidden = true; }); } /* the interactive docs load a CDN script, so public mode does not serve them */
   if (!cfg.layers.gfw) { $('alertdaysrow').hidden = true; } /* no GFW alert or loss tiles on this server */
   if (!cfg.layers.recent_activity) { $('norecentrow').hidden = true; $('norecent').checked = true; $('gfwnote').hidden = false; } /* skip, so the request asks for no recent block */

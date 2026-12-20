@@ -34,9 +34,8 @@ ERROR_EXAMPLES = {
     "payload_too_large": (413, "request body is larger than {body} bytes; send fewer or smaller plots", "The request body is bigger than this server accepts (public mode only)."),
     "rate_limited": (429, "rate limit exceeded, slow down", "You sent more requests in a minute than this server allows (a batch counts one request per plot)."),
     "invalid_api_key": (401, "the API key is missing, unknown or revoked", "You sent an X-API-Key or Authorization: Bearer header that is not a live key. Fix it, or drop the header to use the free anonymous limits."),
-    "credits_exhausted": (402, "this API key has no credits left", "The key has fewer credits than the request needs. The body also carries credits_remaining and buy_url (null when this server sells no credits)."),
-    "billing_not_configured": (503, "billing is not configured on this server", "This server does not sell credits (or is not set up to yet). Only the billing endpoints answer this."),
-    "payment_failed": (502, "the payment provider could not be reached, try again", "Starting or confirming a payment with the payment provider failed. Nothing was added to your credits."),
+    "wrong_host": (400, "This server does not take API keys: it checks plots anonymously, with small limits. Remove the key header to use it that way.", "You sent an X-API-Key or Authorization: Bearer header that starts with dfk_ to a server that does not take keys. Remove the header, or send the key to the service that issued it."),
+    "daily_limit": (429, "daily limit reached: this public server checks up to {daily} plots a day per client.", "This client has checked its plots for the day. The limit resets at 00:00 UTC and Retry-After says how many seconds that is. Run your own copy to remove it."),
     "server_busy": (503, "server is busy, retry shortly", "Every analysis slot is taken right now. Nothing is wrong with your request."),
     "disabled_in_public_mode": (403, "{shared_reason}", "This feature is switched off on this public server. Your request was fine."),
     "too_many_concurrent": (429, "too many of your checks are running at once (at most {inflight} per client); wait for one to finish and retry", "You started more checks at the same time than one client may run."),
@@ -249,7 +248,7 @@ def _py(obj):
 
 def _live_values():
     return {
-        "side": f"{config.max_side_deg():g}", "latest": hansen.LATEST_YEAR, "plots": config.max_batch_plots(), "plots_over": config.max_batch_plots() + 1,
+        "side": f"{config.max_side_deg():g}", "latest": hansen.LATEST_YEAR, "plots": config.max_batch_plots(), "plots_over": config.max_batch_plots() + 1, "daily": config.anon_daily_plots_per_ip(),
         "body": config.max_body_bytes(), "rate": config.rate_limit_per_min(), "inflight": limits.inflight_cap(),
         "shared_reason": config.SHARED_KEYS_DISABLED_REASON,
     }
@@ -258,6 +257,7 @@ def _live_values():
 def _this_server():
     pub = config.public_mode()
     side, plots, rate = config.max_side_deg(), config.max_batch_plots(), config.rate_limit_per_min()
+    daily = config.anon_daily_plots_per_ip()
     body_cap = config.max_body_bytes()
     onoff = lambda on: "on" if on else "off"  # noqa: E731
     cors = config.cors_origins()
@@ -267,6 +267,8 @@ def _this_server():
         f"<li><strong>{rate} requests per minute</strong> per client. A batch of n plots costs one request per plot.</li>",
         f"<li>Plot bounding box at most <strong>{side:g} degrees</strong> wide and tall (1 degree is about 110 km).</li>",
         f"<li>At most <strong>{plots} plots</strong> in one batch or report.</li>",
+        (f"<li>At most <strong>{daily} plots a day</strong> per client, counted across checks, batches and reports (a batch of n counts n). "
+         "The count resets at 00:00 UTC; past it the answer is 429 <code>daily_limit</code> with <code>Retry-After</code>.</li>") if daily else "",
         f"<li>Request body: {'at most ' + str(body_cap) + ' bytes' if body_cap else 'no size cap'}.</li>",
         f"<li>{limits.MAX_CONCURRENT} analyses run at once on the whole server, at most {limits.inflight_cap()} per client. A check times out after {int(limits.REQUEST_TIMEOUT_S)} seconds.</li>",
         f"<li>Latest tree cover loss year: <strong>{hansen.LATEST_YEAR}</strong> (loss years 2001 to {hansen.LATEST_YEAR}).</li>",
@@ -301,6 +303,7 @@ def _limits_compare():
         ["Imagery requests per minute per client (POST /v1/imagery and /v1/imagery-dates, its own bucket)", str(config.PUBLIC_IMAGERY_RATE_LIMIT_PER_MIN), str(config.LOCAL_IMAGERY_RATE_LIMIT_PER_MIN), "IMAGERY_RATE_LIMIT_PER_MIN"],
         ["Plot bounding box, degrees per side", f"{config.PUBLIC_MAX_SIDE_DEG:g}", f"{config.LOCAL_MAX_SIDE_DEG:g}", "MAX_SIDE_DEG"],
         ["Plots per batch or report", str(config.PUBLIC_MAX_BATCH_PLOTS), str(config.LOCAL_MAX_BATCH_PLOTS), "MAX_BATCH_PLOTS"],
+        ["Plots per day per client (checks, batches and reports; resets at 00:00 UTC)", str(config.PUBLIC_ANON_DAILY_PLOTS_PER_IP), "no cap", "ANON_DAILY_PLOTS_PER_IP"],
         ["Request body size", f"{config.PUBLIC_MAX_BODY_BYTES} bytes", "no cap", "MAX_BODY_BYTES"],
         ["Analyses at once (whole server)", str(limits.MAX_CONCURRENT), str(limits.MAX_CONCURRENT), "MAX_CONCURRENT"],
         ["Seconds before one check times out", f"{int(limits.REQUEST_TIMEOUT_S)}", f"{int(limits.REQUEST_TIMEOUT_S)}", "REQUEST_TIMEOUT_S"],
@@ -352,7 +355,8 @@ def faq_items():
          "the FAO forest definition and is not legal proof. Use it to find plots that need a closer look."),
         ("What are the rate limits?",
          f"On this server: {config.rate_limit_per_min()} requests per minute per client, plots up to {config.max_side_deg():g} degree wide and tall, and up to "
-         f"{config.max_batch_plots()} plots per batch. A batch counts one request per plot. Run your own copy to change the limits."),
+         f"{config.max_batch_plots()} plots per batch" + (f" and {config.anon_daily_plots_per_ip()} plots a day" if config.anon_daily_plots_per_ip() else "")
+         + ". A batch counts one request per plot. Run your own copy to change the limits."),
         ("How accurate are the results?",
          "Accuracy varies by biome. Hansen is weaker in dry savanna, tree crops and agroforestry, and results change with the min_canopy threshold. "
          "The datasets_disagree flag tells you when Hansen and ESA WorldCover differ a lot for a plot, so you can look at it before trusting the numbers. "
@@ -650,34 +654,11 @@ def render(base_url, models):
 
     headers = _section("headers", 2, "Response headers worth knowing", _table("Headers this server sends", ["Header", "When", "What to do"], [
         ["<code>Retry-After</code>", "429 (rate_limited, too_many_concurrent), 502 (upstream_unavailable on a check), 503 (server_busy) and 504 (timeout)", "Wait that many seconds, then retry the same request."],
-        ["<code>X-Credits-Remaining</code>", "Successful POST /v1/check, /v1/check-batch and /v1/report made with an API key", "Your balance after this call, failed plots already refunded."],
         ["<code>Allow</code>", "405, for example GET on a POST endpoint", "Use one of the listed methods."],
         ["<code>X-Public-Mode: 1</code>", "Every response, error responses included, when the server runs in public mode", "Expect stricter limits and some layers off (see Limits)."],
         ["<code>Content-Disposition</code>", "POST /v1/report with format json", "The body is a file download named tree-cover-loss-report.json."],
         ["<code>Cache-Control: no-store</code>", "POST /v1/report", "Do not cache a report in a shared cache."],
     ]) + "<p>The server does not send per-request rate-limit counters. Count your own requests, or read <code>Retry-After</code> when you are told to wait.</p>")
-
-    credits = _section("api-keys", 2, "API keys and credits", (
-        "<p>Anonymous use needs no key and keeps the per-IP limits above. A server operator may also issue API keys that carry prepaid credits. "
-        "Send the key in the <code>X-API-Key</code> header, or as <code>Authorization: Bearer &lt;key&gt;</code>. Keys start with <code>dfk_</code>. "
-        "A request with a valid key is not counted against the per-IP limit; it has its own per-key limit, and a batch or report may hold more plots "
-        "(the operator sets both; unless changed they are 120 requests per minute per key and 50 plots per batch).</p>"
-        "<ul><li><strong>Cost.</strong> One credit per plot that comes back <code>ok</code>. <code>POST /v1/check</code> costs 1. <code>POST /v1/check-batch</code> and "
-        "<code>POST /v1/report</code> cost 1 per plot. A plot that fails (for any reason, including a server fault or a bad shape) is refunded, so you are charged only for plots that returned a result. "
-        "A report served from the short report cache is charged the same, because you still receive a report of those plots. Other endpoints do not charge credits, but a key with no credits is refused with 402 on every endpoint that has a rate limit.</li>"
-        "<li><strong>401</strong> <code>invalid_api_key</code>: the key is unknown or revoked.</li>"
-        "<li><strong>402</strong> <code>credits_exhausted</code>: not enough credits. The body carries <code>credits_remaining</code> and <code>buy_url</code> "
-        "(<code>buy_url</code> is null when this server sells no credits). A batch is all or nothing: it is refused whole if the balance is below the plots it holds.</li>"
-        "<li><strong><code>X-Credits-Remaining</code></strong> is sent on successful keyed calls to the three endpoints above.</li></ul>"
-        "<p>Buying credits works only on servers whose operator has switched billing on; whether this one has is shown by <code>buy_url</code> in a 402 and by "
-        "<code>GET /v1/billing/packs</code> (404 when billing is off). The key is shown once after payment; the server keeps only a hash of it.</p>"
-        "<p>People can buy without code on the <a href=\"/buy.html\">Buy credits page</a>, which does the checkout and claim steps below in the browser (only when this server sells credits).</p>"
-        "<p>Claiming the key: <code>POST /v1/billing/checkout</code> returns a one-time <code>claim_token</code> next to the payment <code>reference</code>. Keep the token on the buyer's side "
-        "(for example in <code>sessionStorage</code>) before sending them to Paystack, because the callback URL carries only the reference. After paying, the callback page sends "
-        "<code>POST /v1/billing/claim</code> with <code>{\"reference\", \"claim_token\"}</code> and receives the key once (<code>202</code> until the payment is confirmed, <code>410</code> after it was claimed). "
-        "The reference alone cannot claim a key. A wrong token answers <code>404</code>, the same as an unknown reference, and does not use up the claim. "
-        "If the token is lost the key cannot be claimed; ask the operator.</p>"
-    ))
 
     agents = _section("agents", 2, "For AI agents and MCP", (
         "<p><a href=\"/llms.txt\">/llms.txt</a> is a plain-text brief of this API in the llms.txt layout, written so an agent states results honestly. "
@@ -699,7 +680,7 @@ def render(base_url, models):
         ("reference", "Endpoint reference"), ("ref-v1-check", "POST /v1/check"), ("response-check", "Check response"), ("ref-v1-check-batch", "POST /v1/check-batch"),
         ("ref-v1-imagery", "POST /v1/imagery"), ("ref-v1-imagery-dates", "POST /v1/imagery-dates"), ("ref-v1-report", "POST /v1/report"), ("ref-v1-fires", "POST /v1/fires"), ("ref-v1-dist-alerts", "POST /v1/dist-alerts"), ("ref-health", "GET /health"),
         ("choosing", "Choosing options"), ("options-explained", "Every option"), ("result-fields", "Every result field"), ("reading-results", "Reading results"), ("this-server", "Limits (live)"), ("errors", "Errors"),
-        ("headers", "Headers"), ("api-keys", "API keys and credits"), ("agents", "AI agents and MCP"), ("faq", "FAQ"), ("links", "Licence and source"),
+        ("headers", "Headers"), ("agents", "AI agents and MCP"), ("faq", "FAQ"), ("links", "Licence and source"),
     ]
     toc = "".join(f'<li><a href="#{i}">{e(t)}</a></li>' for i, t in toc_items)
 
@@ -712,7 +693,7 @@ def render(base_url, models):
         '<header class="top"><a class="brand" href="/">Global deforestation check</a><span class="spacer"></span><a href="/">Map and form</a><a href="/openapi.json">OpenAPI</a>'
         f'<a href="{REPO}">GitHub</a></header>\n'
         f'<div class="page"><nav class="toc" aria-label="On this page"><p class="toc-title">On this page</p><ol>{toc}</ol></nav>\n'
-        f'<main id="main">{summary}{what}{quick}{try_it}{reference}{choosing}{options_explained}{result_fields}{reading}{limits_sec}{_error_section()}{headers}{credits}{agents}{_faq_section()}{links}'
+        f'<main id="main">{summary}{what}{quick}{try_it}{reference}{choosing}{options_explained}{result_fields}{reading}{limits_sec}{_error_section()}{headers}{agents}{_faq_section()}{links}'
         '<footer><p>Tree cover loss from satellite data, not a legal finding of deforestation, and not enough on its own for EUDR or other due diligence.</p></footer></main></div>\n'
         '</body>\n</html>\n'
     )

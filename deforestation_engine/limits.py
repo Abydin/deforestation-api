@@ -13,14 +13,15 @@ import asyncio
 import contextvars
 import ipaddress
 import logging
+import math
 import os
 import threading
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 
 from fastapi import Request
 
-from . import config, keys
+from . import config
 from .errors import INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError
 from .metering import meter_for
 
@@ -29,7 +30,8 @@ MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "30"))  # recent_activity (fires, alerts) is an extra and runs alongside Hansen, so it gets a short deadline and fails soft
 DEFAULT_MAX_INFLIGHT_PER_IP = 2
-DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT = 4  # key lookups one address may have in flight before its further lookups use the small suspect lane
+DEFAULT_KEY_RATE_LIMIT_PER_MIN = 120
+DAILY_TRACKED_CLIENTS = 10000  # most clients the daily plot counter tracks at once; the oldest is dropped past this
 WINDOW_S = 60.0
 BUSY_PUBLIC_NOTE = ". A check takes about 5 to 20 seconds and this public server runs only a few at once; please retry in a few seconds."
 
@@ -84,9 +86,13 @@ class RateLimiter:
 
 
 limiter = RateLimiter()
-key_limiter = RateLimiter(default=keys.rate_limit_per_min)  # one bucket per API key (see keys.py); a keyed request never spends the per-IP bucket
-bad_key_limiter = RateLimiter(default=keys.bad_key_limit_per_min)  # confirmed failed key lookups per client address; past the limit its lookups use the small suspect lane (see rate_limit)
-bad_key_hard_limiter = RateLimiter(default=lambda: keys.HARD_FAIL_FACTOR * keys.bad_key_limit_per_min())  # the same failures, counted up to a far higher limit: past it a repeated known-bad key is refused outright
+def key_rate_limit_per_min():
+    return _env_int("KEY_RATE_LIMIT_PER_MIN", DEFAULT_KEY_RATE_LIMIT_PER_MIN)
+
+
+# One bucket per caller that a Meter identifies (see metering.py); a metered request never spends the per-IP bucket. The engine's own
+# NullMeter identifies nobody, so nothing here is used until a service passes a meter that does.
+key_limiter = RateLimiter(default=key_rate_limit_per_min)
 imagery_limiter = RateLimiter(default=config.imagery_rate_limit_per_min)  # separate bucket: a full batch must not lock out Compare imagery
 slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 recent_slots = threading.BoundedSemaphore(MAX_CONCURRENT)  # separate, so a check's NASA lookups never starve its own Hansen read
@@ -151,7 +157,6 @@ def _client_address(request: Request) -> str:
 _caller = contextvars.ContextVar("caller_ip", default=None)
 _inflight = defaultdict(int)  # (ip, id(semaphore)) -> analyses this caller has running
 _inflight_lock = threading.Lock()
-_lookups_in_flight = defaultdict(int)  # ip -> key lookups running or queued right now (touched only on the event loop)
 
 
 def inflight_cap():
@@ -164,6 +169,113 @@ def batch_cost(plots, lim=None):
     """Rate-limit hits a batch or batch report costs: one per plot, like the same number of single checks (a batch is not
     cheaper), but never more than the whole per-minute limit, so a legal batch can always be sent once the window is empty."""
     return max(1, min(plots, (lim or limiter).effective_limit()))
+
+
+class DailyPlotCap:
+    """Plots one client may check per UTC calendar day, counted in memory. A request of `cost` plots is all or nothing.
+
+    Memory is bounded: at most DAILY_TRACKED_CLIENTS clients are tracked, and past that the least recently counted one is dropped
+    (it simply starts a fresh day). Counts reset at 00:00 UTC, and when the process restarts."""
+
+    def __init__(self, limit=None, clock=time.time, max_clients=None):
+        self.limit_override, self.clock, self.max_clients = limit, clock, max_clients
+        self.counts = OrderedDict()  # client -> [day number, plots used that day]
+        self.lock = threading.Lock()
+        self._purged_day = None
+
+    def effective_limit(self):
+        return config.anon_daily_plots_per_ip() if self.limit_override is None else self.limit_override
+
+    def check(self, key, cost=1):
+        """Return 0 if `cost` more plots fit in today's allowance (and count them), else the seconds until 00:00 UTC."""
+        return self.spend(key, cost)[0]
+
+    def spend(self, key, cost=1):
+        """(wait, token). wait is 0 when `cost` plots fit in today's allowance and were counted, else the seconds until 00:00 UTC. token is
+        (key, day, n) for a spend that was counted, None otherwise; refund() takes it back."""
+        limit = self.effective_limit()
+        if limit <= 0:
+            return 0, None
+        now = self.clock()
+        day = int(now // 86400)
+        with self.lock:
+            used = self.counts.get(key)
+            if used is None or used[0] != day:
+                used = [day, 0]
+            if used[1] + cost > limit:
+                if key in self.counts:
+                    self.counts.move_to_end(key)
+                return max(1, math.ceil((day + 1) * 86400 - now)), None  # a refusal never stores a client it has not seen: memory stays bounded
+            used[1] += cost
+            self.counts[key] = used
+            self.counts.move_to_end(key)
+            cap = DAILY_TRACKED_CLIENTS if self.max_clients is None else self.max_clients
+            if len(self.counts) > cap:
+                if self._purged_day != day:  # yesterday's counts are worth nothing: drop them first, once per UTC day
+                    self._purged_day = day
+                    for k in [k for k, v in self.counts.items() if v[0] != day]:
+                        del self.counts[k]
+                while len(self.counts) > cap:
+                    self.counts.popitem(last=False)
+            return 0, (key, day, cost)
+
+    def refund(self, token, n=None):
+        """Give back up to `n` plots (default: all) of the spend `token` describes, and never more than that spend added. It applies only
+        if the client's stored count is still of the token's UTC day: after eviction or a rollover it does nothing. Call it once per token."""
+        if token is None:
+            return
+        key, day, spent = token
+        if int(self.clock() // 86400) != day:
+            return  # the UTC day rolled over since the spend: yesterday's plots cannot free today's allowance
+        give = spent if n is None else max(0, min(n, spent))
+        with self.lock:
+            used = self.counts.get(key)
+            if used is not None and used[0] == day:
+                used[1] = max(0, used[1] - give)
+
+
+daily_plots = DailyPlotCap()
+
+
+def _daily_message():
+    link = config.larger_datasets_url()
+    return (
+        f"daily limit reached: this public server checks up to {config.anon_daily_plots_per_ip()} plots a day per client. "
+        "The limit resets at 00:00 UTC. You can run your own copy with Docker (AGPL-3.0, no limits)"
+        + (f", or use the hosted service for larger datasets: {link}" if link else "")
+        + "."
+    )
+
+
+def spend_daily_plots(request: Request, plots):
+    """Count `plots` plots against the caller's daily allowance, or raise 429 daily_limit. Called after the per-minute limiter has
+    admitted the request. A request a meter has identified (m.current is not None) is a metered caller, not an anonymous one, and
+    never spends it. The client is limits.client_ip, so TRUST_PROXY and CLIENT_IP_HEADER decide who that is, exactly as for the
+    per-minute limiter; a forged X-Forwarded-For is never believed without TRUST_PROXY=1. Returns the token for refund_daily_plots
+    (None when nothing was counted)."""
+    if plots <= 0 or meter_for(request).current(request) is not None:
+        return None
+    wait, token = daily_plots.spend(client_ip(request), plots)
+    if wait:
+        raise ApiError(429, "daily_limit", _daily_message(), headers={"Retry-After": str(wait)})
+    return token
+
+
+# Codes of errors raised before any analysis started: bad input (422) and a server with no free slot. Only these give daily plots back.
+# A 504 timeout, a 502 upstream failure or an unexpected 500 may have left a worker running, so those plots stay spent.
+DAILY_REFUNDABLE_CODES = frozenset({
+    "invalid_input", "invalid_geometry", "area_too_large", "out_of_coverage", "invalid_years", "invalid_baseline", "too_many_plots",
+    "server_busy", "too_many_concurrent",
+})
+
+
+def refund_daily_plots(token, n=None, error=None):
+    """Give back plots from a spend_daily_plots token for work that never started. With `error`, only when its code is in
+    DAILY_REFUNDABLE_CODES. The per-minute limiter is not touched: its hit is never given back, so refused requests sent in a loop
+    are still stopped there."""
+    if error is not None and getattr(error, "code", None) not in DAILY_REFUNDABLE_CODES:
+        return
+    daily_plots.refund(token, n)
 
 
 def _caller_key(m, rec):
@@ -241,56 +353,9 @@ def _spend_imagery_hit(ip):
         raise ApiError(429, "rate_limited", _imagery_rate_message("imagery rate limit exceeded, slow down"), headers={"Retry-After": str(wait)})
 
 
-async def _admit_key(request, plaintext, spend_ip):
-    """Authenticate a presented key and spend its own per-key bucket. Only a key that is NOT valid (unknown, revoked, malformed) spends
-    `spend_ip`, an IP-bucket hit, so guessing keys is throttled like any anonymous request. A valid key never touches the IP bucket,
-    whatever the outcome: that includes a key with no credits (402), which spends its own small per-key bucket instead."""
-    ip = client_ip(request)
-    # A key is NEVER refused because of how many wrong keys its address has sent: a valid customer can share an address (NAT, proxy)
-    # with someone guessing. What an address loses is capacity, not access: its lookups go through the small "suspect" lane
-    # (keys.SUSPECT_THREADS) when it has many confirmed failures OR many lookups in flight right now (the second catches a burst before
-    # the first failure is even counted), so guessed keys cannot occupy the threads everyone else's store calls need. The two limits
-    # below only ever refuse keys already seen to fail, never a key the store has not yet judged.
-    try:
-        if not keys.well_formed(plaintext):
-            raise keys.invalid()  # can never match: no store call, and not counted as a failed lookup (it costs nothing but this hit)
-        if keys.recently_failed(plaintext) and bad_key_hard_limiter.full(ip):
-            # far past the failure limit AND this exact key already failed: answer without a store call. A valid key is never in that list.
-            raise ApiError(429, "rate_limited", "too many failed API key attempts from this address, slow down", headers={"Retry-After": str(bad_key_hard_limiter.retry_after(ip))})
-        suspect = bad_key_limiter.full(ip) or _lookups_in_flight[ip] >= _env_int("KEY_LOOKUPS_BEFORE_SUSPECT", DEFAULT_KEY_LOOKUPS_BEFORE_SUSPECT)
-        _lookups_in_flight[ip] += 1
-        try:
-            rec = await keys.aauthenticate(request, suspect=suspect, ip=ip)  # off the event loop: Postgres blocks for a round trip
-        finally:
-            _lookups_in_flight[ip] -= 1
-            if not _lookups_in_flight[ip]:
-                del _lookups_in_flight[ip]
-    except ApiError as e:
-        if e.status_code == 402:
-            # Only a valid key reaches 402, so these buckets stay bounded by the number of keys. It spends its OWN small bucket, never the
-            # IP's, so an exhausted key sent from many addresses cannot keep the store lane saturated, and a neighbour on its address is unaffected.
-            wait = key_limiter.check("x402:" + keys.hash_key(plaintext))
-            if wait:
-                raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down; it also has no credits left", headers={"Retry-After": str(wait)})
-            raise
-        if e.status_code in (429, 503):
-            raise  # our own refusal (the hard limit), or a "retry" from a busy store: not a failed lookup, and no IP hit
-        # a key that is unknown, revoked or empty still spends an IP hit, so guessing keys is throttled like any other request
-        if e.status_code == 401 and keys.well_formed(plaintext):
-            bad_key_limiter.check(ip)  # a confirmed failed lookup
-            bad_key_hard_limiter.check(ip)
-            keys.remember_failed(plaintext)
-        spend_ip(ip)
-        raise
-    request.state.api_key = rec
-    wait = key_limiter.check(f"key:{rec.id}")
-    if wait:
-        raise ApiError(429, "rate_limited", f"rate limit exceeded for this API key ({key_limiter.effective_limit()} per minute), slow down", headers={"Retry-After": str(wait)})
-
-
 async def anonymous_rate_limit(request: Request):
-    """The per-IP bucket alone, whatever key header the request carries. Used by the anonymous path above and by the billing routes
-    (an exhausted key must still be able to start a top-up)."""
+    """The per-IP bucket alone, whatever key header the request carries. Used by the anonymous path above and by a service's own
+    routes that must stay reachable without a key."""
     ip = client_ip(request)
     _caller.set(ip)
     wait = limiter.check(ip)
@@ -303,14 +368,14 @@ async def admit_anonymous(request: Request, kind):
     the caller, so the per-client in-flight cap applies to /v1/imagery-dates."""
     if kind == "imagery":
         _caller.set(client_ip(request))
-        await imagery_rate_limit(request)
+        _spend_imagery_hit(client_ip(request))
     else:
         await anonymous_rate_limit(request)
 
 
 async def imagery_dates_rate_limit(request: Request):
     """Anonymous: the /v1/imagery per-IP bucket, and the caller is recorded so the per-client in-flight cap applies to /v1/imagery-dates.
-    A presented key is authenticated like on every keyed endpoint (401 unknown or revoked, 402 no credits) and then uses its own per-key
+    A presented key goes to the meter like on every endpoint (the plain engine answers 400 wrong_host) and then uses its own per-key
     bucket; a bad key spends the imagery bucket, never the check bucket. The call costs no credit: it is a lookup, not a check."""
     m = meter_for(request)
     plaintext = m.presented(request)
@@ -321,8 +386,15 @@ async def imagery_dates_rate_limit(request: Request):
 
 
 async def imagery_rate_limit(request: Request):
-    """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs."""
-    _spend_imagery_hit(client_ip(request))
+    """Rate limit for /v1/imagery: its own per-IP bucket, so checks and batches never spend its hits and it never spends theirs. A request
+    that carries a key goes to the meter first, like every other route (the plain engine answers 400 wrong_host before any bucket is
+    spent); a key the meter admits uses its own bucket, and an unknown one spends the imagery bucket, never the check bucket."""
+    m = meter_for(request)
+    plaintext = m.presented(request)
+    if plaintext is None:
+        _spend_imagery_hit(client_ip(request))
+        return
+    await _admit_presented(m, request, plaintext, _spend_imagery_hit)
 
 
 def charge_batch(request: Request, plot_count, paid=1):

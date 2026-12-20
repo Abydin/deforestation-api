@@ -89,7 +89,7 @@
   <p class="coverage"><b>Works from 60&deg;S to 80&deg;N.</b> The forest data stops there, so a plot outside that band is refused, not guessed. <button type="button" class="linkbtn" data-about="where" aria-haspopup="dialog">Why, and which places?</button></p>
   <p class="sub">Draw your plot on the map, or paste a GeoJSON polygon. Pick the years and the canopy threshold.</p>
   <a class="docs-btn" href="/api-docs">API docs</a>
-  <a class="docs-btn" id="buylink" href="/buy.html" hidden>Buy credits</a>
+  <a class="docs-btn" id="largerlink" href="/" target="_blank" rel="noopener" hidden>For larger datasets</a>
   <p class="note"><b>Use it from code:</b> <span id="docsitem"><a href="/docs" target="_blank" rel="noopener">Interactive docs (Swagger)</a> &middot; </span><a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a> &middot; <a href="/llms.txt" target="_blank" rel="noopener">For AI agents (llms.txt)</a></p>
 
   <div class="row">
@@ -131,7 +131,7 @@
 
   <div class="box" id="batchbox">
     <h2>Many plots: upload a file</h2>
-    <p class="note">A GeoJSON file (Polygon, MultiPolygon or Point features) or a CSV with <code>id,lat,lon,radius_m</code> (latitude first, radius optional), up to 50 plots when you run it yourself and 10 on this public server. A point becomes a circle of radius_m metres. Uses the years and options above.</p>
+    <p class="note">A GeoJSON file (Polygon, MultiPolygon or Point features) or a CSV with <code>id,lat,lon,radius_m</code> (latitude first, radius optional), up to 50 plots when you run it yourself and <span id="batchcap">3</span> on this public server. A point becomes a circle of radius_m metres. Uses the years and options above.</p>
     <input id="file" type="file" accept=".csv,.geojson,.json,text/csv,application/json,application/geo+json">
     <div class="row">
       <div><label for="radius">Default radius (m)</label><input id="radius" type="number" min="1" max="25000" value="100"></div>
@@ -291,7 +291,6 @@
 <script src="imagery.js"></script>
 <script src="batch.js"></script>
 <script src="about.js"></script>
-<script src="buylink.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

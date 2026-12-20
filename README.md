@@ -199,7 +199,7 @@ Alerts are not limited to any country: you can send a plot anywhere between 60°
 <details>
 <summary><strong>POST /v1/check-batch: many plots in one call</strong></summary>
 
-Many plots in one call, up to 50 (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON FeatureCollection **or** a CSV of points. The same options as `/v1/check` (`from_year`, `to_year`, `min_canopy`, `baseline`, `recent_activity`, `alert_days` and the rest) apply to every plot.
+Many plots in one call, up to 50 when you run it yourself and 3 on the public server (`MAX_BATCH_PLOTS`). Send **either** a GeoJSON FeatureCollection **or** a CSV of points. The same options as `/v1/check` (`from_year`, `to_year`, `min_canopy`, `baseline`, `recent_activity`, `alert_days` and the rest) apply to every plot.
 
     {"csv": "id,lat,lon,radius_m\nfarm-a,-10.195,-62.795,150\nfarm-b,4.20,9.50,200", "from_year": 2020, "recent_activity": false}
 
@@ -275,7 +275,8 @@ Limits you should know. Imagery is coarse and cloudy, so it shows landscape, not
 | Where | https://deforestation-api.onrender.com (Render free tier) | your machine or container host |
 | Mode | `PUBLIC_MODE=true` | local run: off. Docker image: on by default (`-e PUBLIC_MODE=false` turns it off) |
 | Rate limit | 10 requests per minute per client | 30 per minute (tunable) |
-| Plots per batch | 10 | 50 (tunable) |
+| Plots per batch | 3 | 50 (tunable) |
+| Plots per day per client | 30 (`ANON_DAILY_PLOTS_PER_IP`) | no cap (tunable) |
 | Polygon size | bounding box sides up to 0.25 degree | up to 1 degree (tunable) |
 | Natural Forests and Forest Typology layers | off by default; on at the official public instance by operator opt-in (`PUBLIC_ALLOW_NATURAL_FOREST`, `PUBLIC_ALLOW_FOREST_TYPOLOGY`), licences unresolved or unverified | on |
 | Alerts and fires | off, until licences or keys allow | on (fires need a free FIRMS key, DIST-ALERT an Earthdata login) |
@@ -293,6 +294,12 @@ The public instance leaves on Hansen tree cover loss, ESA WorldCover, the EU JRC
     .venv/bin/uvicorn deforestation_engine.main:app --port 8099
     open http://127.0.0.1:8099/
     .venv/bin/python -m pytest
+
+### Larger datasets
+
+The public server checks up to 3 plots a request and 30 plots a day per client. A hosted service with API keys exists for larger files: it is the link shown in the "For larger datasets" entry of this site's navigation. It runs the same engine and gives the same numbers; only the limits differ.
+
+Self-hosting with Docker has no such limits (AGPL-3.0, see [Run with Docker](#run-with-docker)). Operators who run a public server can set `LARGER_DATASETS_URL` to show their own link.
 
 ### Check thousands of plots in one run
 
@@ -329,7 +336,9 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 | `RATE_LIMIT_PER_MIN` | 10 public, 30 otherwise | Requests per minute per IP; a batch counts as one per plot (capped at this limit) |
 | `IMAGERY_RATE_LIMIT_PER_MIN` | 60 public, 180 otherwise | Requests per minute per IP for `POST /v1/imagery` and `POST /v1/imagery-dates` only. Its own bucket, so a full batch never blocks Compare imagery and imagery never spends check hits |
 | `MAX_SIDE_DEG` | 0.25 public, 1.0 otherwise | Largest polygon bounding box side, in degrees |
-| `MAX_BATCH_PLOTS` | 10 public, 50 otherwise | Plots per batch or report request |
+| `MAX_BATCH_PLOTS` | 3 public, 50 otherwise | Plots per batch or report request |
+| `ANON_DAILY_PLOTS_PER_IP` | 30 public, 0 (off) otherwise | Plots one client may check per UTC day, counted across `/v1/check`, batches and reports (a batch of n counts n), in memory, so it resets when the process restarts. Past it: 429 `daily_limit` with `Retry-After` until 00:00 UTC. `0` switches it off |
+| `LARGER_DATASETS_URL` | unset | An `http(s)` link to a service for larger datasets. When set, the web page shows a "For larger datasets" link to it and the `daily_limit` and `wrong_host` messages name it. Unset: no link is shown |
 | `MAX_BODY_BYTES` | 262144 public, no cap otherwise | Largest request body |
 | `PUBLIC_BASE_URL` | unset | Absolute URL of this server, for example `https://deforestation.example.org`, used for the links in `/llms.txt` and `/.well-known/api-catalog`. Unset: the `Host` header is used only if it looks like a host name, else the links are relative |
 | `TRUST_PROXY` | off | Set to `1` only when your own proxy sits in front, so limits see the real client IP instead of the proxy's. Read the next two rows before turning it on |
@@ -339,16 +348,6 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 | `HANSEN_ATTEMPT_S` | 40 | Seconds for one try at the core Hansen read (retried once) |
 | `LAYER_DEADLINE_S` | 25 | Seconds each comparison layer (WorldCover, JRC, natural forest, typology) may take, all in parallel |
 | `MAX_INFLIGHT_PER_IP` | 2 | Analyses one client may have running at once, never above half of `MAX_CONCURRENT`; more get 429 `too_many_concurrent` with `Retry-After` |
-| `KEYS_DB_PATH` | `data/keys.db` | sqlite file of the API key store (hashes, credits, Paystack references). It must live on a disk that survives restarts |
-| `KEYS_DATABASE_URL` | unset | libpq connection string of a Postgres for the key store; when set it replaces sqlite (secret, set it in the host dashboard, never in a file). See "Postgres key store" below |
-| `KEY_RATE_LIMIT_PER_MIN` | 120 | Requests per minute per API key (its own bucket; a keyed request does not spend the per-IP limit) |
-| `KEY_FAIL_LIMIT_PER_MIN` | 20 | Failed key lookups per minute per client address before its lookups are confined to a small 2-thread lane (valid keys are still served) |
-| `KEYED_MAX_BATCH_PLOTS` | 50 | Plots per batch or report request for a request with a valid key |
-| `BILLING_ENABLED` | false | `true` switches on the Paystack routes under `/v1/billing/` (they answer 404 while it is off) |
-| `PAYSTACK_SECRET_KEY` | unset | Paystack secret key, read from the environment only; also signs and verifies the webhook |
-| `BILLING_PACKS` | unset (no packs) | JSON list of credit packs, `[{"id":"...","credits":N,"amount_ngn":N}]`, amounts in whole naira. No packs ship with the code |
-| `BILLING_CALLBACK_URL` | unset | Where Paystack sends the buyer after paying (the page that POSTs to `/v1/billing/claim`) |
-| `BILLING_BUY_URL` | `PUBLIC_BASE_URL` + `/v1/billing/packs` | The `buy_url` shown in a 402 |
 | `PUBLIC_ALLOW_SHARED_KEYS` | false | Public mode only: allow FIRMS fires and DIST-ALERT, which use this server's own NASA credentials |
 | `PUBLIC_ALLOW_GFW` | false | Public mode only: allow reads of Global Forest Watch tiles (alert checks, loss and alert overlays) |
 | `PUBLIC_ALLOW_NATURAL_FOREST` | false | Public mode only: allow the Natural Forests of the World check (licence unresolved). `NATURAL_FOREST_ENABLED=false` still switches it off |
@@ -404,7 +403,7 @@ Measured on a 2 km plot in northern Nigeria (bbox 9.99,8.00,10.01,8.02, two tile
 *Also changed*
 
 - The web page sends no tile request to `tile.openstreetmap.org`. The basemap comes from `/v1/web-config`. In public mode the default is the free OpenFreeMap vector basemap (`https://tiles.openfreemap.org/styles/positron`, no key, no signup), drawn by MapLibre GL through `@maplibre/maplibre-gl-leaflet`; the credit "OpenFreeMap © OpenMapTiles Data from OpenStreetMap" is shown on the map. If you set `BASEMAP_URL` it wins and is used as a raster tile template, with your `BASEMAP_ATTRIBUTION`; in that case **you must pick a tile provider whose terms allow your traffic**. If WebGL or the OpenFreeMap style cannot load, the map falls back to a plain background and the page stays usable. The NASA GIBS imagery layers are still offered; check NASA's terms for your traffic.
-- Stricter defaults (each can be overridden): 10 requests per minute per client, polygon sides at most 0.25 degree, 10 plots per batch, request body at most 262144 bytes (413 above that). The 429 and 503 messages say that a check takes about 5 to 20 seconds on a cold start and that the server runs only a few at once.
+- Stricter defaults (each can be overridden): 10 requests per minute per client, polygon sides at most 0.25 degree, 3 plots per batch, 30 plots a day per client, request body at most 262144 bytes (413 above that). The 429 and 503 messages say that a check takes about 5 to 20 seconds on a cold start and that the server runs only a few at once.
 - CORS: no origin is allowed unless `CORS_ORIGINS` lists it. (Outside public mode the default stays `*`.)
 - Every response carries `X-Public-Mode: 1`.
 - FIRMS and Earthdata tokens are optional and read only on the server; no endpoint returns them.
@@ -457,32 +456,8 @@ The API is built to be read by machines as well as people.
 
 - **`GET /llms.txt`** (also `/.well-known/llms.txt`) is a plain-text brief: endpoints, limits, what the data does and does not prove, attribution. `/.well-known/api-catalog` (RFC 9727) points at `/openapi.json`, which has descriptions, examples, enums and the documented error bodies.
 - **`summary`** in every `/v1/check` response is a short paragraph that claims only what the data measured. It never says "deforestation-free" or "compliant"; zero loss reads as "no tree cover loss was detected", and missing alert data reads as "unknown", not "none". Tests enforce this.
-- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `payload_too_large`, `rate_limited`, `too_many_concurrent`, `server_busy`, `disabled_in_public_mode`, `timeout`, `upstream_unavailable`, `credentials_missing`, `invalid_api_key`, `credits_exhausted`, `billing_not_configured`, `payment_failed`, `not_found`, `internal_error` (any unexpected server fault, always JSON) and `http_error` (other HTTP errors such as 405 with an `Allow` header).
+- **Errors** keep the old `detail` string and add `error: {code, message, hint}`. Codes are stable: `invalid_input`, `invalid_geometry`, `out_of_coverage`, `area_too_large`, `invalid_years`, `invalid_baseline`, `too_many_plots`, `payload_too_large`, `rate_limited`, `too_many_concurrent`, `server_busy`, `disabled_in_public_mode`, `timeout`, `upstream_unavailable`, `credentials_missing`, `invalid_api_key`, `wrong_host` (an API key sent to a server that takes none), `daily_limit`, `not_found`, `internal_error` (any unexpected server fault, always JSON) and `http_error` (other HTTP errors such as 405 with an `Allow` header).
 - The web page at `/` links to `/docs` (not in public mode), `/openapi.json` and `/llms.txt` under "Use it from code".
-
-### API keys and prepaid credits (optional)
-
-Anonymous use is unchanged. After the free per-IP limits, an operator can hand out API keys that carry credits: **1 credit = 1 plot checked**.
-
-- **Using a key.** Send `X-API-Key: dfk_...` or `Authorization: Bearer dfk_...`. A valid key is not counted against the per-IP limit; it has its own limit (`KEY_RATE_LIMIT_PER_MIN`, default 120) and may send more plots per batch (`KEYED_MAX_BATCH_PLOTS`, default 50). Unknown or revoked key: 401 `invalid_api_key`. No credits: 402 `credits_exhausted`, body with `credits_remaining` and `buy_url`.
-- **Cost.** `/v1/check` is 1 credit; `/v1/check-batch` and `/v1/report` are 1 per plot. Only plots that return `ok` are charged: a plot that fails is refunded. The balance is taken atomically and cannot go below zero. A report served from the short cache is charged like a fresh one. `X-Credits-Remaining` is sent on successful keyed calls. Other endpoints do not charge, but a key with no credits gets 402 there too.
-- **Storage.** Only the sha256 of a key and its first 8 characters are stored (sqlite at `KEYS_DB_PATH`, or Postgres, see below); the key itself is shown once and never stored or logged. A `usage` table records one row per successful keyed call: key id, endpoint, plots charged, time. No request body, coordinates or IP. `python scripts/keys.py usage [KEY] [--last N]` prints per key totals and the latest calls.
-- **Admin, offline.** `python scripts/keys.py create --credits 500 --label acme`, then `list`, `add-credits KEY N`, `revoke KEY`, `show-balance KEY` (KEY is the id or the prefix).
-- **Buying with Paystack** (only when `BILLING_ENABLED=true`; otherwise these routes are 404 and nothing changes). `GET /v1/billing/packs` lists the packs from `BILLING_PACKS`; with none configured it says billing is not configured. `POST /v1/billing/checkout {"email","pack"}` starts a Paystack transaction and returns `authorization_url`, `reference` and a one-time `claim_token` (send a valid key header as well to top that key up instead of making a new one). Paystack calls `POST /v1/billing/webhook`: the `x-paystack-signature` HMAC-SHA512 of the raw body is checked before anything is parsed, then the reference is re-verified with Paystack and its amount and currency must match the pack; each reference is applied once, so replays never credit twice. `POST /v1/billing/claim {"reference","claim_token"}` returns the new key once (`202 pending` until the webhook has arrived, `410` after it was claimed). The reference alone cannot claim: it appears in the callback URL, in Paystack's records and in browser history, so the claim also needs the `claim_token`. The server stores only its sha256, never sends it to Paystack and never logs it; it is shown once, in the checkout response. A wrong token answers `404`, the same as an unknown reference, and does not use up the claim. The page that starts checkout must keep the token (for example `sessionStorage.setItem("claim_token", ...)`) before redirecting to `authorization_url`, and the callback page reads it back and POSTs it with the reference from the URL. A buyer who loses the token cannot claim; the operator can mint a key with `scripts/keys.py`. The old `GET /v1/billing/claim` answers `405`. Set the webhook URL in the Paystack dashboard to `<your server>/v1/billing/webhook`. The key database must survive restarts, so use a persistent disk; Render's free ephemeral disk would lose balances.
-
-- **Buy credits page** (`/buy.html`, files `web/buy.html`, `buy.js`, `buy.css`). A plain page for buyers, no framework and no third-party script. It reads `GET /v1/billing/packs` and shows the packs with the currency the API reports; when billing is off or not configured it only says "Credits are not sold on this server". The buyer enters an email (and optionally an existing key to top up, sent as `X-API-Key`), the page calls `POST /v1/billing/checkout`, keeps `{reference, claim_token}` in `sessionStorage` (never `localStorage`, never the URL) and redirects to Paystack. Back on the page, it `POST`s `/v1/billing/claim`, polls every 5 seconds for up to about 2 minutes while the payment is pending, then shows the new key once with a Copy button, or the credits added on a top-up, and clears the stored token and the query string. A lost token or an already claimed key gets an honest message naming the payment reference. The page is served with the strict same-origin CSP (no inline script) and the map page shows a "Buy credits" link only when `packs.configured` is true. **Set `BILLING_CALLBACK_URL` to the page URL**, for example `https://your-host/buy.html`, so Paystack sends the buyer back to it with `?reference=...&trxref=...`.
-
-### Postgres key store (optional)
-
-On a host with an ephemeral disk (Render free) a sqlite key store loses every balance on redeploy. Set `KEYS_DATABASE_URL` to a libpq connection string and the same store runs on Postgres instead (a Supabase project works); leave it unset and nothing changes (sqlite, as above).
-
-1. In the Supabase SQL editor, once, create a login role with a password you choose: `CREATE ROLE deforestation_api LOGIN PASSWORD '<your password>';`
-2. Run [`db/postgres_schema.sql`](db/postgres_schema.sql) as the project owner. It is idempotent. It creates schema `deforestation` with `keys`, `payments` and `usage`, enables row level security on all three, revokes everything from `PUBLIC`, `anon` and `authenticated`, and grants the role only `SELECT`, `INSERT` and `UPDATE`. **Do not add `deforestation` to Supabase's exposed schemas.** The app never creates tables or the schema, and never connects as `postgres`.
-3. Set `KEYS_DATABASE_URL` as a secret on the host, for example `postgresql://deforestation_api.<project-ref>:<password>@<pooler-host>:6543/postgres?sslmode=require`. The Supabase pooler (port 6543, transaction mode) works: server-side prepared statements are off. Install `psycopg` (it is in `requirements.txt` and, hash-locked, in `requirements-docker.txt`); it is imported only when the variable is set. **Use `sslmode=verify-full`** in the string (with `sslrootcert=` pointing at the provider's CA certificate) so the server certificate and host name are checked; `sslmode=require` only encrypts. If the string names no `sslmode` (and `PGSSLMODE` is unset) the app connects with `sslmode=require`, never a plaintext connection.
-4. Once, as the project owner, cap the role so a flood of requests cannot cost the database more than a small, bounded amount: `ALTER ROLE deforestation_api SET statement_timeout = '5s';` and `ALTER ROLE deforestation_api CONNECTION LIMIT 10;` (also written out in `db/postgres_schema.sql`). The app runs at most 8 store calls at the same time, one connection each, so keep the connection limit above 8.
-5. Mint a first key against it: `KEYS_DATABASE_URL=... python scripts/keys.py create --credits 10 --label test`.
-
-Behaviour: one short connection per store call (5 second connect timeout, no pool, to keep one dependency and because the pooler already pools). Store calls run in worker threads, at most 8 at once (`STORE_THREADS` in `deforestation_engine/keys.py`), so a slow database never blocks the event loop; a client address with more than `KEY_FAIL_LIMIT_PER_MIN` (default 20) unknown keys in a minute has its key lookups confined to a 2-thread lane, so guessing cannot take the threads other callers need (a valid key is never refused because of it). Keys with the wrong shape never reach the database and, like every failed key, spend an anonymous rate-limit hit. A payment reference is credited once even if the webhook is replayed at the same moment (the row is locked with `SELECT ... FOR UPDATE`), a balance cannot go below zero (conditional `UPDATE` plus a `CHECK`), and a claim succeeds once. If the database cannot be reached the API answers `502 upstream_unavailable` with no detail; the connection string is never logged or returned. Existing sqlite data is not migrated: start the Postgres store empty, or re-create keys with `scripts/keys.py`.
 
 ### MCP server
 
