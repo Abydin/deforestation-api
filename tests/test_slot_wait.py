@@ -618,3 +618,60 @@ def test_default_slot_wait_still_refuses_at_once_and_keeps_no_waiter_state():
         await first
 
     asyncio.run(go())
+
+
+def test_the_waiter_quota_follows_the_calls_own_smaller_in_flight_cap(monkeypatch):
+    # /v1/imagery-dates passes max_inflight=1: with the usual cap of 2 one client must still hold only one queued place there.
+    monkeypatch.setenv("SLOT_WAIT_S", "5")
+    monkeypatch.setenv("MAX_INFLIGHT_PER_IP", "2")
+    monkeypatch.setenv("MAX_SLOT_WAITERS", "10")
+    monkeypatch.setattr(limits, "MAX_CONCURRENT", 100)
+    sem, gate = _sem(), threading.Event()
+
+    async def as_client(ip, **kw):
+        limits._caller.set(ip)
+        return await limits.run_guarded(lambda: ip, sem=sem, **kw)
+
+    async def go():
+        first = await _hold(sem, gate)  # client z holds the only slot
+        a1 = asyncio.ensure_future(as_client("a", max_inflight=1))
+        await asyncio.sleep(0.05)
+        began = time.monotonic()
+        with pytest.raises(ApiError) as e:
+            await as_client("a", max_inflight=1)  # a second place for the same client on this endpoint
+        assert e.value.code in ("server_busy", "too_many_concurrent") and time.monotonic() - began < 0.1
+        b1 = asyncio.ensure_future(as_client("b", max_inflight=1))  # another client can still queue
+        await asyncio.sleep(0.05)
+        assert len(limits._waiters[id(sem)]) == 2
+        gate.set()
+        await first
+        return await asyncio.gather(a1, b1)
+
+    assert asyncio.run(go()) == ["a", "b"]
+    assert _free(sem, 1)
+
+
+def test_the_waiter_quota_with_the_normal_cap_is_unchanged(monkeypatch):
+    monkeypatch.setenv("SLOT_WAIT_S", "5")
+    monkeypatch.setenv("MAX_INFLIGHT_PER_IP", "2")
+    monkeypatch.setenv("MAX_SLOT_WAITERS", "10")
+    monkeypatch.setattr(limits, "MAX_CONCURRENT", 100)
+    sem, gate = _sem(), threading.Event()
+
+    async def as_client(ip):
+        limits._caller.set(ip)
+        return await limits.run_guarded(lambda: ip, sem=sem)
+
+    async def go():
+        first = await _hold(sem, gate)
+        a = [asyncio.ensure_future(as_client("a")) for _ in range(2)]  # two places, the cap
+        await asyncio.sleep(0.05)
+        with pytest.raises(ApiError):
+            await as_client("a")  # a third is refused
+        assert len(limits._waiters[id(sem)]) == 2
+        gate.set()
+        await first
+        return await asyncio.gather(*a)
+
+    assert asyncio.run(go()) == ["a", "a"]
+    assert _free(sem, 1)

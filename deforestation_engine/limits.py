@@ -563,8 +563,8 @@ async def _admit(sem, ip, key, cap, timeout):
     with _waiters_lock:
         line = _waiters[id(sem)]
         # Refused at once, as with SLOT_WAIT_S=0, when the queue is full or this client already holds its share of it
-        # (its in-flight cap worth of places), so one client cannot fill the queue and starve the rest.
-        if len(line) >= max_slot_waiters() or (ip is not None and _waiter_counts[key] >= inflight_cap()):
+        # (its in-flight cap for this call, in places), so one client cannot fill the queue and starve the rest.
+        if len(line) >= max_slot_waiters() or (ip is not None and _waiter_counts[key] >= cap):
             if not line:
                 del _waiters[id(sem)]  # the cap is 0: do not leave an empty queue behind
             if _waiter_counts.get(key) == 0:
