@@ -314,3 +314,36 @@ def test_an_unkeyed_caller_is_counted_by_ip_and_a_keyed_one_by_its_key_id():
         return [await asyncio.create_task(seen(k)) for k in (None, "7", "8")]
 
     assert asyncio.run(go()) == ["198.51.100.4", "key:7", "key:8"]
+
+
+# ---- docs ----
+
+def _docs_text(monkeypatch, **env):
+    from html import unescape
+    import re
+    from fastapi.testclient import TestClient
+    from deforestation_engine.main import app
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    html = TestClient(app).get("/api-docs").text
+    return unescape(re.sub(r"<[^>]+>", "", html))
+
+
+def test_the_docs_say_nothing_about_waiting_by_default(monkeypatch):
+    assert limits.slot_wait_note() == ""
+    assert "waits up to" not in _docs_text(monkeypatch)
+
+
+def test_the_docs_state_the_configured_wait_and_the_refusal_after_it(monkeypatch):
+    text = _docs_text(monkeypatch, SLOT_WAIT_S="8")
+    assert "waits up to 8 seconds for room before it is refused" in text
+    assert "server_busy" in text and "too_many_concurrent" in text and "counts against the check's own time limit" in text
+    monkeypatch.setenv("SLOT_WAIT_S", "1")
+    assert "waits up to 1 second for room" in limits.slot_wait_note()
+
+
+def test_the_readme_documents_slot_wait_s():
+    import pathlib
+    readme = (pathlib.Path(__file__).parent.parent / "README.md").read_text()
+    row = next(line for line in readme.splitlines() if line.startswith("| `SLOT_WAIT_S`"))
+    assert "| 0 |" in row and "clamped to 60" in row and "too_many_concurrent" in row and "arrival order" in row

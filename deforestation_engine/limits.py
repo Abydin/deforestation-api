@@ -454,6 +454,15 @@ def slot_wait_s():
     return min(v, MAX_SLOT_WAIT_S) if v > 0 and math.isfinite(v) else 0.0
 
 
+def slot_wait_note():
+    """The sentence the docs add about waiting for a slot, or "" when SLOT_WAIT_S is 0 (refuse at once, the default)."""
+    n = slot_wait_s()
+    if not n:
+        return ""
+    secs = f"{n:g}"
+    return f"A check that finds every slot busy, or its client at that limit, waits up to {secs} second{'' if secs == '1' else 's'} for room before it is refused."
+
+
 def _wake(sem):
     """Tell every caller queued on `sem` that something changed. Safe from any thread (a worker thread calls it when it frees a slot)."""
     with _waiters_lock:
