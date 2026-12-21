@@ -2,7 +2,9 @@
 import itertools
 import re
 
+import numpy as np
 import pytest
+from rasterio.transform import from_origin
 from fastapi.testclient import TestClient
 
 from deforestation_engine import hansen
@@ -81,3 +83,76 @@ def test_check_response_carries_summary_first(monkeypatch):
     assert next(iter(j)) == "summary"
     assert "tree cover loss" in j["summary"] and j["summary"].endswith(CAVEAT)
     assert "unknown" in j["summary"]  # network blocked in tests: alerts and fires are unavailable
+
+
+# ---- plots under 1 ha ---------------------------------------------------------------------
+
+SMALL_MARK = "Hansen pixel"
+
+
+def test_small_plot_sentence_uses_real_pixel_count_and_share():
+    px = hansen.pixel_area_ha(6.0)
+    s = summarize_check(result(area=0.5), lat=6.0)
+    n = 0.5 / px
+    assert SMALL_MARK in s and f"{n:.1f} Hansen pixels" in s and f"{100 / n:.0f} percent of it" in s
+    assert "flag to look at, not a measurement" in s
+
+
+def test_sub_pixel_plot_says_smaller_than_one_pixel():
+    area = 0.049
+    out = {**result(area=area), "sub_pixel_plot": True}
+    s = summarize_check(out, lat=5.9)
+    share = 100 * area / hansen.pixel_area_ha(5.9)
+    assert "smaller than one Hansen pixel" in s and f"{share:.0f} percent of one pixel" in s
+    assert "flag to look at, not a measurement" in s
+
+
+def test_small_plot_sentence_absent_for_large_plot_and_without_latitude():
+    assert SMALL_MARK not in summarize_check(result(area=12.0), lat=6.0)
+    assert SMALL_MARK not in summarize_check(result(area=0.5))  # no latitude, no honest pixel size
+    assert SMALL_MARK not in summarize_check(result(area=1.0), lat=6.0)  # the line is under 1 ha
+
+
+@pytest.mark.parametrize("area", [0.001, 0.049, 0.08, 0.3, 0.99])
+def test_small_plot_summary_never_overclaims(area):
+    s = summarize_check({**result(area=area), "sub_pixel_plot": area < 0.0825}, lat=5.9)
+    for pat in BANNED:
+        assert not re.search(pat, s, re.I), (pat, s)
+    assert chr(8212) not in s and s.endswith(CAVEAT)
+
+
+def _tiny_read(tid, bbox):
+    tc = np.full((1, 1), 90, dtype=np.uint8)
+    loss = np.zeros((1, 1), dtype=np.uint8)
+    return loss, tc, from_origin(bbox[0], bbox[3], hansen.PIXEL_DEG, hansen.PIXEL_DEG)
+
+
+def test_check_response_for_tiny_plot_carries_the_sentence(monkeypatch):
+    monkeypatch.setattr(hansen, "read_window", _tiny_read)
+    tiny = {"type": "Polygon", "coordinates": [[[8.6000, 5.9000], [8.6002, 5.9000], [8.6002, 5.9002], [8.6000, 5.9002], [8.6000, 5.9000]]]}
+    j = client.post("/v1/check", json={"geometry": tiny, "from_year": 2020, "to_year": 2025}).json()
+    assert j.get("sub_pixel_plot") is True
+    assert "smaller than one Hansen pixel" in j["summary"] and "not a measurement" in j["summary"]
+
+
+def test_thin_sliver_over_one_pixel_gets_its_own_wording():
+    # A 1 m x 780 m strip is about 1.1 pixels in area but holds no pixel centre.
+    px = hansen.pixel_area_ha(5.9)
+    area = 1.11 * px
+    s = summarize_check({**result(area=area), "sub_pixel_plot": True}, lat=5.9)
+    assert (
+        "Part of this plot is thin enough that some of its figures come from the pixels it touches rather than from pixel centres "
+        "(about 1.1 Hansen pixels in total); treat the loss figure as a flag to look at, not a measurement."
+    ) in s
+    assert "holds no pixel centre" not in s and "This plot is a thin shape" not in s  # no plot-wide claim from a possibly clipped-piece flag
+    assert "smaller than one Hansen pixel" not in s and "of one pixel" not in s
+    assert "flag to look at, not a measurement" in s and s.endswith(CAVEAT)
+    for pat in BANNED:
+        assert not re.search(pat, s, re.I), (pat, s)
+    assert chr(8212) not in s
+
+
+def test_plot_under_one_pixel_keeps_smaller_wording_without_the_flag():
+    px = hansen.pixel_area_ha(5.9)
+    s = summarize_check(result(area=0.5 * px), lat=5.9)
+    assert "smaller than one Hansen pixel" in s and "50 percent of one pixel" in s

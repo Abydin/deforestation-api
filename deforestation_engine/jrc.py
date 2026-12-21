@@ -54,6 +54,20 @@ class JrcUnavailable(Exception):
     """The JRC map could not be read (network, timeout, bad file). The message is safe to show."""
 
 
+def _unavailable_reason(err):
+    """A safe, specific reason for a failed read: the cause class only, never the URL, path or raw GDAL text.
+
+    The JRC host is a slow single file server, and opening the 38 GB file can take longer than GDAL's per-request timeout
+    for any plot, however small. That is an upstream condition, so say so instead of a bare "could not be read".
+    """
+    text = str(err).lower()
+    if "timed out" in text or "timeout" in text:
+        return "EU JRC GFC2020 map could not be read: the JRC data server was too slow to answer, retry later"
+    if "http response code: 5" in text or "http error 5" in text:
+        return "EU JRC GFC2020 map could not be read: the JRC data server returned a server error, retry later"
+    return "EU JRC GFC2020 map could not be read"
+
+
 def read_forest_fraction(origin_x, origin_y, rows, cols):
     """Return a float32 (rows, cols) array on the Hansen window grid: the fraction (0 to 1) of JRC pixels that are forest.
 
@@ -101,8 +115,8 @@ def read_forest_fraction(origin_x, origin_y, rows, cols):
                     pad = np.zeros(((orow1 - orow0) * SUB, (oc1 - oc0) * SUB), dtype=bool)
                     pad[: raw.shape[0], : raw.shape[1]] = raw == FOREST_VALUE
                     out[orow0:orow1, oc0:oc1] = pad.reshape(orow1 - orow0, SUB, oc1 - oc0, SUB).mean(axis=(1, 3))
-    except RasterioError:
-        raise JrcUnavailable("EU JRC GFC2020 map could not be read") from None
+    except RasterioError as e:
+        raise JrcUnavailable(_unavailable_reason(e)) from None
     return out, decimated
 
 

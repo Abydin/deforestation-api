@@ -144,6 +144,32 @@ def test_unreadable_source_raises_unavailable_never_a_zero_map(tmp_path, monkeyp
     assert "could not be read" in str(e.value) and str(tmp_path) not in str(e.value)  # no path leak
 
 
+def _fail_open_with(monkeypatch, message):
+    import rasterio
+    from rasterio.errors import RasterioIOError
+
+    def boom(*a, **k):
+        raise RasterioIOError(message)
+
+    monkeypatch.setattr(rasterio, "open", boom)
+
+
+def test_slow_server_open_is_named_as_slow_not_generic(monkeypatch):
+    # real failure seen live: the JRC host answered the file open slower than GDAL's 30 s per-request timeout
+    _fail_open_with(monkeypatch, "CURL error: Operation timed out after 30005 milliseconds with 0 bytes received")
+    with pytest.raises(jrc.JrcUnavailable) as e:
+        REAL_READ(8.6, 5.9002, 1, 1)
+    msg = str(e.value)
+    assert "slow" in msg and "retry" in msg and "30005" not in msg and "CURL" not in msg
+
+
+def test_server_error_open_is_named_as_server_error(monkeypatch):
+    _fail_open_with(monkeypatch, "HTTP response code: 500")
+    with pytest.raises(jrc.JrcUnavailable) as e:
+        REAL_READ(8.6, 5.9002, 1, 1)
+    assert "server" in str(e.value) and "retry" in str(e.value) and "500" not in str(e.value)
+
+
 # ---- disagreement rule ---------------------------------------------------------------------
 
 def test_disagreement_rule_matches_worldcover_shape():

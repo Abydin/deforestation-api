@@ -17,6 +17,7 @@ from html import escape
 
 from . import batch, config, discovery, forest_typology, hansen, limits, nasa, natural_forest, optiondocs, recent, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE
+from .summary import SMALL_PLOT_GUIDE
 
 REPO = "https://github.com/Abydin/deforestation-api"
 FALLBACK_BASE = "http://localhost:8000"
@@ -163,6 +164,11 @@ e = escape
 
 def _plain(html):
     return re.sub(r"<[^>]+>", "", html)
+
+
+def _code_ticks(text):
+    """Escape plain text and turn `name` into <code>name</code>."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", e(text))
 
 
 def _heading(level, hid, title):
@@ -650,6 +656,8 @@ def render(base_url, models):
         "<li><strong>Unavailable blocks.</strong> <code>available: false</code> with a <code>reason</code> means the block was skipped, switched off or could not be read. It does not mean zero. "
         "On a public server <code>natural_forest_2020</code>, <code>forest_typology</code> and <code>recent_activity</code> can be unavailable, depending on what the operator switched on (the live table under Limits on this server says which).</li>"
         "<li><strong>Zero.</strong> Never turn 0 ha into \"deforestation-free\" or \"compliant\". It means none was detected in this dataset.</li></ul>"
+        + _heading(3, "small-plots", "Plots under 1 ha")
+        + "<p>" + _code_ticks(SMALL_PLOT_GUIDE) + "</p>"
     ))
 
     headers = _section("headers", 2, "Response headers worth knowing", _table("Headers this server sends", ["Header", "When", "What to do"], [
