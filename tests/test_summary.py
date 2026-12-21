@@ -118,7 +118,7 @@ def test_small_plot_summary_never_overclaims(area):
     s = summarize_check({**result(area=area), "sub_pixel_plot": area < 0.0825}, lat=5.9)
     for pat in BANNED:
         assert not re.search(pat, s, re.I), (pat, s)
-    assert "—" not in s and s.endswith(CAVEAT)
+    assert chr(8212) not in s and s.endswith(CAVEAT)
 
 
 def _tiny_read(tid, bbox):
