@@ -60,10 +60,11 @@ def _small_plot_sentence(out, lat):
     px = hansen.pixel_area_ha(lat)
     n = area / px
     if n >= 1 and out.get("sub_pixel_plot"):
-        # A thin sliver bigger than one pixel in area that holds no pixel centre: "smaller than one pixel" would be false.
+        # Over one pixel in area, yet sub_pixel_plot is set. The flag comes from one clipped piece (a plot crossing a tile edge is
+        # analysed in pieces and combine() promotes it), so it proves nothing about the whole plot: say "part of this plot".
         return (
-            f"This plot is a thin shape of about {n:.1f} Hansen pixels (30 m) that holds no pixel centre, "
-            "so its figures come from the pixels it touches; treat the loss figure as a flag to look at, not a measurement."
+            "Part of this plot is thin enough that some of its figures come from the pixels it touches rather than from pixel centres "
+            f"(about {n:.1f} Hansen pixels in total); treat the loss figure as a flag to look at, not a measurement."
         )
     if n < 1:
         return (

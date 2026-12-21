@@ -140,7 +140,11 @@ def test_thin_sliver_over_one_pixel_gets_its_own_wording():
     px = hansen.pixel_area_ha(5.9)
     area = 1.11 * px
     s = summarize_check({**result(area=area), "sub_pixel_plot": True}, lat=5.9)
-    assert "thin shape of about 1.1 Hansen pixels (30 m) that holds no pixel centre" in s
+    assert (
+        "Part of this plot is thin enough that some of its figures come from the pixels it touches rather than from pixel centres "
+        "(about 1.1 Hansen pixels in total); treat the loss figure as a flag to look at, not a measurement."
+    ) in s
+    assert "holds no pixel centre" not in s and "This plot is a thin shape" not in s  # no plot-wide claim from a possibly clipped-piece flag
     assert "smaller than one Hansen pixel" not in s and "of one pixel" not in s
     assert "flag to look at, not a measurement" in s and s.endswith(CAVEAT)
     for pat in BANNED:
