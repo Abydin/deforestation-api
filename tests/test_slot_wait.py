@@ -16,7 +16,7 @@ def clean(monkeypatch):
     tok = limits._caller.set("203.0.113.7")
     yield
     limits._caller.reset(tok)
-    assert not limits._inflight and not limits._waiters  # nothing leaked, nobody still queued
+    assert not limits._inflight and not limits._waiters and not limits._waiter_counts  # nothing leaked, nobody still queued
 
 
 def _sem(n=1):
@@ -142,6 +142,8 @@ def test_the_cap_refusal_after_the_wait_is_too_many_concurrent(monkeypatch):
 
 def test_cancelling_a_waiter_releases_nothing_it_never_held_and_leaks_no_slot(monkeypatch):
     monkeypatch.setenv("SLOT_WAIT_S", "5")
+    monkeypatch.setenv("MAX_INFLIGHT_PER_IP", "50")
+    monkeypatch.setattr(limits, "MAX_CONCURRENT", 100)  # the per-client share is not what is under test
     sem, gate = _sem(), threading.Event()
 
     async def go():
@@ -183,6 +185,8 @@ def test_cancelling_the_head_of_the_queue_lets_the_next_waiter_in(monkeypatch):
 
 def test_waiters_are_served_in_arrival_order(monkeypatch):
     monkeypatch.setenv("SLOT_WAIT_S", "5")
+    monkeypatch.setenv("MAX_INFLIGHT_PER_IP", "50")
+    monkeypatch.setattr(limits, "MAX_CONCURRENT", 100)  # the per-client share is not what is under test
     sem, gate = _sem(), threading.Event()
     order = []
 
@@ -349,6 +353,8 @@ def test_the_readme_documents_slot_wait_s():
     assert "| 0 |" in row and "clamped to 60" in row and "too_many_concurrent" in row and "arrival order, except a client held back by its own cap does not block others" in row
     cap_row = next(line for line in readme.splitlines() if line.startswith("| `MAX_SLOT_WAITERS`"))
     assert "4 times `MAX_CONCURRENT`" in cap_row and "refused at once" in cap_row
+    for r in (row, cap_row):
+        assert "at most its in-flight cap worth" in r
 
 
 @pytest.mark.parametrize("raw,expected", [("", 16), ("abc", 16), ("-1", 16), ("0", 0), ("3", 3), (" 7 ", 7), ("2.5", 16)])
@@ -520,3 +526,95 @@ def test_a_thousand_waiters_are_all_served_without_stalling_the_loop(monkeypatch
     assert res == ["ok"] * 1000
     assert lag < 0.2
     assert _free(sem, 1)
+
+
+def _as(ip, coro_fn):
+    limits._caller.set(ip)
+    return asyncio.ensure_future(coro_fn())
+
+
+def test_one_client_at_its_waiter_share_is_refused_at_once_while_another_can_queue(monkeypatch):
+    monkeypatch.setenv("SLOT_WAIT_S", "5")
+    monkeypatch.setenv("MAX_SLOT_WAITERS", "10")
+    sem, gate = _sem(), threading.Event()
+    share = limits.inflight_cap()
+
+    async def go():
+        limits._caller.set("198.51.100.1")
+        first = await _hold(sem, gate)
+        greedy = [_as("198.51.100.2", lambda: limits.run_guarded(lambda: "g", sem=sem)) for _ in range(share)]
+        await asyncio.sleep(0.1)
+        began = time.monotonic()
+        limits._caller.set("198.51.100.2")
+        with pytest.raises(ApiError) as e:
+            await limits.run_guarded(lambda: "no", sem=sem)
+        assert (e.value.status_code, e.value.code) == (503, "server_busy") and time.monotonic() - began < 0.1
+        other = _as("198.51.100.3", lambda: limits.run_guarded(lambda: "o", sem=sem))
+        await asyncio.sleep(0.1)
+        assert len(limits._waiters[id(sem)]) == share + 1
+        gate.set()
+        await first
+        return await asyncio.gather(*greedy, other)
+
+    assert asyncio.run(go()) == ["g"] * share + ["o"]
+    assert _free(sem, 1)
+
+
+def test_cancelling_a_queued_caller_frees_that_clients_place(monkeypatch):
+    monkeypatch.setenv("SLOT_WAIT_S", "5")
+    monkeypatch.setenv("MAX_SLOT_WAITERS", "10")
+    sem, gate = _sem(), threading.Event()
+    share = limits.inflight_cap()
+
+    async def go():
+        limits._caller.set("198.51.100.1")
+        first = await _hold(sem, gate)
+        mk = lambda: _as("198.51.100.2", lambda: limits.run_guarded(lambda: "g", sem=sem))
+        ws = [mk() for _ in range(share)]
+        await asyncio.sleep(0.1)
+        ws[0].cancel()
+        await asyncio.gather(ws[0], return_exceptions=True)
+        again = mk()  # the cancelled place is free again
+        await asyncio.sleep(0.1)
+        assert len(limits._waiters[id(sem)]) == share
+        gate.set()
+        await first
+        return await asyncio.gather(*ws[1:], again)
+
+    assert asyncio.run(go()) == ["g"] * share
+    assert _free(sem, 1)
+
+
+def test_a_clients_share_never_exceeds_the_queue_bound(monkeypatch):
+    monkeypatch.setenv("SLOT_WAIT_S", "5")
+    monkeypatch.setenv("MAX_SLOT_WAITERS", "1")
+    sem, gate = _sem(), threading.Event()
+
+    async def go():
+        limits._caller.set("198.51.100.1")
+        first = await _hold(sem, gate)
+        a = _as("198.51.100.2", lambda: limits.run_guarded(lambda: "a", sem=sem))
+        await asyncio.sleep(0.05)
+        limits._caller.set("198.51.100.3")
+        with pytest.raises(ApiError):
+            await limits.run_guarded(lambda: "no", sem=sem)
+        gate.set()
+        await first
+        return await a
+
+    assert asyncio.run(go()) == "a"
+    assert _free(sem, 1)
+
+
+def test_default_slot_wait_still_refuses_at_once_and_keeps_no_waiter_state():
+    sem, gate = _sem(), threading.Event()
+
+    async def go():
+        first = await _hold(sem, gate)
+        with pytest.raises(ApiError):
+            await limits.run_guarded(lambda: 1, sem=sem)
+        assert not limits._waiters and not limits._waiter_counts
+        gate.set()
+        await first
+
+    asyncio.run(go())

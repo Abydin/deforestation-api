@@ -1,7 +1,7 @@
 """Public-API guards with no external service: per-IP rate limit, concurrency cap, timeout.
 
 All in memory, per process. Run one worker (or put a shared limiter in front) if you need
-the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, IMAGERY_RATE_LIMIT_PER_MIN (its own bucket for /v1/imagery), MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, SLOT_WAIT_S (seconds a request may wait for a free slot before it is refused, default 0 = refuse at once, at most 60), MAX_SLOT_WAITERS (callers that may queue for a slot at once, default 4 times MAX_CONCURRENT, 0 = nobody waits; past it a request is refused at once), REQUEST_TIMEOUT_S,
+the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, IMAGERY_RATE_LIMIT_PER_MIN (its own bucket for /v1/imagery), MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, SLOT_WAIT_S (seconds a request may wait for a free slot before it is refused, default 0 = refuse at once, at most 60), MAX_SLOT_WAITERS (callers that may queue for a slot at once, default 4 times MAX_CONCURRENT, 0 = nobody waits; past it a request is refused at once; one client may hold at most its in-flight cap of those places), REQUEST_TIMEOUT_S,
 TRUST_PROXY (1 to take the client IP from X-Forwarded-For), TRUSTED_PROXY_HOPS (how many proxies you run in front, default 1),
 CLIENT_IP_HEADER (optional platform header that carries the client IP, honoured only with TRUST_PROXY=1).
 
@@ -435,6 +435,7 @@ class _Waiter:
 
 
 _waiters = defaultdict(list)  # id(semaphore) -> queued callers, oldest first
+_waiter_counts = defaultdict(int)  # (ip, id(semaphore)) -> places that client holds in the queue; guarded by _waiters_lock
 _waiters_lock = threading.Lock()
 _wait_deadline = contextvars.ContextVar("slot_wait_deadline", default=None)  # time.monotonic() by which a wait here must have given up
 
@@ -560,11 +561,18 @@ async def _admit(sem, ip, key, cap, timeout):
     me = _Waiter(loop, key)
     me.reason = reason
     with _waiters_lock:
-        if len(_waiters[id(sem)]) >= max_slot_waiters():
-            if not _waiters[id(sem)]:
+        line = _waiters[id(sem)]
+        # Refused at once, as with SLOT_WAIT_S=0, when the queue is full or this client already holds its share of it
+        # (its in-flight cap worth of places), so one client cannot fill the queue and starve the rest.
+        if len(line) >= max_slot_waiters() or (ip is not None and _waiter_counts[key] >= inflight_cap()):
+            if not line:
                 del _waiters[id(sem)]  # the cap is 0: do not leave an empty queue behind
-            raise _refusal(reason, cap)  # the queue is full: refuse at once, as with SLOT_WAIT_S=0
-        _waiters[id(sem)].append(me)
+            if _waiter_counts.get(key) == 0:
+                del _waiter_counts[key]
+            raise _refusal(reason, cap)
+        line.append(me)
+        if ip is not None:
+            _waiter_counts[key] += 1
     try:
         while True:
             me.fut = loop.create_future()  # before the attempt, so a release that lands after it still wakes us
@@ -597,6 +605,10 @@ async def _admit(sem, ip, key, cap, timeout):
             line.remove(me)
             if not line:
                 del _waiters[id(sem)]
+            if ip is not None:
+                _waiter_counts[key] -= 1
+                if _waiter_counts[key] <= 0:
+                    del _waiter_counts[key]
         _wake(sem)  # whoever was behind us may now be first
 
 
