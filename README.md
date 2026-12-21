@@ -69,6 +69,10 @@ The live instance runs on a free host: the first request after it has been idle 
 - Polygon bounding boxes are capped at 1 degree per side (0.25 degree is the public default; the hosted instance at deforestation-api.onrender.com runs with 0.12 degree and one analysis at a time, because its free plan has 512 MB of memory).
 - A fire or an alert is a hint, not proof.
 
+### Plots under 1 ha
+
+A Hansen pixel is about 30 m (roughly 0.08 ha near the equator), so a plot under 1 ha is only a handful of pixels, and a plot smaller than one pixel is read from the pixel it touches (`sub_pixel_plot` is true). One pixel can then be a large share of the plot, so a single loss pixel moves the loss figure a lot. For these plots the `summary` adds one sentence saying how many pixels the plot is and what share one pixel is. Treat the loss figure as a flag to look at, not a measurement, and check the plot against imagery. A comparison block such as the EU JRC map can be `available: false` for a plot of any size when its data host is slow or erroring; its `reason` says which, and retrying later usually works.
+
 ## Every option and result field in plain words
 
 The same wording is in the web form, `/api-docs`, `/openapi.json` and `/llms.txt` (one source, `deforestation_engine/optiondocs.py`).

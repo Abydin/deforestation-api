@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from . import batch, cloudcover, config, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, worldcover
 from .errors import ERROR_CODES
+from .summary import SMALL_PLOT_GUIDE
 
 REPO_NOTE = "Open source, AGPL-3.0 licence: https://github.com/Abydin/deforestation-api"
 
@@ -290,6 +291,10 @@ def render_llms_txt(base_url, docs=True):
 - GET {base_url}/health: liveness.
 
 MCP: the repository ships a stdio MCP server (`python -m mcp_server`) with tools `check_deforestation`, `check_many` (batch), `recent_alerts` and `coverage_info`. Setup is in the README section "Use from agents and LLMs".
+
+## Plots under 1 ha
+
+{SMALL_PLOT_GUIDE}
 
 ## Limits
 

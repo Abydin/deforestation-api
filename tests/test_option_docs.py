@@ -2,6 +2,7 @@
 import os
 import re
 from html import escape
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -107,3 +108,14 @@ def test_worked_example_on_the_page_is_real_and_adds_up():
     assert round(100 * 6.174 / 25.612, 1) == 24.1
     for denied in ("proof of deforestation", "hint, not proof", "not none happened"):
         assert denied in block, denied
+
+
+def test_small_plot_guidance_is_in_llms_apidocs_and_readme_from_one_source():
+    from deforestation_engine.summary import SMALL_PLOT_GUIDE
+
+    assert "## Plots under 1 ha\n\n" + SMALL_PLOT_GUIDE in client.get("/llms.txt").text
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+    assert "### Plots under 1 ha\n\n" + SMALL_PLOT_GUIDE in readme
+    html = client.get("/api-docs").text
+    assert 'id="small-plots"' in html and "a flag to look at, not a measurement" in html
+    assert chr(0x2014) not in SMALL_PLOT_GUIDE and not re.search(r"deforestation[- ]free|compliant", SMALL_PLOT_GUIDE, re.I)

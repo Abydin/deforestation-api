@@ -10,6 +10,16 @@ from . import hansen
 
 SMALL_PLOT_HA = 1.0  # under this, say what the 30 m pixel size means for the figures
 
+# Shared by /api-docs, /llms.txt and the README (tests keep the three in sync).
+SMALL_PLOT_GUIDE = (
+    "A Hansen pixel is about 30 m (roughly 0.08 ha near the equator), so a plot under 1 ha is only a handful of pixels, and a plot "
+    "smaller than one pixel is read from the pixel it touches (`sub_pixel_plot` is true). One pixel can then be a large share of the plot, "
+    "so a single loss pixel moves the loss figure a lot. For these plots the `summary` adds one sentence saying how many pixels the plot is "
+    "and what share one pixel is. Treat the loss figure as a flag to look at, not a measurement, and check the plot against imagery. "
+    "A comparison block such as the EU JRC map can be `available: false` for a plot of any size when its data host is slow or erroring; "
+    "its `reason` says which, and retrying later usually works."
+)
+
 CAVEAT = (
     "This is tree cover loss from satellite data, not a legal finding of deforestation, "
     "and it is not enough on its own for EUDR or other due diligence."
