@@ -681,6 +681,7 @@ async def run_batch(req: BatchRequest, plots=None, not_started=None):
         if plot.get("parse_error"):
             return _failed(plot, "invalid_geometry", plot["parse_error"])
         async with gate:
+            limits.bound_slot_wait(deadline)  # a wait for a free slot (SLOT_WAIT_S) must not carry this plot past the batch time limit
             if time.monotonic() > deadline:
                 _mark(plot)
                 return _failed(plot, "timeout", "not started before the batch time limit; send fewer plots or set recent_activity to false")
