@@ -1,7 +1,7 @@
 """Public-API guards with no external service: per-IP rate limit, concurrency cap, timeout.
 
 All in memory, per process. Run one worker (or put a shared limiter in front) if you need
-the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, IMAGERY_RATE_LIMIT_PER_MIN (its own bucket for /v1/imagery), MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, SLOT_WAIT_S (seconds a request may wait for a free slot before it is refused, default 0 = refuse at once, at most 60), REQUEST_TIMEOUT_S,
+the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, IMAGERY_RATE_LIMIT_PER_MIN (its own bucket for /v1/imagery), MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, SLOT_WAIT_S (seconds a request may wait for a free slot before it is refused, default 0 = refuse at once, at most 60), MAX_SLOT_WAITERS (callers that may queue for a slot at once, default 4 times MAX_CONCURRENT, 0 = nobody waits; past it a request is refused at once), REQUEST_TIMEOUT_S,
 TRUST_PROXY (1 to take the client IP from X-Forwarded-For), TRUSTED_PROXY_HOPS (how many proxies you run in front, default 1),
 CLIENT_IP_HEADER (optional platform header that carries the client IP, honoured only with TRUST_PROXY=1).
 
@@ -423,10 +423,11 @@ def charge_batch(request: Request, plot_count, paid=1):
 class _Waiter:
     """One caller queued for a slot. `reason` is what refused it last: "slot" (the semaphore was full) or "cap" (its own client was at the
     in-flight cap). Only a "slot" waiter holds up those queued behind it; a caller held back by its own cap must not block anyone else."""
-    __slots__ = ("loop", "fut", "reason")
+    __slots__ = ("loop", "fut", "reason", "key", "deferred")
 
-    def __init__(self, loop):
-        self.loop, self.fut, self.reason = loop, None, "slot"
+    def __init__(self, loop, key=None):
+        self.loop, self.fut, self.reason, self.key = loop, None, "slot", key
+        self.deferred = False  # skipped its turn because a "slot" waiter was ahead; must be woken when that changes
 
     def poke(self):
         if self.fut is not None and not self.fut.done():
@@ -451,7 +452,20 @@ def slot_wait_s():
         v = float(os.environ.get("SLOT_WAIT_S", "").strip())
     except ValueError:
         return 0.0
-    return min(v, MAX_SLOT_WAIT_S) if v > 0 and math.isfinite(v) else 0.0
+    if math.isnan(v) or v <= 0:
+        return 0.0
+    return min(v, MAX_SLOT_WAIT_S)  # inf (or 1e999) is "as long as allowed", not "never wait"
+
+
+def max_slot_waiters():
+    """Most callers that may be queued for one semaphore at once: MAX_SLOT_WAITERS, default 4 times MAX_CONCURRENT. Read live. 0 means
+    nobody waits (a caller that finds no room is refused at once); a negative or non-integer value counts as the default."""
+    default = 4 * MAX_CONCURRENT
+    try:
+        v = int(os.environ.get("MAX_SLOT_WAITERS", "").strip())
+    except ValueError:
+        return default
+    return v if v >= 0 else default
 
 
 def slot_wait_note():
@@ -463,11 +477,22 @@ def slot_wait_note():
     return f"A check that finds every slot busy, or its client at that limit, waits up to {secs} second{'' if secs == '1' else 's'} for room before it is refused."
 
 
-def _wake(sem):
-    """Tell every caller queued on `sem` that something changed. Safe from any thread (a worker thread calls it when it frees a slot)."""
+def _wake(sem, key=None):
+    """Wake only the callers that can now make progress, not the whole queue. Safe from any thread (a worker thread calls it when it frees a slot).
+
+    Woken: the first "slot" waiter (the only one allowed to take a freed slot), and the "cap" waiters in front of it that either wait on
+    `key`, the client whose job just finished, or were skipped earlier and may now be first in line. A "cap" waiter behind the first slot
+    waiter is not woken: when that slot waiter leaves, its exit wakes the line again. Every waiter that leaves, or whose reason changes,
+    calls this, so a wake is never lost."""
+    chosen = []
     with _waiters_lock:
-        queued = list(_waiters.get(id(sem), ()))
-    for w in queued:
+        for w in _waiters.get(id(sem), ()):
+            if w.reason == "slot":
+                chosen.append(w)
+                break
+            if w.deferred or (key is not None and w.key == key):
+                chosen.append(w)
+    for w in chosen:
         try:
             w.loop.call_soon_threadsafe(w.poke)
         except RuntimeError:
@@ -532,16 +557,26 @@ async def _admit(sem, ip, key, cap, timeout):
 
     loop = asyncio.get_running_loop()
     began = loop.time()
-    me = _Waiter(loop)
+    me = _Waiter(loop, key)
     me.reason = reason
     with _waiters_lock:
+        if len(_waiters[id(sem)]) >= max_slot_waiters():
+            if not _waiters[id(sem)]:
+                del _waiters[id(sem)]  # the cap is 0: do not leave an empty queue behind
+            raise _refusal(reason, cap)  # the queue is full: refuse at once, as with SLOT_WAIT_S=0
         _waiters[id(sem)].append(me)
     try:
         while True:
             me.fut = loop.create_future()  # before the attempt, so a release that lands after it still wakes us
             with _waiters_lock:
-                line = _waiters[id(sem)]
-                ahead = any(w.reason == "slot" for w in line[:line.index(me)])
+                ahead = False
+                for w in _waiters[id(sem)]:  # stops at the first "slot" waiter: only one can hold up those behind it
+                    if w is me:
+                        break
+                    if w.reason == "slot":
+                        ahead = True
+                        break
+                me.deferred = ahead
             if not ahead:
                 reason = _try_admit(sem, ip, key, cap)
                 if reason is None:
@@ -588,7 +623,7 @@ async def run_guarded(fn, *args, timeout=None, sem=None, max_inflight=None):
         finally:
             sem.release()
             _forget(ip, key)
-            _wake(sem)
+            _wake(sem, key)
 
     loop = asyncio.get_running_loop()
     fut = loop.run_in_executor(None, work)
