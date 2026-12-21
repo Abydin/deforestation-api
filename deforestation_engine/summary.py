@@ -6,6 +6,9 @@ Rules this module keeps (tests enforce them):
   was detected in this dataset", and missing data is "unknown", not "none".
 - Every summary ends with the due-diligence caveat.
 """
+from . import hansen
+
+SMALL_PLOT_HA = 1.0  # under this, say what the 30 m pixel size means for the figures
 
 CAVEAT = (
     "This is tree cover loss from satellite data, not a legal finding of deforestation, "
@@ -34,6 +37,26 @@ def _loss_sentence(out):
     return (
         f"Hansen detected {_ha(loss)} ha of tree cover loss between {y0} and {y1} in this {_ha(area)} ha area, "
         f"{pct:.1f} percent of the {_ha(forest)} ha of tree cover (canopy {canopy} percent or more) present at {y0}."
+    )
+
+
+def _small_plot_sentence(out, lat):
+    """One plain sentence for a plot under 1 ha, from the real area and the Hansen pixel area at this latitude."""
+    if lat is None:
+        return None
+    area = out["area_ha"]
+    if not 0 < area < SMALL_PLOT_HA:
+        return None
+    px = hansen.pixel_area_ha(lat)
+    n = area / px
+    if out.get("sub_pixel_plot") or n < 1:
+        return (
+            f"This plot is smaller than one Hansen pixel (30 m, about {_ha(px)} ha) and covers about {100 * n:.0f} percent of one pixel, "
+            "so its figures come from the pixel it touches; treat the loss figure as a flag to look at, not a measurement."
+        )
+    return (
+        f"This plot is about {n:.1f} Hansen pixels (30 m); one pixel is {100 / n:.0f} percent of it, "
+        "so treat the loss figure as a flag to look at, not a measurement."
     )
 
 
@@ -151,7 +174,8 @@ def _recent_sentences(out):
     return parts
 
 
-def summarize_check(out):
-    """One paragraph. `out` is the /v1/check response dict (before or after the summary key is added)."""
-    sentences = [_loss_sentence(out), _baseline_sentence(out), _jrc_sentence(out), _natural_forest_sentence(out), _forest_typology_sentence(out), *_recent_sentences(out), CAVEAT]
+def summarize_check(out, lat=None):
+    """One paragraph. `out` is the /v1/check response dict (before or after the summary key is added).
+    `lat` is the plot's latitude; without it the pixel size is unknown and the small-plot sentence is left out."""
+    sentences = [_loss_sentence(out), _small_plot_sentence(out, lat), _baseline_sentence(out), _jrc_sentence(out), _natural_forest_sentence(out), _forest_typology_sentence(out), *_recent_sentences(out), CAVEAT]
     return " ".join(s for s in sentences if s)

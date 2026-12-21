@@ -501,7 +501,7 @@ async def run_check(req: CheckRequest):
     if ft_block is not None:
         out["forest_typology"] = ft_block
     out["imagery"] = imagery.suggest(geom.centroid.y, req.from_year, req.to_year)
-    return {"summary": summarize_check(out), **out}
+    return {"summary": summarize_check(out, lat=geom.centroid.y), **out}
 
 
 @router.post(
