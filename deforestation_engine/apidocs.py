@@ -277,6 +277,7 @@ def _this_server():
          "The count resets at 00:00 UTC; past it the answer is 429 <code>daily_limit</code> with <code>Retry-After</code>.</li>") if daily else "",
         f"<li>Request body: {'at most ' + str(body_cap) + ' bytes' if body_cap else 'no size cap'}.</li>",
         f"<li>{limits.MAX_CONCURRENT} analyses run at once on the whole server, at most {limits.inflight_cap()} per client. A check times out after {int(limits.REQUEST_TIMEOUT_S)} seconds.</li>",
+        *([f"<li>{limits.slot_wait_note()} Once that wait is over the answer is 503 <code>server_busy</code> or 429 <code>too_many_concurrent</code>, as without a wait; the wait counts against the check's own time limit.</li>"] if limits.slot_wait_s() else []),
         f"<li>Latest tree cover loss year: <strong>{hansen.LATEST_YEAR}</strong> (loss years 2001 to {hansen.LATEST_YEAR}).</li>",
         f"<li>Browser calls from other sites (CORS): {'allowed from ' + e(', '.join(cors)) if cors else 'not allowed. Call the API from your own server or script, not from a web page on another site'}.</li>",
     ]

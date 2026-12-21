@@ -276,7 +276,7 @@ def _live_config():
     return (
         config.public_mode(), tuple(config.cors_origins()), config.gfw_allowed(), config.shared_keys_allowed(),
         natural_forest.enabled(), forest_typology.enabled(), config.rate_limit_per_min(), config.max_side_deg(),
-        config.max_batch_plots(), config.max_body_bytes(), limits.inflight_cap(), limits.MAX_CONCURRENT, limits.REQUEST_TIMEOUT_S,
+        config.max_batch_plots(), config.max_body_bytes(), limits.inflight_cap(), limits.MAX_CONCURRENT, limits.REQUEST_TIMEOUT_S, limits.slot_wait_s(),
         hansen.LATEST_YEAR, tuple(ERROR_CODES), json.dumps(discovery.CHECK_EXAMPLE_REQUEST, sort_keys=True, default=str),
     )
 
@@ -681,6 +681,7 @@ async def run_batch(req: BatchRequest, plots=None, not_started=None):
         if plot.get("parse_error"):
             return _failed(plot, "invalid_geometry", plot["parse_error"])
         async with gate:
+            limits.bound_slot_wait(deadline)  # a wait for a free slot (SLOT_WAIT_S) must not carry this plot past the batch time limit
             if time.monotonic() > deadline:
                 _mark(plot)
                 return _failed(plot, "timeout", "not started before the batch time limit; send fewer plots or set recent_activity to false")

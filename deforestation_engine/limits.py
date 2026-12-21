@@ -1,7 +1,7 @@
 """Public-API guards with no external service: per-IP rate limit, concurrency cap, timeout.
 
 All in memory, per process. Run one worker (or put a shared limiter in front) if you need
-the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, IMAGERY_RATE_LIMIT_PER_MIN (its own bucket for /v1/imagery), MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, REQUEST_TIMEOUT_S,
+the limits to be global. Tunable by env: RATE_LIMIT_PER_MIN, IMAGERY_RATE_LIMIT_PER_MIN (its own bucket for /v1/imagery), MAX_CONCURRENT, MAX_INFLIGHT_PER_IP, SLOT_WAIT_S (seconds a request may wait for a free slot before it is refused, default 0 = refuse at once, at most 60), MAX_SLOT_WAITERS (callers that may queue for a slot at once, default 4 times MAX_CONCURRENT, 0 = nobody waits; past it a request is refused at once; one client may hold at most its in-flight cap of those places), REQUEST_TIMEOUT_S,
 TRUST_PROXY (1 to take the client IP from X-Forwarded-For), TRUSTED_PROXY_HOPS (how many proxies you run in front, default 1),
 CLIENT_IP_HEADER (optional platform header that carries the client IP, honoured only with TRUST_PROXY=1).
 
@@ -30,6 +30,7 @@ MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "4"))
 REQUEST_TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "120"))
 RECENT_TIMEOUT_S = float(os.environ.get("RECENT_TIMEOUT_S", "30"))  # recent_activity (fires, alerts) is an extra and runs alongside Hansen, so it gets a short deadline and fails soft
 DEFAULT_MAX_INFLIGHT_PER_IP = 2
+MAX_SLOT_WAIT_S = 60.0  # the most SLOT_WAIT_S may ask for
 DEFAULT_KEY_RATE_LIMIT_PER_MIN = 120
 DAILY_TRACKED_CLIENTS = 10000  # most clients the daily plot counter tracks at once; the oldest is dropped past this
 WINDOW_S = 60.0
@@ -419,47 +420,226 @@ def charge_batch(request: Request, plot_count, paid=1):
     return paid
 
 
+class _Waiter:
+    """One caller queued for a slot. `reason` is what refused it last: "slot" (the semaphore was full) or "cap" (its own client was at the
+    in-flight cap). Only a "slot" waiter holds up those queued behind it; a caller held back by its own cap must not block anyone else."""
+    __slots__ = ("loop", "fut", "reason", "key", "deferred")
+
+    def __init__(self, loop, key=None):
+        self.loop, self.fut, self.reason, self.key = loop, None, "slot", key
+        self.deferred = False  # skipped its turn because a "slot" waiter was ahead; must be woken when that changes
+
+    def poke(self):
+        if self.fut is not None and not self.fut.done():
+            self.fut.set_result(None)
+
+
+_waiters = defaultdict(list)  # id(semaphore) -> queued callers, oldest first
+_waiter_counts = defaultdict(int)  # (ip, id(semaphore)) -> places that client holds in the queue; guarded by _waiters_lock
+_waiters_lock = threading.Lock()
+_wait_deadline = contextvars.ContextVar("slot_wait_deadline", default=None)  # time.monotonic() by which a wait here must have given up
+
+
+def bound_slot_wait(deadline):
+    """Make every slot wait in the current task and what it spawns give up by `deadline` (a time.monotonic() value). A batch calls this
+    per plot with its own start deadline, so waiting for a slot can never carry a plot past the batch time limit."""
+    return _wait_deadline.set(deadline)
+
+
+def slot_wait_s():
+    """Seconds a request may wait for a free slot (or for room under its own in-flight cap) before it is refused: SLOT_WAIT_S, default 0
+    (refuse at once, as before), never more than MAX_SLOT_WAIT_S. Read live. Anything that is not a positive number counts as 0."""
+    try:
+        v = float(os.environ.get("SLOT_WAIT_S", "").strip())
+    except ValueError:
+        return 0.0
+    if math.isnan(v) or v <= 0:
+        return 0.0
+    return min(v, MAX_SLOT_WAIT_S)  # inf (or 1e999) is "as long as allowed", not "never wait"
+
+
+def max_slot_waiters():
+    """Most callers that may be queued for one semaphore at once: MAX_SLOT_WAITERS, default 4 times MAX_CONCURRENT. Read live. 0 means
+    nobody waits (a caller that finds no room is refused at once); a negative or non-integer value counts as the default."""
+    default = 4 * MAX_CONCURRENT
+    try:
+        v = int(os.environ.get("MAX_SLOT_WAITERS", "").strip())
+    except ValueError:
+        return default
+    return v if v >= 0 else default
+
+
+def slot_wait_note():
+    """The sentence the docs add about waiting for a slot, or "" when SLOT_WAIT_S is 0 (refuse at once, the default)."""
+    n = slot_wait_s()
+    if not n:
+        return ""
+    secs = f"{n:g}"
+    return f"A check that finds every slot busy, or its client at that limit, waits up to {secs} second{'' if secs == '1' else 's'} for room before it is refused."
+
+
+def _wake(sem, key=None):
+    """Wake only the callers that can now make progress, not the whole queue. Safe from any thread (a worker thread calls it when it frees a slot).
+
+    Woken: the first "slot" waiter (the only one allowed to take a freed slot), and the "cap" waiters in front of it that either wait on
+    `key`, the client whose job just finished, or were skipped earlier and may now be first in line. A "cap" waiter behind the first slot
+    waiter is not woken: when that slot waiter leaves, its exit wakes the line again. Every waiter that leaves, or whose reason changes,
+    calls this, so a wake is never lost."""
+    chosen = []
+    with _waiters_lock:
+        for w in _waiters.get(id(sem), ()):
+            if w.reason == "slot":
+                chosen.append(w)
+                break
+            if w.deferred or (key is not None and w.key == key):
+                chosen.append(w)
+    for w in chosen:
+        try:
+            w.loop.call_soon_threadsafe(w.poke)
+        except RuntimeError:
+            pass  # that caller's event loop is already closed; nothing waits on it
+
+
+def _refusal(reason, cap):
+    if reason == "cap":
+        return ApiError(
+            429, "too_many_concurrent",
+            f"too many of your checks are running at once (at most {cap} per client); wait for one to finish and retry",
+            headers={"Retry-After": "5"},
+        )
+    return ApiError(503, "server_busy", "server is busy, retry shortly" + (BUSY_PUBLIC_NOTE if config.public_mode() else ""), headers={"Retry-After": "5"})
+
+
+def _try_admit(sem, ip, key, cap):
+    """Take one in-flight count and one slot without waiting. None when both were taken, else why not: "cap" or "slot" (nothing is held then)."""
+    if ip is not None:
+        with _inflight_lock:
+            if _inflight[key] >= cap:
+                return "cap"
+            _inflight[key] += 1
+    if not sem.acquire(blocking=False):
+        _forget(ip, key)
+        return "slot"
+    return None
+
+
+def _forget(ip, key):
+    if ip is not None:
+        with _inflight_lock:
+            _inflight[key] -= 1
+            if _inflight[key] <= 0:
+                del _inflight[key]
+
+
+async def _admit(sem, ip, key, cap, timeout):
+    """Take the in-flight count and the slot, or raise the refusal. With SLOT_WAIT_S > 0 a caller that finds no room joins a queue and
+    retries as room appears, in arrival order, for at most SLOT_WAIT_S seconds. That wait never goes beyond half the request's own
+    `timeout` (the work still gets the other half) or a deadline set by bound_slot_wait. Returns the seconds waited. There is no await
+    between a successful take and the return, so a cancelled caller either holds nothing or is already running its job."""
+    wait = slot_wait_s()
+    if wait > 0:
+        with _waiters_lock:
+            queued = bool(_waiters.get(id(sem)))
+        if not queued:
+            reason = _try_admit(sem, ip, key, cap)
+            if reason is None:
+                return 0.0
+        else:
+            reason = "slot"  # someone is already waiting for a slot: take a place behind them, do not jump the queue
+        until = _wait_deadline.get()
+        budget = min(wait, timeout / 2, (until - time.monotonic()) if until is not None else wait)
+        if budget <= 0:
+            raise _refusal(reason, cap)
+    else:
+        reason = _try_admit(sem, ip, key, cap)
+        if reason is None:
+            return 0.0
+        raise _refusal(reason, cap)
+
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    me = _Waiter(loop, key)
+    me.reason = reason
+    with _waiters_lock:
+        line = _waiters[id(sem)]
+        # Refused at once, as with SLOT_WAIT_S=0, when the queue is full or this client already holds its share of it
+        # (its in-flight cap for this call, in places), so one client cannot fill the queue and starve the rest.
+        if len(line) >= max_slot_waiters() or (ip is not None and _waiter_counts[key] >= cap):
+            if not line:
+                del _waiters[id(sem)]  # the cap is 0: do not leave an empty queue behind
+            if _waiter_counts.get(key) == 0:
+                del _waiter_counts[key]
+            raise _refusal(reason, cap)
+        line.append(me)
+        if ip is not None:
+            _waiter_counts[key] += 1
+    try:
+        while True:
+            me.fut = loop.create_future()  # before the attempt, so a release that lands after it still wakes us
+            with _waiters_lock:
+                ahead = False
+                for w in _waiters[id(sem)]:  # stops at the first "slot" waiter: only one can hold up those behind it
+                    if w is me:
+                        break
+                    if w.reason == "slot":
+                        ahead = True
+                        break
+                me.deferred = ahead
+            if not ahead:
+                reason = _try_admit(sem, ip, key, cap)
+                if reason is None:
+                    return loop.time() - began
+                if reason != me.reason:
+                    me.reason = reason
+                    _wake(sem)  # a caller held back by its own cap no longer blocks those behind it
+            left = budget - (loop.time() - began)
+            if left <= 0:
+                raise _refusal(me.reason, cap)
+            try:
+                await asyncio.wait_for(me.fut, left)
+            except asyncio.TimeoutError:
+                raise _refusal(me.reason, cap) from None
+    finally:
+        with _waiters_lock:
+            line = _waiters[id(sem)]
+            line.remove(me)
+            if not line:
+                del _waiters[id(sem)]
+            if ip is not None:
+                _waiter_counts[key] -= 1
+                if _waiter_counts[key] <= 0:
+                    del _waiter_counts[key]
+        _wake(sem)  # whoever was behind us may now be first
+
+
 async def run_guarded(fn, *args, timeout=None, sem=None, max_inflight=None):
     """Run blocking fn in a worker thread under the concurrency cap and a timeout.
 
     The slot is released when the thread really finishes, not when the client gives up,
     so a timed-out job cannot be used to pile up unbounded background work.
+
+    When no slot is free, or the caller is at its in-flight cap, the call is refused at once (503 server_busy, or 429
+    too_many_concurrent) unless SLOT_WAIT_S is set: then it waits that long for room first (see _admit). The time waited counts
+    against `timeout`, so a request never takes longer than it would have without the wait.
     """
     sem = sem or slots
     ip = _caller.get()
     key = (ip, id(sem))
     cap = inflight_cap() if max_inflight is None else max(1, min(max_inflight, inflight_cap()))
-    if ip is not None:
-        with _inflight_lock:
-            if _inflight[key] >= cap:
-                raise ApiError(
-                    429, "too_many_concurrent",
-                    f"too many of your checks are running at once (at most {cap} per client); wait for one to finish and retry",
-                    headers={"Retry-After": "5"},
-                )
-            _inflight[key] += 1
-
-    def forget():
-        if ip is not None:
-            with _inflight_lock:
-                _inflight[key] -= 1
-                if _inflight[key] <= 0:
-                    del _inflight[key]
-
-    if not sem.acquire(blocking=False):
-        forget()
-        raise ApiError(503, "server_busy", "server is busy, retry shortly" + (BUSY_PUBLIC_NOTE if config.public_mode() else ""), headers={"Retry-After": "5"})
+    total = REQUEST_TIMEOUT_S if timeout is None else timeout
+    waited = await _admit(sem, ip, key, cap, total)
 
     def work():
         try:
             return fn(*args)
         finally:
             sem.release()
-            forget()
+            _forget(ip, key)
+            _wake(sem, key)
 
     loop = asyncio.get_running_loop()
     fut = loop.run_in_executor(None, work)
     try:
-        return await asyncio.wait_for(asyncio.shield(fut), REQUEST_TIMEOUT_S if timeout is None else timeout)
+        return await asyncio.wait_for(asyncio.shield(fut), max(total - waited, 0.001))
     except asyncio.TimeoutError:
         raise ApiError(504, "timeout", TIMEOUT_MESSAGE, headers={"Retry-After": "10"})
