@@ -119,3 +119,10 @@ def test_small_plot_guidance_is_in_llms_apidocs_and_readme_from_one_source():
     html = client.get("/api-docs").text
     assert 'id="small-plots"' in html and "a flag to look at, not a measurement" in html
     assert chr(0x2014) not in SMALL_PLOT_GUIDE and not re.search(r"deforestation[- ]free|compliant", SMALL_PLOT_GUIDE, re.I)
+
+
+def test_small_plot_guide_only_claims_the_jrc_reason_names_the_cause():
+    from deforestation_engine.summary import SMALL_PLOT_GUIDE
+
+    assert "EU JRC comparison block" in SMALL_PLOT_GUIDE and "that block's `reason` names the cause" in SMALL_PLOT_GUIDE
+    assert "A comparison block such as" not in SMALL_PLOT_GUIDE

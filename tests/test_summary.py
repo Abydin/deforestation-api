@@ -133,3 +133,22 @@ def test_check_response_for_tiny_plot_carries_the_sentence(monkeypatch):
     j = client.post("/v1/check", json={"geometry": tiny, "from_year": 2020, "to_year": 2025}).json()
     assert j.get("sub_pixel_plot") is True
     assert "smaller than one Hansen pixel" in j["summary"] and "not a measurement" in j["summary"]
+
+
+def test_thin_sliver_over_one_pixel_gets_its_own_wording():
+    # A 1 m x 780 m strip is about 1.1 pixels in area but holds no pixel centre.
+    px = hansen.pixel_area_ha(5.9)
+    area = 1.11 * px
+    s = summarize_check({**result(area=area), "sub_pixel_plot": True}, lat=5.9)
+    assert "thin shape of about 1.1 Hansen pixels (30 m) that holds no pixel centre" in s
+    assert "smaller than one Hansen pixel" not in s and "of one pixel" not in s
+    assert "flag to look at, not a measurement" in s and s.endswith(CAVEAT)
+    for pat in BANNED:
+        assert not re.search(pat, s, re.I), (pat, s)
+    assert chr(8212) not in s
+
+
+def test_plot_under_one_pixel_keeps_smaller_wording_without_the_flag():
+    px = hansen.pixel_area_ha(5.9)
+    s = summarize_check(result(area=0.5 * px), lat=5.9)
+    assert "smaller than one Hansen pixel" in s and "50 percent of one pixel" in s

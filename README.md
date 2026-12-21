@@ -71,7 +71,7 @@ The live instance runs on a free host: the first request after it has been idle 
 
 ### Plots under 1 ha
 
-A Hansen pixel is about 30 m (roughly 0.08 ha near the equator), so a plot under 1 ha is only a handful of pixels, and a plot smaller than one pixel is read from the pixel it touches (`sub_pixel_plot` is true). One pixel can then be a large share of the plot, so a single loss pixel moves the loss figure a lot. For these plots the `summary` adds one sentence saying how many pixels the plot is and what share one pixel is. Treat the loss figure as a flag to look at, not a measurement, and check the plot against imagery. A comparison block such as the EU JRC map can be `available: false` for a plot of any size when its data host is slow or erroring; its `reason` says which, and retrying later usually works.
+A Hansen pixel is about 30 m (roughly 0.08 ha near the equator), so a plot under 1 ha is only a handful of pixels, and a plot smaller than one pixel is read from the pixel it touches (`sub_pixel_plot` is true). One pixel can then be a large share of the plot, so a single loss pixel moves the loss figure a lot. For these plots the `summary` adds one sentence saying how many pixels the plot is and what share one pixel is. Treat the loss figure as a flag to look at, not a measurement, and check the plot against imagery. The EU JRC comparison block can be `available: false` for a plot of any size when its data host is slow or erroring; that block's `reason` names the cause (slow or erroring), and retrying later usually works. Other comparison blocks give a shorter reason.
 
 ## Every option and result field in plain words
 
