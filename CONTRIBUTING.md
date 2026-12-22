@@ -13,6 +13,7 @@ Bug reports, ground-truth checks and pull requests are welcome.
 
 1. Open an issue first for anything larger than a small fix, so we agree on the approach.
 2. Fork the repository and branch from `main`.
+   Running your own copy rather than contributing? See [Fork and run your own](README.md#fork-and-run-your-own).
 3. Set up: `python -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt`.
 4. Make the change. Add or update a test for new behaviour.
 5. Run `python -m pytest`. It must pass.

@@ -4,6 +4,8 @@ Send a plot polygon anywhere between 60°S and 80°N and two years. Get back how
 
 Free to call, no payment and no API key. One service, four ways in: a **website**, a **REST API**, an **MCP server** and **`/llms.txt`** for AI agents.
 
+Want your own copy? See [Fork and run your own](#fork-and-run-your-own).
+
 ## Try it
 
 - **Website (draw a plot):** https://deforestation-api.onrender.com/
@@ -292,6 +294,26 @@ The public instance leaves on Hansen tree cover loss, ESA WorldCover, the EU JRC
 
 > **Licence and status notice: Forest Typology (ForTy) v2 beta layer.** It is a **BETA**, no accuracy statement is published for the annual series, and its licence is **UNVERIFIED at source** (Google says only "open license"; the only licence text is a third-party mirror's metadata). It is on by default for local use. **Before public hosting, verify the licence with the producer**; a public instance (`PUBLIC_MODE=true`) keeps it off unless the operator opts in with `PUBLIC_ALLOW_FOREST_TYPOLOGY=true`. The official public instance has opted in, knowingly accepting that risk, until stated otherwise. Details: [DATA-LICENCES.md](DATA-LICENCES.md).
 
+### Fork and run your own
+
+A **fork** is your own copy of this repository on GitHub, linked to the original. A **clone** is a copy on your computer; you clone your fork, so your changes and deployments belong to you and not to the official instance.
+
+1. On GitHub, open this repository and press **Fork**. Choose your account.
+2. Clone your fork: `git clone https://github.com/<your-user>/deforestation-api.git && cd deforestation-api`
+3. Create a virtual environment and install: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
+4. Run it: `.venv/bin/uvicorn deforestation_engine.main:app --port 8099`, then open http://127.0.0.1:8099/
+5. Run the tests: `.venv/bin/python -m pytest`
+6. Optional keys: `cp .env.example .env` and fill in what you need. `FIRMS_MAP_KEY` (NASA FIRMS fires) and `EARTHDATA_TOKEN` (DIST-ALERT) are the only two keys this version reads, and only these two are read from `.env`; `GFW_API_KEY` is not read, so you do not need one. Every other setting (`MAX_CONCURRENT`, `PUBLIC_BASE_URL` and so on) goes in your shell, `docker -e` or the Render dashboard, not in `.env`. `.env` is gitignored: never commit it.
+7. Deploy, if you want a public server:
+   - **Docker:** see [Run with Docker](#run-with-docker). Pass keys with `-e` at run time.
+   - **Render:** use `render.fork.yaml`, not `render.yaml`. In Render choose New, Blueprint, connect your fork, and set the **Blueprint Path** field to `render.fork.yaml` (Render's docs: "you can use any file path"). Fill in the two placeholders in that file first. Set `name:` to something unique (the `<name>.onrender.com` subdomain must be unique across Render, so pick a name nobody else has); `PUBLIC_BASE_URL` is then `https://<name>.onrender.com`, or deploy once and edit `PUBLIC_BASE_URL` in the dashboard. `render.fork.yaml` deploys on every commit (`autoDeployTrigger: commit`); switch it to `checksPass` only if GitHub Actions is enabled on your fork.
+
+Before you run a public server, read these:
+
+- **AGPL-3.0.** If you run a modified copy as a public server, you must offer your users the source of your version. See [LICENSE](LICENSE).
+- **Data licences.** Each data layer has its own terms, listed in [DATA-LICENCES.md](DATA-LICENCES.md). The Natural Forests of the World licence is unresolved and the Forest Typology licence is unverified, so a fork's public deployment keeps those layers, and the GFW tile reads, off unless you opt in knowingly with `PUBLIC_ALLOW_NATURAL_FOREST`, `PUBLIC_ALLOW_FOREST_TYPOLOGY` and `PUBLIC_ALLOW_GFW`. `render.yaml` is the official instance's file and turns all three on; `render.fork.yaml` leaves them off.
+- **Your own URLs.** Set `PUBLIC_BASE_URL` to your server's address and `LARGER_DATASETS_URL` to your own link (or leave the latter unset to show none), so your pages and `/llms.txt` do not point at someone else's service.
+
 ### Run locally
 
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -326,7 +348,7 @@ The image sets `PUBLIC_MODE=true` so a container starts with the safe switches (
 
 ### Deploy on Render (free)
 
-`render.yaml` in the repo describes the service: in Render choose New, Blueprint, connect this GitHub repo, and set `PUBLIC_BASE_URL` to the URL it gives you. It starts in public mode. The free web service needs no payment method.
+`render.yaml` in the repo describes the service: in Render choose New, Blueprint, connect this GitHub repo, and set `PUBLIC_BASE_URL` to the URL it gives you. It starts in public mode. The free web service needs no payment method. Deploying your own copy? Use `render.fork.yaml`, not `render.yaml` (`render.yaml` is the official instance's file); see [Fork and run your own](#fork-and-run-your-own).
 
 ### Environment variables
 
@@ -395,9 +417,9 @@ Measured on a 2 km plot in northern Nigeria (bbox 9.99,8.00,10.01,8.02, two tile
 
 *Switched off by default*
 
-- **Natural Forests of the World and Forest Typology** (licence unresolved or unverified). A caller cannot switch them on. Unless the operator opts in with `PUBLIC_ALLOW_NATURAL_FOREST=true` and `PUBLIC_ALLOW_FOREST_TYPOLOGY=true`, their blocks come back `available: false` with the reason "disabled in public mode until licence terms are confirmed (operator opt-in: PUBLIC_ALLOW_...=true), see DATA-LICENCES.md", nothing is read for them, and the web page hides their checkboxes. The rule once allowed: a layer is on when public mode allows it AND `NATURAL_FOREST_ENABLED` / `FOREST_TYPOLOGY_ENABLED` is not false, so those two stay the operator's kill switch. The official public instance has opted in (render.yaml), accepting the licence risk; your own deployment stays off until you set them. Every block still prints its licence line ("Licence terms unresolved" or "Licence UNVERIFIED at source").
+- **Natural Forests of the World and Forest Typology** (licence unresolved or unverified). A caller cannot switch them on. Unless the operator opts in with `PUBLIC_ALLOW_NATURAL_FOREST=true` and `PUBLIC_ALLOW_FOREST_TYPOLOGY=true`, their blocks come back `available: false` with the reason "disabled in public mode until licence terms are confirmed (operator opt-in: PUBLIC_ALLOW_...=true), see DATA-LICENCES.md", nothing is read for them, and the web page hides their checkboxes. The rule once allowed: a layer is on when public mode allows it AND `NATURAL_FOREST_ENABLED` / `FOREST_TYPOLOGY_ENABLED` is not false, so those two stay the operator's kill switch. The official public instance has opted in (`render.yaml`, which is that instance's own file), accepting the licence risk; your own deployment stays off as long as you do not set them, so deploy a fork from `render.fork.yaml` (see [Fork and run your own](#fork-and-run-your-own)), not `render.yaml`. Every block still prints its licence line ("Licence terms unresolved" or "Licence UNVERIFIED at source").
 - **The shared-key paths: NASA FIRMS fires and OPERA DIST-ALERT.** They spend the operator's own `FIRMS_MAP_KEY` and Earthdata credentials, which DATA-LICENCES.md says not to hand to third parties. `/v1/fires` and `/v1/dist-alerts` answer 403 `disabled_in_public_mode`, and nothing is requested from NASA. Opt in with `PUBLIC_ALLOW_SHARED_KEYS=true` once you are sure your use is allowed.
-- **Everything read from Global Forest Watch tiles** (the GFW integrated and RADD alert checks, and the tree cover loss and alert map overlays), because GFW states no usage terms for its tiles. `/v1/overlays` then lists only the NASA GIBS imagery. Opt in with `PUBLIC_ALLOW_GFW=true`. The official public instance has opted in (render.yaml), accepting that GFW states no terms for its tiles; your own deployment stays off until you set it.
+- **Everything read from Global Forest Watch tiles** (the GFW integrated and RADD alert checks, and the tree cover loss and alert map overlays), because GFW states no usage terms for its tiles. `/v1/overlays` then lists only the NASA GIBS imagery. Opt in with `PUBLIC_ALLOW_GFW=true`. The official public instance has opted in (`render.yaml`, that instance's own file), accepting that GFW states no terms for its tiles; your own deployment stays off as long as you do not set it, so deploy a fork from `render.fork.yaml`, not `render.yaml`.
 - When all three recent-activity sources are off, `recent_activity` in a check comes back unavailable with that reason, no worker slot is used, and the page hides the alert-days field and the "skip recent activity" box.
 - `/docs` and `/redoc` are not served (they load scripts from a public CDN); `/openapi.json` stays.
 
@@ -432,7 +454,7 @@ The image was built and smoke-tested on 2026-12-13 for `linux/amd64` (`docker bu
 <details>
 <summary><strong>Hosting notes: Render, Hugging Face Spaces, home Mac, map tiles, GFW tiles</strong></summary>
 
-**Render (free), the route I chose.** Official pages (read 2026-12-13): the free web service needs no payment method, has 512 MB RAM and under one CPU, spins down after 15 minutes without traffic (the next request waits about a minute), and has an ephemeral disk. Render says it may suspend a free service that makes an uncommonly high volume of outbound traffic, with no figure given, and this app reads tiles from other servers, so watch it. I could not find Render's request timeout. `render.yaml` in the repo describes the service: in Render choose New, Blueprint, connect this GitHub repo, and set `PUBLIC_BASE_URL` to the URL it gives you. It starts in public mode. Deployed on 2026-12-13 at https://deforestation-api.onrender.com (free plan, public mode): health OK, `/docs` 404, and a real 123 ha plot in Cross River returned a full result in about 8 seconds, measured from a cold-ish call. `render.yaml` sets `TRUST_PROXY=1` and `CLIENT_IP_HEADER=CF-Connecting-IP`; its comment records that, with these two set, 14 requests with rotating forged `X-Forwarded-For` got 429 after 10 (the forged values were ignored) while a second client on another IP was unaffected, and a forged `CF-Connecting-IP` was rejected with 403 at the edge.
+**Render (free), the route I chose.** Official pages (read 2026-12-13): the free web service needs no payment method, has 512 MB RAM and under one CPU, spins down after 15 minutes without traffic (the next request waits about a minute), and has an ephemeral disk. Render says it may suspend a free service that makes an uncommonly high volume of outbound traffic, with no figure given, and this app reads tiles from other servers, so watch it. I could not find Render's request timeout. `render.yaml` in the repo describes the service: in Render choose New, Blueprint, connect this GitHub repo, and set `PUBLIC_BASE_URL` to the URL it gives you. It starts in public mode. Deploying your own copy? Use `render.fork.yaml`, not `render.yaml` (`render.yaml` is the official instance's file); see [Fork and run your own](#fork-and-run-your-own). Deployed on 2026-12-13 at https://deforestation-api.onrender.com (free plan, public mode): health OK, `/docs` 404, and a real 123 ha plot in Cross River returned a full result in about 8 seconds, measured from a cold-ish call. `render.yaml` sets `TRUST_PROXY=1` and `CLIENT_IP_HEADER=CF-Connecting-IP`; its comment records that, with these two set, 14 requests with rotating forged `X-Forwarded-For` got 429 after 10 (the forged values were ignored) while a second client on another IP was unaffected, and a forged `CF-Connecting-IP` was rejected with 403 at the edge.
 
 **Hugging Face Spaces.** Create a Docker Space and push this repo; the Space variables are the environment table above, and the keys go in as Secrets. The disk is ephemeral (about 50 GB), so the tile cache does not persist across restarts and every restart is a cold start again. The free tier may put a Space to sleep after about 48 hours idle and the first request then waits for a restart. **Hugging Face's own docs (read 2026-12-13) say creating a Docker Space requires a paid plan, so this is not a free route.** Spaces sits behind a proxy, so set `TRUST_PROXY=1` **and** `TRUSTED_PROXY_HOPS` to the number of proxies in front of the container. That number is a fact about the platform that I have not verified for Hugging Face: check it by sending a request with a forged `X-Forwarded-For: 1.2.3.4` and reading what the app logs or `limits.client_ip` returns (it must be your real address, not `1.2.3.4`). If you cannot confirm the hop count, leave `TRUST_PROXY` off: all callers then share one bucket, which is safe but strict.
 
