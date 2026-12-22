@@ -132,7 +132,8 @@ def test_fork_blueprint_keeps_the_licence_opt_ins_off_and_names_no_one_elses_url
     for key in ("PUBLIC_BASE_URL", "LARGER_DATASETS_URL"):
         assert "FILL-IN" in env[key], key
     text = read("render.fork.yaml")
-    assert "onrender.com" not in text.replace("my-copy.onrender.com", "") and "railway" not in text.lower()
+    hosts = set(re.findall(r"[a-z0-9-]+\.onrender\.com", text))  # generic <name>. and *. mentions do not match
+    assert hosts <= {"my-copy.onrender.com"} and "railway" not in text.lower(), hosts
     assert "render.fork.yaml" in text and chr(8212) not in text
 
 
