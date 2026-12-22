@@ -144,7 +144,11 @@ def test_the_official_blueprint_is_unchanged_in_kind_and_the_fork_one_differs_on
 
 
 def test_env_example_lists_names_only_and_env_is_ignored():
+    # Only the two keys the code reads from .env (nasa._env_file_value) may be live lines, as empty KEY= lines.
     keys = [l for l in read(".env.example").splitlines() if l and not l.startswith("#")]
     assert all(re.fullmatch(r"[A-Z][A-Z0-9_]*=", l) for l in keys), keys
-    assert {"FIRMS_MAP_KEY", "EARTHDATA_TOKEN", "PUBLIC_BASE_URL", "LARGER_DATASETS_URL"} <= {k[:-1] for k in keys}
+    assert {k[:-1] for k in keys} == {"FIRMS_MAP_KEY", "EARTHDATA_TOKEN"}, keys
+    # Other settings stay as commented examples under the "NOT in .env" heading.
+    text = read(".env.example")
+    assert "NOT in .env" in text and "# MAX_CONCURRENT=" in text
     assert ".env" in lines(".gitignore") and "!.env.example" in lines(".gitignore")

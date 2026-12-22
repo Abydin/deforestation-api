@@ -1,27 +1,28 @@
 # Render Blueprint for a FORK: one free Docker web service. See README, "Fork and run your own".
-# In Render choose New, Blueprint, connect your fork, and set "Blueprint file path" to render.fork.yaml
-# (the default, render.yaml, is the official public instance's file and switches licence-sensitive layers ON).
-# Fill in the two placeholders marked FILL IN below before you deploy.
+# In Render choose New, Blueprint, connect your fork, and set the "Blueprint Path" field to render.fork.yaml
+# (Render's docs: "you can use any file path"; the default, render.yaml, is the official public instance's file and switches licence-sensitive layers ON).
+# Fill in the placeholders marked FILL IN below before you deploy.
 services:
   - type: web
+    # FILL IN: a unique name (service names are global on onrender.com). PUBLIC_BASE_URL below is https://<name>.onrender.com.
     name: deforestation-api
     runtime: docker
     plan: free
     healthCheckPath: /health
     branch: main
-    # Deploy main only after your CI checks pass. Remove this line if your fork does not run CI.
-    autoDeployTrigger: checksPass
+    # Deploy on every commit to main. Forks usually have no CI. checksPass waits for CI and needs GitHub Actions enabled on your fork.
+    autoDeployTrigger: commit
     envVars:
       - key: PUBLIC_MODE
         value: "true"
-      # FILL IN: the URL Render gives your service, for example https://my-copy.onrender.com (no trailing slash).
+      # FILL IN: https://<name>.onrender.com using the name above (no trailing slash), or deploy once and edit this value in the dashboard.
       - key: PUBLIC_BASE_URL
         value: https://FILL-IN-YOUR-SERVICE.example.org
       # FILL IN: your own "For larger datasets" link, or delete this entry to show none.
       - key: LARGER_DATASETS_URL
         value: https://FILL-IN-YOUR-LARGER-DATASETS-LINK.example.org/
-      # Behind Render's proxy. CLIENT_IP_HEADER is correct only if your service sits behind Cloudflare, as the official one does;
-      # if not, delete both lines (every caller then shares one rate-limit bucket) and read README, "TRUST_PROXY".
+      # Render's edge sets CF-Connecting-IP on *.onrender.com (verified for the official instance). On any other host remove both
+      # TRUST_PROXY and CLIENT_IP_HEADER, or a caller can forge the header and get past the rate limit. Read README, "TRUST_PROXY".
       - key: TRUST_PROXY
         value: "1"
       - key: CLIENT_IP_HEADER
