@@ -4,7 +4,7 @@
 # Fill in the placeholders marked FILL IN below before you deploy.
 services:
   - type: web
-    # FILL IN: a unique name (service names are global on onrender.com). PUBLIC_BASE_URL below is https://<name>.onrender.com.
+    # FILL IN: a unique name (the <name>.onrender.com subdomain must be unique, so pick a name nobody else has). PUBLIC_BASE_URL below is https://<name>.onrender.com.
     name: deforestation-api
     runtime: docker
     plan: free
