@@ -1,0 +1,50 @@
+# Render Blueprint for a FORK: one free Docker web service. See README, "Fork and run your own".
+# In Render choose New, Blueprint, connect your fork, and set "Blueprint file path" to render.fork.yaml
+# (the default, render.yaml, is the official public instance's file and switches licence-sensitive layers ON).
+# Fill in the two placeholders marked FILL IN below before you deploy.
+services:
+  - type: web
+    name: deforestation-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    branch: main
+    # Deploy main only after your CI checks pass. Remove this line if your fork does not run CI.
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: PUBLIC_MODE
+        value: "true"
+      # FILL IN: the URL Render gives your service, for example https://my-copy.onrender.com (no trailing slash).
+      - key: PUBLIC_BASE_URL
+        value: https://FILL-IN-YOUR-SERVICE.example.org
+      # FILL IN: your own "For larger datasets" link, or delete this entry to show none.
+      - key: LARGER_DATASETS_URL
+        value: https://FILL-IN-YOUR-LARGER-DATASETS-LINK.example.org/
+      # Behind Render's proxy. CLIENT_IP_HEADER is correct only if your service sits behind Cloudflare, as the official one does;
+      # if not, delete both lines (every caller then shares one rate-limit bucket) and read README, "TRUST_PROXY".
+      - key: TRUST_PROXY
+        value: "1"
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      # The free plan has an ephemeral disk, so a background tile download is wasted bandwidth. Read over HTTP only.
+      - key: HANSEN_AUTOCACHE
+        value: "0"
+      # Licence-sensitive layers: OFF here. Turn one on only after reading DATA-LICENCES.md and accepting the risk knowingly.
+      # GFW publishes no usage terms for its tiles; the Natural Forests of the World licence is unresolved; the Forest Typology
+      # licence is unverified at source.
+      - key: PUBLIC_ALLOW_GFW
+        value: "false"
+      - key: PUBLIC_ALLOW_NATURAL_FOREST
+        value: "false"
+      - key: PUBLIC_ALLOW_FOREST_TYPOLOGY
+        value: "false"
+      # The free plan has 512 MB and kills the process above that. These keep one analysis small. Raise on a larger plan.
+      - key: MAX_SIDE_DEG
+        value: "0.12"
+      - key: MAX_CONCURRENT
+        value: "1"
+      - key: MAX_BATCH_PLOTS
+        value: "3"
+      - key: ANON_DAILY_PLOTS_PER_IP
+        value: "30"
+      # Optional keys (FIRMS_MAP_KEY, EARTHDATA_TOKEN): add them in the Render dashboard as secrets, never in this file.

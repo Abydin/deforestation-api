@@ -117,3 +117,34 @@ def test_gitleaks_config_allows_only_the_fake_strings_in_that_one_file(tmp_path)
 @needs_gitleaks
 def test_gitleaks_is_clean_on_this_repository():
     assert _scan(ROOT) == 0
+
+
+def _env_values(name):
+    """key -> value for every `- key: K` / `value: V` pair in a Render blueprint (no YAML library is installed)."""
+    return dict(re.findall(r'^\s*- key: (\S+)\n\s+value: "?([^"\n]*)"?\s*$', read(name), re.M))
+
+
+def test_fork_blueprint_keeps_the_licence_opt_ins_off_and_names_no_one_elses_urls():
+    env = _env_values("render.fork.yaml")
+    for key in ("PUBLIC_ALLOW_GFW", "PUBLIC_ALLOW_NATURAL_FOREST", "PUBLIC_ALLOW_FOREST_TYPOLOGY"):
+        assert env[key] == "false", key
+    assert env["PUBLIC_MODE"] == "true"
+    for key in ("PUBLIC_BASE_URL", "LARGER_DATASETS_URL"):
+        assert "FILL-IN" in env[key], key
+    text = read("render.fork.yaml")
+    assert "onrender.com" not in text.replace("my-copy.onrender.com", "") and "railway" not in text.lower()
+    assert "render.fork.yaml" in text and chr(8212) not in text
+
+
+def test_the_official_blueprint_is_unchanged_in_kind_and_the_fork_one_differs_only_in_opt_ins_and_urls():
+    official, fork = _env_values("render.yaml"), _env_values("render.fork.yaml")
+    assert official["PUBLIC_ALLOW_GFW"] == "true"
+    differing = {k for k in set(official) | set(fork) if official.get(k) != fork.get(k)}
+    assert differing == {"PUBLIC_ALLOW_GFW", "PUBLIC_ALLOW_NATURAL_FOREST", "PUBLIC_ALLOW_FOREST_TYPOLOGY", "PUBLIC_BASE_URL", "LARGER_DATASETS_URL"}
+
+
+def test_env_example_lists_names_only_and_env_is_ignored():
+    keys = [l for l in read(".env.example").splitlines() if l and not l.startswith("#")]
+    assert all(re.fullmatch(r"[A-Z][A-Z0-9_]*=", l) for l in keys), keys
+    assert {"FIRMS_MAP_KEY", "EARTHDATA_TOKEN", "PUBLIC_BASE_URL", "LARGER_DATASETS_URL"} <= {k[:-1] for k in keys}
+    assert ".env" in lines(".gitignore") and "!.env.example" in lines(".gitignore")
