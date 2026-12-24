@@ -11,8 +11,9 @@ services:
     envVars:
       - key: PUBLIC_MODE
         value: "true"
+      # Set in the Render dashboard (sync: false); forks should use render.fork.yaml.
       - key: PUBLIC_BASE_URL
-        value: https://deforestation-api.onrender.com
+        sync: false
       # Verified 2026-12-13: with these two set, 14 requests with rotating forged X-Forwarded-For got 429 after 10 (the forged values
       # were ignored) while a second client on another IP was unaffected; a forged CF-Connecting-IP was rejected with 403 at the edge.
       - key: TRUST_PROXY
@@ -51,6 +52,7 @@ services:
       - key: ANON_DAILY_PLOTS_PER_IP
         value: "30"
       # Where the "For larger datasets" link on the page points. A public address, not a secret.
+      # Set in the Render dashboard (sync: false); forks should use render.fork.yaml.
       - key: LARGER_DATASETS_URL
-        value: https://deforestation-api-production.up.railway.app/
+        sync: false
       # Optional keys (FIRMS_MAP_KEY, EARTHDATA_TOKEN): add them in the Render dashboard as secrets, never in this file.
