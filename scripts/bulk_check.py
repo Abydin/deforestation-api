@@ -14,7 +14,7 @@ Standard library only, so it runs anywhere Python 3.9+ does:
 
 By default it talks to a server on this machine (http://127.0.0.1:7860), where a batch may hold up to 50 plots and the
 default limit is 30 plots a minute (start the server with RATE_LIMIT_PER_MIN=<n> to raise it). A hosted copy in public
-mode takes 10 plots a call and 10 plots a minute, so 6000 plots would take 10 hours; the script refuses a non-local --url unless you pass --allow-remote, which also keeps private
+mode takes 3 plots a call, 10 plots a minute and 30 plots a day, so 6000 plots would take 200 days; the script refuses a non-local --url unless you pass --allow-remote, which also keeps private
 plot files from being sent to a server you did not mean to.
 """
 import argparse
