@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from shapely.geometry import shape
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
+from starlette.routing import Match, Mount
 
 from . import __version__, apidocs, batch, cloudcover, config, discovery, forest_typology, hansen, imagery, jrc, limits, nasa, natural_forest, optiondocs, overlays, recent, report, seo, worldcover
 from .errors import ERROR_CODES, INTERNAL_MESSAGE, TIMEOUT_MESSAGE, ApiError, error_block, register_error_codes
@@ -905,27 +906,26 @@ def _home_page_for(web_dir):
     return home_page
 
 
+_PROBE_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
 def _allowed_methods(routes, path):
     """Methods of the API routes that match `path`, for an Allow header. The static mount at / would otherwise answer 404 for the
-    wrong method, because Starlette lets a later mount win over a route that matched the path but not the method."""
+    wrong method, because Starlette lets a later mount win over a route that matched the path but not the method.
+    Asks each route through the public matches(scope) interface (FULL means that method is served) instead of reading router
+    internals, which FastAPI reshapes between releases (flattened routes, then _IncludedRouter wrappers, then lazy candidates)."""
     found = set()
-    _collect_methods(routes, path, found)
-    return sorted(found)
-
-
-def _collect_methods(routes, path, found):
-    """Add to `found` the methods of every route under `routes` that matches `path`. Newer FastAPI wraps each included router in an
-    _IncludedRouter whose real routes (with the prefix already applied) come from effective_candidates(); older FastAPI flattens them
-    into app.routes. Handle both, and never raise: an unreadable branch just contributes nothing."""
     for route in routes:
-        try:
-            candidates = getattr(route, "effective_candidates", None)
-            if callable(candidates):
-                _collect_methods(candidates(), path, found)
-            elif hasattr(route, "path_regex") and getattr(route, "methods", None) and route.path_regex.match(path):
-                found |= set(route.methods)
-        except Exception:
+        if isinstance(route, Mount):  # the static mount at / matches every path and every method
             continue
+        for method in _PROBE_METHODS:
+            scope = {"type": "http", "path": path, "root_path": "", "method": method, "path_params": {}}
+            try:
+                if route.matches(scope)[0] == Match.FULL:
+                    found.add(method)
+            except Exception:  # an unreadable route contributes nothing
+                continue
+    return sorted(found)
 
 
 class _WebFiles(StaticFiles):
