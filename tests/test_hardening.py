@@ -279,6 +279,27 @@ def test_allowed_methods_sees_routes_in_nested_included_routers(tmp_path):
     assert r.status_code == 405 and r.headers.get("allow") == "POST"
 
 
+def test_allowed_methods_lists_every_method_and_handles_path_params():
+    from fastapi import APIRouter, FastAPI
+
+    from deforestation_engine.main import _allowed_methods
+
+    r = APIRouter()
+
+    @r.get("/item/{item_id}")
+    def read(item_id: int):
+        return {}
+
+    @r.delete("/item/{item_id}")
+    def drop(item_id: int):
+        return {}
+
+    app_ = FastAPI()
+    app_.include_router(r, prefix="/api")
+    assert _allowed_methods(app_.routes, "/api/item/7") == ["DELETE", "GET"]
+    assert _allowed_methods(app_.routes, "/api/other") == []
+
+
 def test_apidocs_describes_the_get_on_post_behaviour_and_retry_after():
     page = client.get("/api-docs").text
     assert "405" in page and "Allow" in page
